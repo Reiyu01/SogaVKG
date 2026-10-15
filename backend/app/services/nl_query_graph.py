@@ -92,6 +92,8 @@ QUERY_TOOL = {
 }
 
 PLAN_TOOL = {"type": "function", "function": {"name": "build_static_plan", "description": "Use for a multi-step cross-source query. Each later step must reference an earlier step through a published relation_rule_id.", "parameters": {"type": "object", "properties": {"steps": {"type": "array", "items": {"type": "object"}}}, "required": ["steps"]}}}
+ADAPTIVE_STEP_TOOL = {"type": "function", "function": {"name": "propose_next_query_step", "description": "Propose exactly one bounded next query step. Never write SQL. Use an input handoff only with a published relation_rule_id.", "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "entity": {"type": "string"}, "fields": {"type": "array", "items": {"type": "string"}}, "filters": {"type": "array", "items": {"type": "object"}}, "input": {"type": "object"}}, "required": ["id", "entity"]}}}
+ADAPTIVE_FINISH_TOOL = {"type": "function", "function": {"name": "finish_adaptive_query", "description": "Finish when the last executor result answers the user.", "parameters": {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}}}
 
 
 class GraphState(TypedDict, total=False):
@@ -290,6 +292,40 @@ class NLQueryGraph:
     # ------------------------------------------------------
 
     def run(self, question: str, expand_identity_mappings: bool = False) -> dict:
+        return self._run_adaptive(question)
+
+    def _run_adaptive(self, question: str) -> dict:
+        """The only data-query path: LLM proposes one step, executor returns a safe summary."""
+        steps: list[dict[str, Any]] = []
+        last_result: dict[str, Any] | None = None
+        summaries: list[dict[str, Any]] = []
+        for _ in range(5):
+            prompt = (
+                "You are an asset assistant. Reply normally to non-data chat. For data, call propose_next_query_step once. "
+                "Use only this schema:\n" + self.schema_text + "\n"
+                "Previous executor summaries (do not assume raw keys):\n" + json.dumps(summaries, ensure_ascii=False) + "\n"
+                "Question: " + question
+            )
+            response = self.client.chat.completions.create(model=self.model_name, messages=[{"role": "system", "content": prompt}], tools=[ADAPTIVE_STEP_TOOL, ADAPTIVE_FINISH_TOOL], tool_choice="auto")
+            message = response.choices[0].message
+            if not message.tool_calls:
+                return {"success": True, "type": "chat", "reply": message.content or "（沒有回覆內容）"} if not steps else {"success": True, "type": "query", "reply": message.content, "result": last_result, "translated_query": {"steps": steps}}
+            call = message.tool_calls[0]
+            payload = json.loads(call.function.arguments)
+            if call.function.name == "finish_adaptive_query":
+                return {"success": True, "type": "query", "reply": payload["answer"], "result": last_result, "translated_query": {"steps": steps}, "adaptive_summaries": summaries}
+            steps.append(payload)
+            try:
+                last_result = SemanticQueryPlanner(self.mapper, self.query_service.sources, self.query_service.relation_rules).execute_static({"steps": steps})
+            except ValueError as error:
+                steps.pop(); summaries.append({"rejected": str(error)}); continue
+            lineage = last_result.get("lineage", {})
+            summaries.append({"step_id": payload["id"], "entity": payload["entity"], "result_count": last_result["count"], "handoff": {"allowed": bool(self.query_service.relation_rules), "next_rules": [rule["id"] for rule in self.query_service.relation_rules if rule["target_entity"] == payload["entity"]]}})
+            if last_result["count"] == 0:
+                return {"success": True, "type": "query", "reply": "查無符合資料。", "result": last_result, "translated_query": {"steps": steps}, "adaptive_summaries": summaries}
+        return {"success": False, "type": "query", "error": "Adaptive query reached the maximum of 5 steps", "translated_query": {"steps": steps}, "adaptive_summaries": summaries}
+
+    def run_legacy(self, question: str, expand_identity_mappings: bool = False) -> dict:
         final_state = self.graph.invoke(
             {"question": question, "attempts": 0, "expand_identity_mappings": expand_identity_mappings}
         )
