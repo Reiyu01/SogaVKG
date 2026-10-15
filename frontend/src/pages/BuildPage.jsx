@@ -88,6 +88,25 @@ function StepIntro({ title, children }) {
   return <div style={{ margin: '-2px 0 18px', padding: '12px 14px', borderLeft: '3px solid #185fa5', borderRadius: 6, background: '#eef6ff', color: '#344054', fontSize: 13, lineHeight: 1.55 }}><strong>{title}</strong><div style={{ marginTop: 3 }}>{children}</div></div>;
 }
 
+function RelationRuleMigrationPanel({ drafts, onScan, onPublish }) {
+  return <div style={{ marginTop: 12, padding: 12, border: '1px solid #d8d8d8', borderRadius: 8, fontSize: 13 }}>
+    <b>跨來源關聯遷移</b><br />將既有 YAML 跨來源關係發布為受控 relation rule。
+    <div style={{ marginTop: 8 }}><button onClick={onScan}>掃描草稿</button>{drafts.length > 0 && <button onClick={onPublish} style={{ marginLeft: 8 }}>發布安全規則</button>}</div>
+    {drafts.map((rule) => {
+      const preview = rule.quality_preview;
+      const blocked = Boolean(rule.quality_error || preview?.publishable === false);
+      const rate = preview?.match_rate == null ? '無非空來源鍵' : `${Math.round(preview.match_rate * 100)}%`;
+      return <div key={`${rule.source_entity}-${rule.relation_name}`} style={{ marginTop: 8, padding: 8, borderRadius: 6, background: blocked ? '#fff1f0' : '#f6ffed' }}>
+        <code>{rule.source_entity}.{rule.source_column} → {rule.target_entity}.{rule.target_column}</code>
+        {preview && <div style={{ marginTop: 4, fontSize: 12 }}>來源列命中：{preview.matched_source_row_count}/{preview.source_non_empty_row_count}（{rate}）；未命中鍵：{preview.source_unmatched_key_count}；目標鍵唯一：{preview.target_key_unique ? '是' : '否'}</div>}
+        {rule.quality_error && <div style={{ marginTop: 4, color: '#b42318', fontSize: 12 }}>無法檢查：{rule.quality_error}</div>}
+        {preview?.blocking_errors?.map((message) => <div key={message} style={{ marginTop: 4, color: '#b42318', fontSize: 12 }}>阻擋：{message}</div>)}
+        {!blocked && preview?.source_unmatched_key_count > 0 && <div style={{ marginTop: 4, color: '#8a5b00', fontSize: 12 }}>提醒：未命中鍵不會阻擋發布，但這些來源資料不會建立跨來源連線。</div>}
+      </div>;
+    })}
+  </div>;
+}
+
 function Input({ label, help, value, onChange, disabled = false, containerStyle, type = 'text' }) {
   return (
     <label style={{ display: 'block', marginBottom: 14, ...containerStyle }}>
@@ -134,6 +153,7 @@ export default function BuildPage({ projectId: fixedProjectId }) {
   const [selectedTables, setSelectedTables] = useState([]);
   const [entities, setEntities] = useState([]);
   const [existingMappings, setExistingMappings] = useState([]);
+  const [migrationDrafts, setMigrationDrafts] = useState([]);
 
   const [jobId, setJobId] = useState(null);
   const [job, setJob] = useState(null);
@@ -201,6 +221,20 @@ export default function BuildPage({ projectId: fixedProjectId }) {
     } finally {
       setSourceSaving(false);
     }
+  }
+
+  async function loadRelationRuleDrafts() {
+    const res = await fetch(apiUrl(`/builder/relation-rules/migration-drafts?project_id=${encodeURIComponent(projectId)}`));
+    if (!res.ok) throw new Error(await res.text());
+    setMigrationDrafts((await res.json()).drafts || []);
+  }
+
+  async function publishRelationRuleDrafts() {
+    const publishableDrafts = migrationDrafts.filter((rule) => !rule.quality_error && rule.quality_preview?.publishable !== false);
+    if (!publishableDrafts.length) throw new Error('沒有可安全發布的跨來源關聯規則。請先修正標示為阻擋的資料品質問題。');
+    const res = await fetch(apiUrl('/builder/relation-rules/migrate'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project_id: projectId, rules: publishableDrafts.map(({ source_profile_id, target_profile_id, quality_preview, quality_error, ...rule }) => rule) }) });
+    if (!res.ok) throw new Error(await res.text());
+    setMigrationDrafts([]);
   }
 
     async function loadSchema() {
@@ -1009,6 +1043,7 @@ async function startBuild() {
             >
             尚未選擇任何資料表，請回到 Schema 步驟至少選擇一個 table。
             </div>
+            {projectId && <RelationRuleMigrationPanel drafts={migrationDrafts} onScan={() => loadRelationRuleDrafts().catch((error) => setSchemaError(error.message))} onPublish={() => publishRelationRuleDrafts().catch((error) => setSchemaError(error.message))} />}
         </Card>
         );
     }
@@ -1280,6 +1315,7 @@ async function startBuild() {
             </div>
             );
         })}
+        {projectId && <RelationRuleMigrationPanel drafts={migrationDrafts} onScan={() => loadRelationRuleDrafts().catch((error) => setSchemaError(error.message))} onPublish={() => publishRelationRuleDrafts().catch((error) => setSchemaError(error.message))} />}
         </Card>
     );
     }

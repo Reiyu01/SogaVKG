@@ -29,7 +29,7 @@ from app.services.mapping_service import MappingService
 from app.services.data_quality import preview_mappings_by_source
 from app.services.source_resolution import resolve_entity_source_adapters
 from app.services.runtime_credentials import remember_source_password
-from app.services.entity_alignment import preview_entity_alignment
+from app.services.entity_alignment import preview_entity_alignment, preview_relation_rule
 from app.adapters.source_adapter import create_source_adapter
 from app.repositories.platform_state import PlatformStateRepository
 
@@ -101,6 +101,10 @@ class RelationRuleRequest(BaseModel):
     source_column: str
     target_column: str
     display_property: str | None = None
+
+class RelationRuleMigrationRequest(BaseModel):
+    project_id: str
+    rules: list[dict[str, Any]]
 
 # ======================================================
 # Helpers
@@ -528,6 +532,63 @@ def delete_relation_rule(rule_id: str, project_id: str):
     if not state_repository.delete_relation_rule(project_id, rule_id):
         raise HTTPException(status_code=404, detail="Relation rule not found")
     return {"status": "deleted", "id": rule_id}
+
+
+@router.get("/relation-rules/migration-drafts")
+def relation_rule_migration_drafts(project_id: str):
+    """Find legacy YAML relations that cross two published source profiles."""
+    mapper = get_mapper(project_id)
+    adapters = resolve_entity_source_adapters(mapper, state_repository.list_sources(project_id))
+    drafts = []
+    for entity, mapping in mapper.mappings.items():
+        source_id = mapping.get("ingestion", {}).get("source_id")
+        for name, relation in mapping.get("relations", {}).items():
+            target = relation.get("target", {}).get("entity")
+            target_mapping = mapper.mappings.get(target, {})
+            target_source_id = target_mapping.get("ingestion", {}).get("source_id")
+            if not source_id or not target_source_id or source_id == target_source_id:
+                continue
+            draft = {"source_entity": entity, "relation_name": name, "target_entity": target,
+                "source_column": relation.get("ingestion", {}).get("foreign_key"),
+                "target_column": relation.get("ingestion", {}).get("target_key") or target_mapping.get("ingestion", {}).get("primary_key", "id"),
+                "display_property": relation.get("display", {}).get("property"),
+                "source_profile_id": source_id, "target_profile_id": target_source_id}
+            try:
+                draft["quality_preview"] = preview_relation_rule(mapping, target_mapping, adapters[entity], adapters[target], draft["source_column"], draft["target_column"], "exact")
+            except Exception as error:
+                draft["quality_error"] = str(error)
+            drafts.append(draft)
+    return {"drafts": drafts}
+
+
+@router.post("/relation-rules/migrate")
+def migrate_relation_rules(request: RelationRuleMigrationRequest):
+    mapper = get_mapper(request.project_id)
+    adapters = resolve_entity_source_adapters(mapper, state_repository.list_sources(request.project_id))
+    candidates = []
+    for rule in request.rules:
+        candidate = RelationRuleRequest(project_id=request.project_id, **rule)
+        validate_relation_rule(candidate)
+        preview = preview_relation_rule(
+            mapper.get_entity(candidate.source_entity),
+            mapper.get_entity(candidate.target_entity),
+            adapters[candidate.source_entity],
+            adapters[candidate.target_entity],
+            candidate.source_column,
+            candidate.target_column,
+        )
+        if not preview["publishable"]:
+            raise HTTPException(status_code=400, detail={
+                "message": "Relation rule migration is blocked by data quality.",
+                "source_entity": candidate.source_entity,
+                "target_entity": candidate.target_entity,
+                "blocking_errors": preview["blocking_errors"],
+            })
+        candidates.append(candidate)
+    saved = []
+    for candidate in candidates:
+        saved.append(state_repository.save_relation_rule({"id": str(uuid.uuid4()), **candidate.model_dump()}))
+    return {"relation_rules": saved, "count": len(saved)}
 
 
 # ======================================================

@@ -4,7 +4,6 @@ import os
 import sqlite3
 from time import monotonic
 from functools import lru_cache
-from pathlib import Path
 
 from app.core.config import (
     SQLITE_DB_PATH,
@@ -13,17 +12,13 @@ from app.core.config import (
     PLATFORM_STATE_DB_PATH,
 )
 
-from app.schemas.semantic_query import SemanticQuery
 
 from app.adapters.neo4j_adapter import Neo4jAdapter
-
 from app.semantic.mapper import SemanticMapper
 from app.semantic.ingestion_pipeline import (
     IngestionPipeline,
     SQLiteSourceReader,
 )
-
-from app.services.query_service import QueryService
 from app.services.nl_query_graph import NLQueryGraph
 from app.services.ingestion_job import (
     create_job,
@@ -32,7 +27,6 @@ from app.services.ingestion_job import (
 )
 from app.services.graph_projection import GraphProjectionService
 from app.services.sqlite_semantic_query import SQLiteSemanticQueryService
-from app.services.semantic_query_planner import SemanticQueryPlanner
 from app.services.source_resolution import resolve_entity_source_adapters
 from app.repositories.platform_state import PlatformStateRepository
 
@@ -43,7 +37,6 @@ router = APIRouter(
 )
 
 
-print(f"[API] SQLite DB = {SQLITE_DB_PATH}")
 print(f"[API] Mapping Dir = {MAPPING_DIR}")
 
 state_repository = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
@@ -130,25 +123,6 @@ def audit_query(project_id: str, query_kind: str, started: float, response: dict
 
 
 # ======================================================
-# Structured Semantic Query
-# ======================================================
-
-@router.post("/")
-def query(
-    request: SemanticQuery,
-    project_id: str,
-):
-    started = monotonic()
-    try:
-        result = get_service(project_id).execute(request, project_id=project_id)
-        audit_query(project_id, "semantic", started, {"result": result}, request.model_dump())
-        return result
-    except Exception as error:
-        audit_query(project_id, "semantic", started, {"error": str(error)}, request.model_dump())
-        raise
-
-
-# ======================================================
 # Natural Language Query
 # ======================================================
 
@@ -157,9 +131,6 @@ class NLQueryRequest(BaseModel):
     project_id: str
     expand_identity_mappings: bool = False
 
-class StaticQueryPlanRequest(BaseModel):
-    project_id: str
-    steps: list[dict]
 
 class DeactivateNodesRequest(BaseModel):
     project_id: str
@@ -177,22 +148,6 @@ def ask(
     return response
 
 
-@router.post("/plan/static")
-def execute_static_plan(request: StaticQueryPlanRequest):
-    """Execute an LLM-proposed plan only after Mapping/rule validation."""
-    started = monotonic()
-    try:
-        projection = get_projection_service(request.project_id)
-        result = SemanticQueryPlanner(
-            get_mapper(request.project_id), projection.sources,
-            state_repository.list_relation_rules(request.project_id),
-        ).execute_static(request.model_dump(exclude={"project_id"}))
-        audit_query(request.project_id, "static_plan", started, {"result": result}, {"steps": request.steps})
-        return result
-    except Exception as error:
-        audit_query(request.project_id, "static_plan", started, {"error": str(error)}, {"steps": request.steps})
-        raise
-
 
 @router.get("/audit-events")
 def query_audit_events(project_id: str):
@@ -200,7 +155,8 @@ def query_audit_events(project_id: str):
         raise HTTPException(status_code=404, detail="Project not found")
     return {"events": state_repository.list_query_audit_events(project_id)}
 
-@router.post("/graph/deactivate")
+
+@router.post("/graph/deactivate", deprecated=True)
 def deactivate_nodes(request: DeactivateNodesRequest):
     mapper = get_mapper(request.project_id)
     label = mapper.get_source(request.entity)["node_label"]
@@ -211,7 +167,6 @@ def deactivate_nodes(request: DeactivateNodesRequest):
         {"project_id": request.project_id, "source_ids": request.source_ids},
     )
     return {"status": "deactivated", "count": len(request.source_ids)}
-
 
 # ======================================================
 # Semantic Graph Schema
@@ -319,7 +274,7 @@ def get_projection_neighbors(project_id: str, entity: str, source_id: str, limit
     except (sqlite3.Error, ValueError) as error:
         raise HTTPException(status_code=400, detail=f"Could not expand node: {error}") from error
 
-@router.get("/graph/stats")
+@router.get("/graph/stats", deprecated=True)
 def get_graph_stats(project_id: str):
     rows = get_db().execute("""
         MATCH (n { _project_id: $project_id })
@@ -328,7 +283,7 @@ def get_graph_stats(project_id: str):
     """, {"project_id": project_id})
     return rows[0] if rows else {"nodes": 0, "edges": 0}
 
-@router.get("/graph/data")
+@router.get("/graph/data", deprecated=True)
 def get_graph_data(
     project_id: str,
     entity: str | None = None,
@@ -526,7 +481,7 @@ def get_graph_data(
 # Ingestion
 # ======================================================
 
-@router.post("/ingest")
+@router.post("/ingest", deprecated=True)
 def start_ingestion(
     background_tasks: BackgroundTasks,
 ):
@@ -577,7 +532,7 @@ def start_ingestion(
 # Ingestion Status
 # ======================================================
 
-@router.get("/ingest/{job_id}")
+@router.get("/ingest/{job_id}", deprecated=True)
 def get_ingestion_status(
     job_id: str,
 ):

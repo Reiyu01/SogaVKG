@@ -76,3 +76,50 @@ def preview_entity_alignment(
         "normalization_rule": normalization_rule,
         "blocking_errors": ([] if safe else ["Identity Mapping 的非空比對鍵必須在兩個 Entity 中都唯一。"]),
     }
+
+
+def preview_relation_rule(
+    source_mapping: dict[str, Any],
+    target_mapping: dict[str, Any],
+    source_adapter: SourceAdapter,
+    target_adapter: SourceAdapter,
+    source_column: str,
+    target_column: str,
+    normalization_rule: str = "exact",
+) -> dict[str, Any]:
+    """Preview a directed relation (source many-to-one target) safely.
+
+    This differs from an identity mapping: repeated foreign keys in the source
+    are normal (for example, many maintenance tickets can reference one asset).
+    Only duplicated target keys make an automatic many-to-one handoff ambiguous.
+    """
+    source_rows = source_adapter.fetch_rows(mapping_table(source_mapping) or "", limit=5_000)
+    target_rows = target_adapter.fetch_rows(mapping_table(target_mapping) or "", limit=5_000)
+    source = _summary(source_rows, source_column, normalization_rule)
+    target = _summary(target_rows, target_column, normalization_rule)
+    matched_keys = source["keys"] & target["keys"]
+    source_unmatched = source["keys"] - target["keys"]
+    source_non_empty_rows = len(source_rows) - source["null_key_count"]
+    matched_source_rows = sum(
+        1
+        for row in source_rows
+        if normalize_identity_key(row.get(source_column), normalization_rule) in matched_keys
+    )
+    target_keys_unique = target["duplicate_key_count"] == 0
+    blocking_errors = [] if target_keys_unique else [
+        "目標 Entity 的關聯鍵有重複值，無法安全判定每筆來源資料應連到哪一筆目標資料。"
+    ]
+    return {
+        "source": {key: value for key, value in source.items() if key != "keys"},
+        "target": {key: value for key, value in target.items() if key != "keys"},
+        "source_non_empty_row_count": source_non_empty_rows,
+        "matched_source_row_count": matched_source_rows,
+        "matched_key_count": len(matched_keys),
+        "source_unmatched_key_count": len(source_unmatched),
+        "source_unmatched_samples": [{"key": value} for value in sorted(source_unmatched, key=str)[:20]],
+        "match_rate": (matched_source_rows / source_non_empty_rows) if source_non_empty_rows else None,
+        "target_key_unique": target_keys_unique,
+        "publishable": target_keys_unique,
+        "normalization_rule": normalization_rule,
+        "blocking_errors": blocking_errors,
+    }

@@ -10,6 +10,7 @@ from app.semantic.mapper import SemanticMapper
 from app.semantic.schema_description import build_schema_description
 from app.services.query_service import QueryService
 from app.services.semantic_query_planner import SemanticQueryPlanner
+from app.services.adaptive_query_session import AdaptiveQuerySession
 
 
 MAX_RETRIES = 2
@@ -297,6 +298,7 @@ class NLQueryGraph:
     def _run_adaptive(self, question: str) -> dict:
         """The only data-query path: LLM proposes one step, executor returns a safe summary."""
         steps: list[dict[str, Any]] = []
+        session = AdaptiveQuerySession(project_id=self.project_id or "default")
         last_result: dict[str, Any] | None = None
         summaries: list[dict[str, Any]] = []
         for _ in range(5):
@@ -316,7 +318,7 @@ class NLQueryGraph:
                 return {"success": True, "type": "query", "reply": payload["answer"], "result": last_result, "translated_query": {"steps": steps}, "adaptive_summaries": summaries}
             steps.append(payload)
             try:
-                last_result = SemanticQueryPlanner(self.mapper, self.query_service.sources, self.query_service.relation_rules).execute_static({"steps": steps})
+                last_result = SemanticQueryPlanner(self.mapper, self.query_service.sources, self.query_service.relation_rules).execute_adaptive_step(session, payload)
             except ValueError as error:
                 steps.pop(); summaries.append({"rejected": str(error)}); continue
             lineage = last_result.get("lineage", {})

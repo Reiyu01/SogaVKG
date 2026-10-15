@@ -12,6 +12,7 @@ from typing import Any
 
 from app.adapters.source_adapter import SourceAdapter
 from app.semantic.mapper import SemanticMapper
+from app.services.adaptive_query_session import AdaptiveQuerySession
 
 
 @dataclass(frozen=True)
@@ -123,3 +124,24 @@ class SemanticQueryPlanner:
         final_mapping = self.mapper.get_entity(final["entity"])
         data = [{field: row.get(final_mapping["properties"][field]["column"]) for field in final["fields"]} for row in outputs[final["id"]]]
         return {"data": data, "count": len(data), "lineage": {"planner": "static", "steps": audit_steps, "policy": self.policy.__dict__}}
+
+    def execute_adaptive_step(self, session: AdaptiveQuerySession, proposed: dict[str, Any]) -> dict[str, Any]:
+        """Execute only ``proposed``; earlier handoffs remain server-side in session."""
+        session.ensure_active()
+        step = self.validate({"steps": [*session._plans, proposed]})[-1]
+        mapping = self.mapper.get_entity(step["entity"])
+        columns_by_field = {name: item["column"] for name, item in mapping.get("properties", {}).items()}
+        columns = {columns_by_field[field] for field in step["fields"]}
+        columns.update(columns_by_field[item["field"]] for item in step["filters"])
+        key_column = keys = None
+        if step["rule"]:
+            rule = step["rule"]
+            key_column = rule["source_column"]; columns.add(key_column)
+            keys = session.handoff_keys(step["input"]["from_step"], rule["target_column"])
+        primary = mapping.get("ingestion", {}).get("primary_key", "id"); columns.add(primary)
+        rows = self.sources[step["entity"]].fetch_rows(self._table(mapping), columns=columns, key_column=key_column, keys=keys, limit=step["limit"])
+        rows = [row for row in rows if all(self._matches(row.get(columns_by_field[item["field"]]), item.get("operator", "="), item.get("value")) for item in step["filters"])]
+        session.store_step(proposed, rows)
+        data = [{field: row.get(columns_by_field[field]) for field in step["fields"]} for row in rows]
+        next_rules = [rule["id"] for rule in self.relation_rules if rule["target_entity"] == step["entity"]]
+        return {"data": data, "count": len(data), "lineage": {"planner": "adaptive", "session": session.summary(step["id"], step["entity"], next_rules)}}
