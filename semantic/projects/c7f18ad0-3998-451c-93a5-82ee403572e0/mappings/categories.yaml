@@ -1,0 +1,18 @@
+project_id: c7f18ad0-3998-451c-93a5-82ee403572e0
+entity: Categories
+label: categories
+source:
+  node_label: Categories
+ingestion:
+  source_type: postgresql
+  source_table: categories
+  primary_key: id
+  source_id: 41263534-9a47-49f9-8880-05211bf5c5f0
+properties:
+  id:
+    column: id
+    type: number
+  name:
+    column: name
+    type: string
+relations: {}

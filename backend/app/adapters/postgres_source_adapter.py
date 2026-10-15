@@ -19,9 +19,9 @@ class PostgreSQLSourceAdapter(SourceAdapter):
         except ImportError as error:
             raise RuntimeError("PostgreSQL support requires psycopg; install backend requirements first") from error
         credential_ref = self.config.get("credential_ref")
-        password = os.getenv(credential_ref or "")
-        if not credential_ref or not password:
-            raise ValueError("PostgreSQL credential_ref must name an environment variable containing the password")
+        password = self.config.get("password") or os.getenv(credential_ref or "")
+        if not password:
+            raise ValueError("PostgreSQL requires a development password or credential_ref naming an environment variable")
         return psycopg.connect(host=self.config["host"], port=self.config.get("port", 5432), dbname=self.config["database"], user=self.config["username"], password=password, row_factory=dict_row)
 
     def inspect_schema(self) -> dict[str, Any]:

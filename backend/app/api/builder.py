@@ -28,6 +28,7 @@ from typing import Any
 from app.services.mapping_service import MappingService
 from app.services.data_quality import preview_mappings_by_source
 from app.services.source_resolution import resolve_entity_source_adapters
+from app.services.runtime_credentials import remember_source_password
 from app.services.entity_alignment import preview_entity_alignment
 from app.adapters.source_adapter import create_source_adapter
 from app.repositories.platform_state import PlatformStateRepository
@@ -58,6 +59,7 @@ class BuildRequest(BaseModel):
     project_id: str | None = None
 
 class SourceProfileRequest(BaseModel):
+    source_id: str | None = None
     project_id: str | None = None
     name: str = Field(min_length=1, max_length=120)
     source_type: str = "sqlite"
@@ -304,9 +306,11 @@ def save_source(request: SourceProfileRequest):
     if request.source_type == "sqlite":
         config = {"path": str(resolve_sqlite_path(request.config.get("path")))}
     elif request.source_type == "postgresql":
-        required = {"host", "database", "username", "credential_ref"}
+        required = {"host", "database", "username"}
         if missing := required - request.config.keys():
             raise HTTPException(status_code=400, detail=f"PostgreSQL config is missing: {', '.join(sorted(missing))}")
+        if not request.config.get("credential_ref") and not request.config.get("password"):
+            raise HTTPException(status_code=400, detail="PostgreSQL config requires a credential_ref or a development password")
         config = {key: request.config[key] for key in ("host", "port", "database", "username", "credential_ref") if key in request.config}
     elif request.source_type == "google_sheets":
         required = {"spreadsheet_id", "credential_ref"}
@@ -315,13 +319,25 @@ def save_source(request: SourceProfileRequest):
         config = {key: request.config[key] for key in required}
     else:
         raise HTTPException(status_code=400, detail=f"Unsupported source type: {request.source_type}")
-    return state_repository.save_source({
-        "id": str(uuid.uuid4()),
+    if request.source_id:
+        existing = state_repository.get_source(request.source_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Source profile not found")
+        if existing.get("project_id") != request.project_id:
+            raise HTTPException(status_code=400, detail="A source profile cannot be moved between projects")
+        source_id = request.source_id
+    else:
+        source_id = str(uuid.uuid4())
+    source = state_repository.save_source({
+        "id": source_id,
         "project_id": request.project_id,
         "name": request.name,
         "source_type": request.source_type,
         "config": config,
     })
+    if request.source_type == "postgresql" and request.config.get("password"):
+        remember_source_password(source["id"], request.config["password"])
+    return source
 
 
 @router.put("/sources/{source_id}")

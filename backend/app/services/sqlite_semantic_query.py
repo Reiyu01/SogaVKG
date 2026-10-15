@@ -35,6 +35,20 @@ class SemanticQueryService:
     def source_for_entity(self, entity: str) -> SourceAdapter:
         return self.sources[entity]
 
+    def validate(self, query: SemanticQuery) -> None:
+        """Validate an AI-produced query against Mapping and published rules."""
+        mapping = self.mapper.get_entity(query.entity)
+        relation_names = set(mapping.get("relations", {})) | {
+            rule["relation_name"] for rule in self.relation_rules if rule["source_entity"] == query.entity
+        }
+        allowed_fields = set(mapping.get("properties", {})) | relation_names
+        requested = set(query.fields) | {item.field for item in query.filters}
+        if query.order_by:
+            requested.add(query.order_by.field)
+        unknown = requested - allowed_fields
+        if unknown:
+            raise ValueError(f"Unknown mapped field(s) for {query.entity}: {', '.join(sorted(unknown))}")
+
     def _relation_target(self, entity: str, field: str) -> str | None:
         rule = next((item for item in self.relation_rules if item["source_entity"] == entity and item["relation_name"] == field), None)
         if rule:
@@ -99,6 +113,7 @@ class SemanticQueryService:
         return {">": value > expected, ">=": value >= expected, "<": value < expected, "<=": value <= expected}[operator]
 
     def execute(self, query: SemanticQuery, project_id: str | None = None) -> dict[str, Any]:
+        self.validate(query)
         cross_source_filters = [
             item for item in query.filters
             if self._relation_target(query.entity, item.field)

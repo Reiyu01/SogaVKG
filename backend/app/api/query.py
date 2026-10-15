@@ -70,7 +70,7 @@ def get_projection_service(project_id: str) -> GraphProjectionService:
         )
     mapper = get_mapper(project_id)
     try:
-        return GraphProjectionService(mapper, resolve_entity_source_adapters(mapper, sources))
+        return GraphProjectionService(mapper, resolve_entity_source_adapters(mapper, sources), state_repository.list_relation_rules(project_id))
     except (FileNotFoundError, ValueError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
@@ -111,6 +111,7 @@ def get_nl_graph(project_id: str) -> NLQueryGraph:
     return NLQueryGraph(
         mapper=mapper, query_service=get_service(project_id), project_id=project_id,
         entity_alignments=state_repository.list_entity_alignments(project_id),
+        relation_rules=state_repository.list_relation_rules(project_id),
     )
 
 
@@ -272,6 +273,12 @@ def get_graph(project_id: str):
                 "source_column": alignment["source_column"],
                 "target_column": alignment["target_column"],
             },
+        })
+    for rule in state_repository.list_relation_rules(project_id):
+        edges.append({
+            "source": rule["source_entity"], "target": rule["target_entity"],
+            "label": rule["relation_name"], "relationship_type": "FEDERATED_RELATION",
+            "relation_rule_id": rule["id"],
         })
 
     return {

@@ -9,6 +9,15 @@ from app.services.sqlite_semantic_query import SQLiteSemanticQueryService
 
 
 class SQLiteSemanticQueryTests(unittest.TestCase):
+    def test_validates_ai_query_fields_before_execution(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mappings = root / "mappings"; mappings.mkdir()
+            (mappings / "asset.yaml").write_text("entity: Asset\ningestion: {source_table: assets, primary_key: id}\nproperties: {name: {column: name}}\n", encoding="utf-8")
+            service = SQLiteSemanticQueryService(SemanticMapper(mappings), root / "assets.db")
+            with self.assertRaisesRegex(ValueError, "Unknown mapped field"):
+                service.validate(SemanticQuery(entity="Asset", fields=["not_a_field"]))
+
     def test_queries_mapping_properties_and_relations_with_parameters(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory); mappings = root / "mappings"; mappings.mkdir(); database = root / "source.db"

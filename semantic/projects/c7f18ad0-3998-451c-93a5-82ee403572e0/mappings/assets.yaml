@@ -1,0 +1,24 @@
+project_id: c7f18ad0-3998-451c-93a5-82ee403572e0
+entity: Assets
+label: assets
+source:
+  node_label: Assets
+ingestion:
+  source_type: postgresql
+  source_table: assets
+  primary_key: id
+  source_id: 41263534-9a47-49f9-8880-05211bf5c5f0
+properties:
+  id:
+    column: id
+    type: number
+  asset_code:
+    column: asset_code
+    type: string
+  name:
+    column: name
+    type: string
+  category_id:
+    column: category_id
+    type: number
+relations: {}

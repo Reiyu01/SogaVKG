@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 
 from app.repositories.platform_state import PlatformStateRepository
@@ -71,6 +72,16 @@ class PlatformStateRepositoryTests(unittest.TestCase):
             version = repository.create_mapping_version("project-1", [{"entity": "Asset"}])
             self.assertEqual(repository.list_relation_rules("project-1"), [rule])
             self.assertEqual(repository.get_mapping_version("project-1", version["version"])["relation_rules"], [rule])
+
+    def test_job_result_serializes_postgres_decimal_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repository = PlatformStateRepository(Path(directory) / "platform.db")
+            repository.create_job({
+                "id": "job-decimal", "status": "done", "logs": [], "error": None,
+                "started_at": "2026-01-01T00:00:00+00:00", "finished_at": "2026-01-01T00:01:00+00:00",
+                "result": {"sample": {"amount": Decimal("12.50")}},
+            })
+            self.assertEqual(repository.get_job("job-decimal")["result"]["sample"]["amount"], "12.50")
 
 
 if __name__ == "__main__":

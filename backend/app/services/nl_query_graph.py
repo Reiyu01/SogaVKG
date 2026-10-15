@@ -9,6 +9,7 @@ from app.schemas.semantic_query import SemanticQuery
 from app.semantic.mapper import SemanticMapper
 from app.semantic.schema_description import build_schema_description
 from app.services.query_service import QueryService
+from app.services.semantic_query_planner import SemanticQueryPlanner
 
 
 MAX_RETRIES = 2
@@ -90,10 +91,14 @@ QUERY_TOOL = {
     },
 }
 
+PLAN_TOOL = {"type": "function", "function": {"name": "build_static_plan", "description": "Use for a multi-step cross-source query. Each later step must reference an earlier step through a published relation_rule_id.", "parameters": {"type": "object", "properties": {"steps": {"type": "array", "items": {"type": "object"}}}, "required": ["steps"]}}}
+
 
 class GraphState(TypedDict, total=False):
     question: str
     raw_query: dict[str, Any] | None
+    raw_plan: dict[str, Any] | None
+    query_plan: dict[str, Any] | None
     semantic_query: SemanticQuery
     chat_reply: str | None
     error: str | None
@@ -110,11 +115,10 @@ class NLQueryGraph:
       - 使用者想查資料 -> 模型呼叫工具，走原本的驗證/執行/重試流程
     """
 
-    def __init__(self, mapper: SemanticMapper, query_service: QueryService, project_id: str | None = None, entity_alignments: list[dict] | None = None):
+    def __init__(self, mapper: SemanticMapper, query_service: QueryService, project_id: str | None = None, entity_alignments: list[dict] | None = None, relation_rules: list[dict] | None = None):
         self.mapper = mapper
         self.query_service = query_service
         self.project_id = project_id
-        self.builder = query_service
         self.entity_alignments = entity_alignments or []
 
         self.client = OpenAI(
@@ -123,7 +127,7 @@ class NLQueryGraph:
         )
         self.model_name = os.environ["MY_MODEL_NAME"]
 
-        self.schema_text = build_schema_description(mapper, entity_alignments)
+        self.schema_text = build_schema_description(mapper, entity_alignments, relation_rules)
         self.graph = self._build_graph()
 
     # ------------------------------------------------------
@@ -193,7 +197,7 @@ class NLQueryGraph:
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content},
             ],
-            tools=[QUERY_TOOL],
+            tools=[QUERY_TOOL, PLAN_TOOL],
             tool_choice="auto",
         )
 
@@ -222,7 +226,8 @@ class NLQueryGraph:
             }
 
         return {
-            "raw_query": raw_query,
+            "raw_query": raw_query if tool_calls[0].function.name == "build_semantic_query" else None,
+            "raw_plan": raw_query if tool_calls[0].function.name == "build_static_plan" else None,
             "chat_reply": None,
             "attempts": attempts,
         }
@@ -237,6 +242,13 @@ class NLQueryGraph:
     # ------------------------------------------------------
 
     def _validate_node(self, state: GraphState) -> dict:
+        if state.get("raw_plan") is not None:
+            try:
+                plan = state["raw_plan"]
+                SemanticQueryPlanner(self.mapper, self.query_service.sources, self.query_service.relation_rules).validate(plan)
+                return {"query_plan": plan, "error": None}
+            except ValueError as exc:
+                return {"error": str(exc)}
         raw_query = state.get("raw_query")
 
         if raw_query is None:
@@ -248,7 +260,7 @@ class NLQueryGraph:
             return {"error": f"查詢格式不正確：{exc}"}
 
         try:
-            self.builder.build(semantic_query)
+            self.query_service.validate(semantic_query)
         except ValueError as exc:
             return {"error": str(exc)}
 
@@ -268,6 +280,8 @@ class NLQueryGraph:
     # ------------------------------------------------------
 
     def _execute_node(self, state: GraphState) -> dict:
+        if state.get("query_plan") is not None:
+            return {"result": SemanticQueryPlanner(self.mapper, self.query_service.sources, self.query_service.relation_rules).execute_static(state["query_plan"])}
         result = self.query_service.execute_with_identity_mappings(state["semantic_query"], self.entity_alignments) if state.get("expand_identity_mappings") else self.query_service.execute(state["semantic_query"], project_id=self.project_id)
         return {"result": result}
 
@@ -299,7 +313,7 @@ class NLQueryGraph:
         return {
             "success": True,
             "type": "query",
-            "translated_query": final_state["semantic_query"].model_dump(),
+            "translated_query": final_state["query_plan"] if final_state.get("query_plan") is not None else final_state["semantic_query"].model_dump(),
             "result": final_state["result"],
             "attempts": final_state.get("attempts", 0),
         }

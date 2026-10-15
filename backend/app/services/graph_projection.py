@@ -15,8 +15,9 @@ from app.semantic.mapper import SemanticMapper
 
 
 class GraphProjectionService:
-    def __init__(self, mapper: SemanticMapper, sources: SourceAdapter | dict[str, SourceAdapter] | Path | dict[str, Path]):
+    def __init__(self, mapper: SemanticMapper, sources: SourceAdapter | dict[str, SourceAdapter] | Path | dict[str, Path], relation_rules: list[dict[str, Any]] | None = None):
         self.mapper = mapper
+        self.relation_rules = relation_rules or []
         # Path inputs are retained for callers of the original SQLite-only API.
         if isinstance(sources, Path):
             adapter = SQLiteSourceAdapter(sources)
@@ -32,6 +33,20 @@ class GraphProjectionService:
 
     def source_for_entity(self, entity: str) -> SourceAdapter:
         return self.sources[entity]
+
+    def _relations(self, entity: str, mapping: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """Published rules override legacy YAML relations in graph projection."""
+        relations = dict(mapping.get("relations", {}))
+        for rule in self.relation_rules:
+            if rule["source_entity"] != entity:
+                continue
+            relations[rule["relation_name"]] = {
+                "target": {"entity": rule["target_entity"]},
+                "ingestion": {"foreign_key": rule["source_column"], "target_key": rule["target_column"]},
+                "label": rule["relation_name"],
+                "rule_id": rule["id"],
+            }
+        return relations
 
     @staticmethod
     def _node_id(entity: str, source_id: Any) -> str:
@@ -87,7 +102,7 @@ class GraphProjectionService:
             raise ValueError(f"{entity} record {source_id!r} was not found")
         source = rows[0]
         source_node = self._node_id(entity, source[primary_key])
-        for relation_name, relation in mapping.get("relations", {}).items():
+        for relation_name, relation in self._relations(entity, mapping).items():
             target_entity = relation.get("target", {}).get("entity")
             if target_entity not in self.mapper.mappings:
                 continue
@@ -128,7 +143,7 @@ class GraphProjectionService:
 
         for entity, mapping in mappings.items():
             source_key = self._primary_key(mapping)
-            for relation_name, relation in mapping.get("relations", {}).items():
+            for relation_name, relation in self._relations(entity, mapping).items():
                 target_entity = relation.get("target", {}).get("entity")
                 if target_entity not in mappings:
                     continue
@@ -144,7 +159,7 @@ class GraphProjectionService:
                     if target_value is None or target_row is None:
                         continue
                     source = self._node_id(entity, row[source_key])
-                    target = self._node_id(target_entity, target_row[target_key])
+                    target = self._node_id(target_entity, target_row[self._primary_key(target_mapping)])
                     edge_id = f"{source}:{relation_name}:{target}"
                     edges[edge_id] = {
                         "id": edge_id,

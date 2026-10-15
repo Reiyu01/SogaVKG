@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from app.adapters.source_adapter import SourceAdapter, create_source_adapter
+from app.services.runtime_credentials import source_config_with_runtime_password
 from app.semantic.mapper import SemanticMapper
 
 
@@ -48,7 +49,7 @@ def resolve_entity_source_adapters(mapper: SemanticMapper, sources: list[dict[st
     def adapter_for(source: dict[str, Any]) -> SourceAdapter:
         source_id = source["id"]
         if source_id not in adapter_cache:
-            adapter_cache[source_id] = create_source_adapter(source["source_type"], source["config"])
+            adapter_cache[source_id] = create_source_adapter(source["source_type"], source_config_with_runtime_password(source))
         return adapter_cache[source_id]
 
     def tables_for(source: dict[str, Any]) -> set[str]:
@@ -84,7 +85,9 @@ def resolve_entity_source_adapters(mapper: SemanticMapper, sources: list[dict[st
                 ) from error
             adapters[entity] = adapter_for(source)
             continue
-        source = next((item for item in usable if source_profile_contains_table(item, table)), None)
+        declared_type = mapping.get("ingestion", {}).get("source_type")
+        candidates = [item for item in usable if not declared_type or item.get("source_type") == declared_type]
+        source = next((item for item in candidates if source_profile_contains_table(item, table)), None)
         if source is None:
             raise ValueError(f"No enabled source contains {entity}.{table}")
         adapters[entity] = adapter_for(source)

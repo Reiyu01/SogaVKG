@@ -5,7 +5,7 @@
 from app.semantic.mapper import SemanticMapper
 
 
-def build_schema_description(mapper: SemanticMapper, entity_alignments: list[dict] | None = None) -> str:
+def build_schema_description(mapper: SemanticMapper, entity_alignments: list[dict] | None = None, relation_rules: list[dict] | None = None) -> str:
     """
     把所有已載入的語義映射，轉成給 AI 看的純文字說明，
     讓 AI 知道有哪些 entity、property、relation 可以查詢。
@@ -24,7 +24,12 @@ def build_schema_description(mapper: SemanticMapper, entity_alignments: list[dic
                 prop_type = info.get("type", "string")
                 lines.append(f"  - {name}（{prop_label}, type={prop_type}）")
 
-        relations = mapping.get("relations", {})
+        relations = dict(mapping.get("relations", {}))
+        for rule in relation_rules or []:
+            if rule["source_entity"] == entity:
+                relations[rule["relation_name"]] = {
+                    "label": f"{rule['relation_name']} (rule_id={rule.get('id', 'published-rule')})", "target": {"entity": rule["target_entity"]},
+                }
         if relations:
             lines.append("關聯欄位（relations，會自動 JOIN）：")
             for name, info in relations.items():

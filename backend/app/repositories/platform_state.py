@@ -3,9 +3,23 @@
 import json
 import sqlite3
 import uuid
+from decimal import Decimal
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+
+def _json_default(value: Any) -> str:
+    """Preserve non-JSON database scalars safely in platform metadata."""
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, (datetime, Path)):
+        return str(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+def _json_dumps(value: Any) -> str:
+    return json.dumps(value, default=_json_default)
 
 
 class PlatformStateRepository:
@@ -146,7 +160,7 @@ class PlatformStateRepository:
         with self._connection() as connection:
             version = connection.execute("SELECT COALESCE(MAX(version), 0) + 1 FROM mapping_versions WHERE project_id = ?", (project_id,)).fetchone()[0]
             version_id = f"{project_id}:v{version}"
-            connection.execute("INSERT INTO mapping_versions (id, project_id, version, mappings_json, entity_alignments_json, relation_rules_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (version_id, project_id, version, json.dumps(mappings), json.dumps(entity_alignments or []), json.dumps(relation_rules if relation_rules is not None else self.list_relation_rules(project_id)), now))
+            connection.execute("INSERT INTO mapping_versions (id, project_id, version, mappings_json, entity_alignments_json, relation_rules_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (version_id, project_id, version, _json_dumps(mappings), _json_dumps(entity_alignments or []), _json_dumps(relation_rules if relation_rules is not None else self.list_relation_rules(project_id)), now))
         return {"id": version_id, "version": version, "created_at": now}
 
     def latest_mapping_version(self, project_id: str) -> dict[str, Any] | None:
@@ -232,7 +246,7 @@ class PlatformStateRepository:
         with self._connection() as connection:
             connection.execute("INSERT INTO query_audit_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
                 str(uuid.uuid4()), event["project_id"], event["query_kind"], event.get("mapping_version_id"),
-                json.dumps(event.get("sources", [])), json.dumps(event.get("plan", {})), event.get("result_count"),
+                _json_dumps(event.get("sources", [])), _json_dumps(event.get("plan", {})), event.get("result_count"),
                 event["duration_ms"], event.get("error"), datetime.now(timezone.utc).isoformat(),
             ))
 
@@ -243,7 +257,7 @@ class PlatformStateRepository:
 
     @staticmethod
     def _record_entity_alignment_audit(connection, alignment: dict[str, Any], action: str) -> None:
-        connection.execute("INSERT INTO entity_alignment_audit_events VALUES (?, ?, ?, ?, ?, ?)", (str(uuid.uuid4()), alignment["project_id"], alignment["id"], action, json.dumps(alignment), datetime.now(timezone.utc).isoformat()))
+        connection.execute("INSERT INTO entity_alignment_audit_events VALUES (?, ?, ?, ?, ?, ?)", (str(uuid.uuid4()), alignment["project_id"], alignment["id"], action, _json_dumps(alignment), datetime.now(timezone.utc).isoformat()))
 
     def latest_job(self, project_id: str) -> dict[str, Any] | None:
         with self._connection() as connection:
@@ -285,7 +299,7 @@ class PlatformStateRepository:
                 """,
                 (
                     source["id"], source.get("project_id"), source["name"], source["source_type"],
-                    json.dumps(source["config"]), now, now,
+                    _json_dumps(source["config"]), now, now,
                 ),
             )
         return self.get_source(source["id"])  # type: ignore[return-value]
@@ -307,8 +321,8 @@ class PlatformStateRepository:
                 (id, project_id, status, logs_json, error, source_id, started_at, finished_at, result_json, mapping_version_id)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    job["id"], job.get("project_id"), job["status"], json.dumps(job["logs"]), job["error"],
-                    job.get("source_id"), job["started_at"], job["finished_at"], json.dumps(job.get("result")), job.get("mapping_version_id"),
+                    job["id"], job.get("project_id"), job["status"], _json_dumps(job["logs"]), job["error"],
+                    job.get("source_id"), job["started_at"], job["finished_at"], _json_dumps(job.get("result")), job.get("mapping_version_id"),
                 ),
             )
 
@@ -318,7 +332,7 @@ class PlatformStateRepository:
                 """UPDATE ingestion_jobs
                 SET status = ?, logs_json = ?, error = ?, finished_at = ?, result_json = ?, mapping_version_id = ?
                 WHERE id = ?""",
-                (job["status"], json.dumps(job["logs"]), job["error"], job["finished_at"], json.dumps(job.get("result")), job.get("mapping_version_id"), job["id"]),
+                (job["status"], _json_dumps(job["logs"]), job["error"], job["finished_at"], _json_dumps(job.get("result")), job.get("mapping_version_id"), job["id"]),
             )
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:

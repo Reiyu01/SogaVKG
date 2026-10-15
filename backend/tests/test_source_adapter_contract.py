@@ -2,6 +2,7 @@ import tempfile
 import unittest
 import sqlite3
 from pathlib import Path
+from unittest.mock import patch
 
 from app.adapters.source_adapter import SourceAdapter
 from app.schemas.semantic_query import SemanticQuery
@@ -9,6 +10,7 @@ from app.semantic.mapper import SemanticMapper
 from app.services.graph_projection import GraphProjectionService
 from app.services.sqlite_semantic_query import SemanticQueryService
 from app.adapters.source_adapter import SQLiteSourceAdapter
+from app.services.source_resolution import resolve_entity_source_adapters
 
 
 class MemoryPostgreSQLAdapter(SourceAdapter):
@@ -27,6 +29,20 @@ class MemoryPostgreSQLAdapter(SourceAdapter):
 
 
 class SourceAdapterContractTests(unittest.TestCase):
+    def test_unbound_mapping_respects_declared_source_type(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mappings = Path(directory) / "mappings"; mappings.mkdir()
+            (mappings / "asset.yaml").write_text("entity: Asset\ningestion: {source_type: sqlite, source_table: assets, primary_key: id}\nproperties: {name: {column: name}}\n", encoding="utf-8")
+            sqlite_adapter = MemoryPostgreSQLAdapter({"assets": [{"id": 1, "name": "SQLite asset"}]})
+            sqlite_adapter.source_type = "sqlite"
+            sources = [
+                {"id": "postgres", "active": True, "source_type": "postgresql", "config": {"label": "postgres"}},
+                {"id": "sqlite", "active": True, "source_type": "sqlite", "config": {"label": "sqlite"}},
+            ]
+            with patch("app.services.source_resolution.create_source_adapter", side_effect=lambda _, config: sqlite_adapter if config["label"] == "sqlite" else self.fail("PostgreSQL must not be inspected")):
+                resolved = resolve_entity_source_adapters(SemanticMapper(mappings), sources)
+            self.assertIs(resolved["Asset"], sqlite_adapter)
+
     def test_sqlite_fetch_rows_pushes_key_lookup_projection_and_limit(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "source.db"

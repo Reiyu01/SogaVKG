@@ -27,6 +27,15 @@ class EntityAlignmentTests(unittest.TestCase):
             self.assertIn("GoogleSheetAsset 與 Asset 是同一概念", description)
             self.assertIn("asset_code = asset_code", description)
 
+    def test_exposes_published_relation_rules_to_ai_schema(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mappings = Path(directory) / "mappings"; mappings.mkdir()
+            (mappings / "asset.yaml").write_text("entity: Asset\nproperties: {asset_code: {column: asset_code}}\n", encoding="utf-8")
+            (mappings / "ticket.yaml").write_text("entity: MaintenanceTicket\nproperties: {status: {column: status}}\n", encoding="utf-8")
+            description = build_schema_description(SemanticMapper(mappings), relation_rules=[{"source_entity": "Asset", "relation_name": "maintenance_ticket", "target_entity": "MaintenanceTicket"}])
+            self.assertIn("maintenance_ticket", description)
+            self.assertIn("關聯到 MaintenanceTicket", description)
+
 
 if __name__ == "__main__":
     unittest.main()

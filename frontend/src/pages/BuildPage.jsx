@@ -88,7 +88,7 @@ function StepIntro({ title, children }) {
   return <div style={{ margin: '-2px 0 18px', padding: '12px 14px', borderLeft: '3px solid #185fa5', borderRadius: 6, background: '#eef6ff', color: '#344054', fontSize: 13, lineHeight: 1.55 }}><strong>{title}</strong><div style={{ marginTop: 3 }}>{children}</div></div>;
 }
 
-function Input({ label, help, value, onChange, disabled = false, containerStyle }) {
+function Input({ label, help, value, onChange, disabled = false, containerStyle, type = 'text' }) {
   return (
     <label style={{ display: 'block', marginBottom: 14, ...containerStyle }}>
       <div style={{ fontSize: 13, color: '#555', marginBottom: 6 }}>
@@ -96,6 +96,7 @@ function Input({ label, help, value, onChange, disabled = false, containerStyle 
       </div>
 
       <input
+        type={type}
         value={value}
         disabled={disabled}
         onChange={(e) => onChange?.(e.target.value)}
@@ -119,7 +120,7 @@ export default function BuildPage({ projectId: fixedProjectId }) {
   const [knowledgeName, setKnowledgeName] = useState('未命名知識圖譜');
   const [sourceType, setSourceType] = useState('sqlite');
   const [sourcePath, setSourcePath] = useState('');
-  const [postgresConfig, setPostgresConfig] = useState({ host: '', port: '5432', database: '', username: '', credential_ref: '' });
+  const [postgresConfig, setPostgresConfig] = useState({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '' });
   const [googleSheetsConfig, setGoogleSheetsConfig] = useState({ spreadsheet_id: '', credential_ref: '' });
   const [sourceId, setSourceId] = useState(null);
   const [sources, setSources] = useState([]);
@@ -132,6 +133,7 @@ export default function BuildPage({ projectId: fixedProjectId }) {
 
   const [selectedTables, setSelectedTables] = useState([]);
   const [entities, setEntities] = useState([]);
+  const [existingMappings, setExistingMappings] = useState([]);
 
   const [jobId, setJobId] = useState(null);
   const [job, setJob] = useState(null);
@@ -157,6 +159,17 @@ export default function BuildPage({ projectId: fixedProjectId }) {
       .catch(() => setSources([]));
   }, [projectId]);
 
+  useEffect(() => {
+    if (!projectId) {
+      setExistingMappings([]);
+      return;
+    }
+    fetch(apiUrl(`/builder/mappings?project_id=${encodeURIComponent(projectId)}`))
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((data) => setExistingMappings(data.mappings || []))
+      .catch(() => setExistingMappings([]));
+  }, [projectId]);
+
   async function saveSourceProfile() {
     if (sourceType === 'sqlite' && !sourcePath.trim()) {
       setSchemaError('請先輸入 SQLite Path 才能儲存資料來源。');
@@ -169,6 +182,7 @@ export default function BuildPage({ projectId: fixedProjectId }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          source_id: sourceId,
           name: knowledgeName.trim() || '未命名資料來源',
           project_id: projectId,
           source_type: sourceType,
@@ -507,7 +521,7 @@ async function startBuild() {
                   if (!source) return;
                   setSourceType(source.source_type);
                   setSourcePath(source.config.path || '');
-                  if (source.source_type === 'postgresql') setPostgresConfig({ host: source.config.host || '', port: String(source.config.port || 5432), database: source.config.database || '', username: source.config.username || '', credential_ref: source.config.credential_ref || '' });
+                  if (source.source_type === 'postgresql') setPostgresConfig({ host: source.config.host || '', port: String(source.config.port || 5432), database: source.config.database || '', username: source.config.username || '', credential_ref: source.config.credential_ref || '', password: '' });
                   if (source.source_type === 'google_sheets') setGoogleSheetsConfig({ spreadsheet_id: source.config.spreadsheet_id || '', credential_ref: source.config.credential_ref || '' });
                 }} style={{ display: 'block', width: '100%', marginTop: 6, padding: '9px 11px', border: '1px solid #d8d8d8', borderRadius: 7 }}>
                   <option value="">新增或本次臨時使用資料來源</option>
@@ -598,8 +612,9 @@ async function startBuild() {
             <Input label="Database" value={postgresConfig.database} onChange={(value) => setPostgresConfig({ ...postgresConfig, database: value })} />
             <Input label="Username" value={postgresConfig.username} onChange={(value) => setPostgresConfig({ ...postgresConfig, username: value })} />
             <Input label="Credential reference" value={postgresConfig.credential_ref} onChange={(value) => setPostgresConfig({ ...postgresConfig, credential_ref: value })} />
-            <p style={{ marginTop: -6, color: '#667085', fontSize: 12 }}>填入存放密碼的環境變數名稱，例如 <code>VKG_POSTGRES_PASSWORD</code>；不輸入密碼。</p>
-            <button onClick={saveSourceProfile} disabled={sourceSaving || !postgresConfig.host || !postgresConfig.database || !postgresConfig.username || !postgresConfig.credential_ref} style={{ marginTop: -4, marginBottom: 16, border: '1px solid #185fa5', borderRadius: 8, padding: '8px 12px', color: '#185fa5', background: '#fff', cursor: 'pointer' }}>{sourceSaving ? '儲存中...' : '儲存為資料來源'}</button>
+            <Input label="Password（開發模式）" type="password" value={postgresConfig.password} onChange={(value) => setPostgresConfig({ ...postgresConfig, password: value })} />
+            <p style={{ marginTop: -6, color: '#667085', fontSize: 12 }}>可直接輸入開發密碼；它只保留在後端記憶體，重啟後需重填。正式環境請填 Credential reference，例如 <code>VKG_POSTGRES_PASSWORD</code>。</p>
+            <button onClick={saveSourceProfile} disabled={sourceSaving || !postgresConfig.host || !postgresConfig.database || !postgresConfig.username || (!postgresConfig.credential_ref && !postgresConfig.password)} style={{ marginTop: -4, marginBottom: 16, border: '1px solid #185fa5', borderRadius: 8, padding: '8px 12px', color: '#185fa5', background: '#fff', cursor: 'pointer' }}>{sourceSaving ? '儲存中...' : sourceId ? '更新資料來源' : '儲存為資料來源'}</button>
             </>}
 
             {sourceType === 'google_sheets' && <>
@@ -652,7 +667,7 @@ async function startBuild() {
             }
             style={{
                 background:
-                sourceType === 'sqlite' || sourceType === 'google_sheets'
+                sourceType === 'sqlite' || sourceType === 'postgresql' || sourceType === 'google_sheets'
                     ? '#185fa5'
                     : '#aaa',
 
@@ -662,7 +677,7 @@ async function startBuild() {
                 padding: '10px 16px',
 
                 cursor:
-                sourceType === 'sqlite' || sourceType === 'google_sheets'
+                sourceType === 'sqlite' || sourceType === 'postgresql' || sourceType === 'google_sheets'
                     ? 'pointer'
                     : 'not-allowed',
 
@@ -1293,6 +1308,10 @@ async function startBuild() {
     }
 
     const entitiesWithRelations = selectedEntities;
+    const relationTargets = [
+      ...selectedEntities,
+      ...existingMappings.filter((mapping) => !selectedEntities.some((entity) => entity.entity === mapping.entity)),
+    ];
 
     return (
         <Card title="資料之間的關係">
@@ -1348,7 +1367,7 @@ async function startBuild() {
                     const next = structuredClone(entities);
                     next[entityIndex].relations = [...(next[entityIndex].relations || []), {
                       name: 'related_to', label: '關聯到', relationshipType: 'RELATED_TO',
-                      foreignKey: '', targetEntity: selectedEntities.find((item) => item.entity !== entity.entity)?.entity || entity.entity,
+                      foreignKey: '', targetEntity: relationTargets.find((item) => item.entity !== entity.entity)?.entity || entity.entity,
                       targetKey: 'id', displayProperty: 'name',
                     }];
                     setEntities(next);
@@ -1509,11 +1528,11 @@ async function startBuild() {
                             background: '#fff',
                             }}
                         >
-                            {selectedEntities.map(
+                            {relationTargets.map(
                             (targetEntity) => (
                                 <option
                                 key={
-                                    targetEntity.sourceTable
+                                    targetEntity.sourceTable || targetEntity.entity
                                 }
                                 value={
                                     targetEntity.entity
