@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { apiUrl } from '../config';
 
 const ASK_API_URL = apiUrl('/query/ask');
@@ -119,6 +120,18 @@ function AssistantBubble({ item }) {
 
             <ResultTable rows={item.result.data} />
 
+            {item.adaptiveSummaries?.length > 0 && <details open style={{ marginTop: 12, fontSize: 13 }}>
+              <summary style={{ cursor: 'pointer', color: '#185fa5', fontWeight: 600 }}>查詢過程（{item.adaptiveSummaries.filter((step) => step.step_id).length} 步）</summary>
+              <ol style={{ paddingLeft: 22, margin: '10px 0 0' }}>
+                {item.adaptiveSummaries.map((step, index) => step.step_id ? <li key={step.step_id} style={{ marginBottom: 10 }}>
+                  <div><strong>{step.entity}</strong> · {step.source} · 找到 {step.result_count} 筆</div>
+                  {step.handoff?.allowed
+                    ? <div style={{ color: '#667085', fontSize: 12, marginTop: 3 }}>可沿已發布關聯繼續查詢：{step.handoff.next_rules.join('、')}</div>
+                    : <div style={{ color: '#667085', fontSize: 12, marginTop: 3 }}>此步沒有可用的下一段關聯</div>}
+                </li> : <li key={`retry-${index}`} style={{ color: '#8a5b00', marginBottom: 8 }}>系統調整查詢後重試</li>)}
+              </ol>
+            </details>}
+
             {item.result.identity_expansion && <details style={{ marginTop: '10px', fontSize: '12px' }}>
               <summary style={{ cursor: 'pointer', color: '#185fa5' }}>同概念來源：找到 {item.result.identity_expansion.matched_record_count} 筆對應資料</summary>
               {item.result.identity_expansion.matches.map((match, index) => <div key={index} style={{ marginTop: 8, padding: 10, background: 'white', borderRadius: 6 }}>
@@ -217,15 +230,20 @@ function AssistantBubble({ item }) {
 // }
 
 export default function AskPage({ projectId }) {
+  const [searchParams] = useSearchParams();
   const [question, setQuestion] = useState('');
   const [messages, setMessages] = useState([]);
-  const [expandIdentityMappings, setExpandIdentityMappings] = useState(false);
 
   const bottomRef = useRef(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
+
+  useEffect(() => {
+    const exampleQuestion = searchParams.get('question');
+    if (exampleQuestion) setQuestion(exampleQuestion);
+  }, [searchParams]);
 
   const handleSubmit = async () => {
     const q = question.trim();
@@ -243,7 +261,7 @@ export default function AskPage({ projectId }) {
       const res = await fetch(ASK_API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: q, project_id: projectId, expand_identity_mappings: expandIdentityMappings }),
+        body: JSON.stringify({ question: q, project_id: projectId }),
       });
 
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -266,6 +284,7 @@ export default function AskPage({ projectId }) {
             attempts: data.attempts,
             result: data.result,
             translatedQuery: data.translated_query,
+            adaptiveSummaries: data.adaptive_summaries,
             };
         } else {
             updated[lastIndex] = {
@@ -357,10 +376,6 @@ export default function AskPage({ projectId }) {
           borderTop: '1px solid #eee',
         }}
       >
-        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#475467', whiteSpace: 'nowrap' }}>
-          <input type="checkbox" checked={expandIdentityMappings} onChange={(event) => setExpandIdentityMappings(event.target.checked)} />
-          展開同概念來源
-        </label>
         <input
           type="text"
           value={question}

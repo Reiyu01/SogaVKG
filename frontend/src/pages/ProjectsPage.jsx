@@ -37,7 +37,7 @@ export default function ProjectsPage() {
     }
   };
 
-  return <div style={{ flex: 1, padding: '32px 40px' }}>
+  return <div style={{ flex: 1, minWidth: 0, overflowY: 'auto', padding: '32px 40px' }}>
     <h2 style={{ marginTop: 0 }}>知識圖譜專案</h2>
     <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
       <input value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && create()} placeholder="新專案名稱" style={{ padding: '9px 11px', border: '1px solid #ddd', borderRadius: 7 }} />

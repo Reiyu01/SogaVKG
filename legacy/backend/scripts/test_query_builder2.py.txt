@@ -1,9 +1,17 @@
 from pathlib import Path
 
-from app.semantic import SemanticMapper, SemanticQueryBuilder
-# from app.semantic.query_builder import (
-#     SemanticQueryBuilder,
-# )
+from app.schemas.semantic_query import (
+    SemanticQuery,
+    QueryFilter,
+)
+
+from app.semantic.mapper import (
+    SemanticMapper,
+)
+
+from app.semantic.query_builder import (
+    SemanticQueryBuilder,
+)
 
 
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -21,20 +29,14 @@ def main():
         MAPPING_DIR
     )
 
-
-    # === 加上這行來檢查實際載入的 key ===
-    print("Loaded Relations:", mapper.get_relations("Asset").keys())
-    print("Loaded Properties:", mapper.get_properties("Asset").keys())
-
-
     builder = SemanticQueryBuilder(
         mapper
     )
-    
-    query = {
-        "entity": "Asset",
 
-        "fields": [
+    query = SemanticQuery(
+        entity="Asset",
+
+        fields=[
             "asset_code",
             "name",
             "quantity",
@@ -43,13 +45,22 @@ def main():
             "location",
         ],
 
-        "filters": {
-            "name": "ESP32",
-            "location": "C217",
-        },
+        filters=[
+            QueryFilter(
+                field="name",
+                operator="LIKE",
+                value="ESP32",
+            ),
 
-        "limit": 20,
-    }
+            QueryFilter(
+                field="location",
+                operator="LIKE",
+                value="C217",
+            ),
+        ],
+
+        limit=20,
+    )
 
     result = builder.build(
         query
@@ -59,7 +70,7 @@ def main():
     print("Semantic Query")
     print("=" * 60)
 
-    print(query)
+    print(query.model_dump())
 
     print()
     print("=" * 60)

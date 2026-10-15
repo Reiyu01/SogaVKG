@@ -1,4 +1,4 @@
-"""Validated, bounded execution of LLM-proposed static federated query plans.
+"""Validated, bounded execution of LLM-proposed adaptive query steps.
 
 Plans name Mapping entities and properties only.  Raw tables, SQL, and arbitrary
 join columns are deliberately absent from the public plan format.
@@ -7,7 +7,6 @@ join columns are deliberately absent from the public plan format.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from time import monotonic
 from typing import Any
 
 from app.adapters.source_adapter import SourceAdapter
@@ -24,7 +23,7 @@ class QueryPlanPolicy:
 
 
 class SemanticQueryPlanner:
-    """Validates and executes a small, Mapping-constrained static plan DSL."""
+    """Validates and executes a small, Mapping-constrained adaptive step history."""
 
     def __init__(self, mapper: SemanticMapper, sources: dict[str, SourceAdapter], relation_rules: list[dict[str, Any]], policy: QueryPlanPolicy | None = None):
         self.mapper, self.sources, self.relation_rules = mapper, sources, relation_rules
@@ -53,7 +52,6 @@ class SemanticQueryPlanner:
             step_id, entity = step.get("id"), step.get("entity")
             if not isinstance(step_id, str) or not step_id or step_id in ids:
                 raise ValueError("Every plan step needs a unique id")
-            ids.add(step_id)
             mapping = self.mapper.get_entity(entity)
             fields = step.get("fields") or list(mapping.get("properties", {}))
             if not isinstance(fields, list) or not set(fields) <= set(mapping.get("properties", {})):
@@ -83,47 +81,9 @@ class SemanticQueryPlanner:
                 previous = next(candidate for candidate in validated if candidate["id"] == from_step)
                 if rule["target_entity"] != previous["entity"]:
                     raise ValueError("Relation rule does not connect the handoff entities")
+            ids.add(step_id)
             validated.append({"id": step_id, "entity": entity, "fields": fields, "filters": filters, "limit": limit, "input": input_spec, "rule": rule})
         return validated
-
-    def execute_static(self, plan: dict[str, Any]) -> dict[str, Any]:
-        started, total_rows = monotonic(), 0
-        steps = self.validate(plan)
-        handoff_columns: dict[str, set[str]] = {}
-        for step in steps:
-            if step["rule"]:
-                handoff_columns.setdefault(step["input"]["from_step"], set()).add(step["rule"]["target_column"])
-        outputs: dict[str, list[dict[str, Any]]] = {}
-        audit_steps = []
-        for step in steps:
-            if monotonic() - started > self.policy.max_duration_seconds:
-                raise ValueError("Query plan exceeded its time budget")
-            mapping = self.mapper.get_entity(step["entity"])
-            property_columns = {field: definition["column"] for field, definition in mapping.get("properties", {}).items()}
-            columns = {property_columns[field] for field in step["fields"]}
-            columns.update(property_columns[item["field"]] for item in step["filters"])
-            key_column = keys = None
-            if step["rule"]:
-                rule = step["rule"]
-                key_column = rule["source_column"]
-                columns.add(key_column)
-                keys = {row.get(rule["target_column"]) for row in outputs[step["input"]["from_step"]] if row.get(rule["target_column"]) is not None}
-                if len(keys) > self.policy.max_rows_per_step:
-                    raise ValueError("Plan handoff exceeds the key budget")
-            primary_key = mapping.get("ingestion", {}).get("primary_key", "id")
-            columns.add(primary_key)
-            columns.update(handoff_columns.get(step["id"], set()))
-            rows = self.sources[step["entity"]].fetch_rows(self._table(mapping), columns=columns, key_column=key_column, keys=keys, limit=step["limit"])
-            rows = [row for row in rows if all(self._matches(row.get(property_columns[item["field"]]), item.get("operator", "="), item.get("value")) for item in step["filters"])]
-            total_rows += len(rows)
-            if total_rows > self.policy.max_total_rows:
-                raise ValueError("Query plan exceeded its total row budget")
-            outputs[step["id"]] = rows
-            audit_steps.append({"id": step["id"], "entity": step["entity"], "row_count": len(rows), "relation_rule_id": step["rule"]["id"] if step["rule"] else None})
-        final = steps[-1]
-        final_mapping = self.mapper.get_entity(final["entity"])
-        data = [{field: row.get(final_mapping["properties"][field]["column"]) for field in final["fields"]} for row in outputs[final["id"]]]
-        return {"data": data, "count": len(data), "lineage": {"planner": "static", "steps": audit_steps, "policy": self.policy.__dict__}}
 
     def execute_adaptive_step(self, session: AdaptiveQuerySession, proposed: dict[str, Any]) -> dict[str, Any]:
         """Execute only ``proposed``; earlier handoffs remain server-side in session."""
@@ -138,6 +98,8 @@ class SemanticQueryPlanner:
             rule = step["rule"]
             key_column = rule["source_column"]; columns.add(key_column)
             keys = session.handoff_keys(step["input"]["from_step"], rule["target_column"])
+        # Preserve approved handoff keys even when omitted from displayed fields.
+        columns.update(rule["target_column"] for rule in self.relation_rules if rule["target_entity"] == step["entity"])
         primary = mapping.get("ingestion", {}).get("primary_key", "id"); columns.add(primary)
         rows = self.sources[step["entity"]].fetch_rows(self._table(mapping), columns=columns, key_column=key_column, keys=keys, limit=step["limit"])
         rows = [row for row in rows if all(self._matches(row.get(columns_by_field[item["field"]]), item.get("operator", "="), item.get("value")) for item in step["filters"])]

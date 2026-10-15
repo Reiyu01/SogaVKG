@@ -35,16 +35,12 @@ export default function Sidebar() {
         Soga Knowledge
       </div>
 
-      <NavLink to="/" end style={linkStyle}>
-        專案
+      <NavLink to="/projects" end style={linkStyle}>
+        專案列表
       </NavLink>
 
-      <NavLink to="/build" style={linkStyle}>
-        建置資料
-      </NavLink>
-
-      <NavLink to="/ask" style={linkStyle}>
-        AI 檢索
+      <NavLink to="/guide" style={linkStyle}>
+        使用教學
       </NavLink>
     </div>
   );

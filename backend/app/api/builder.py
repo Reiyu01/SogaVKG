@@ -1,4 +1,4 @@
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from pathlib import Path
 import os
@@ -14,15 +14,10 @@ from app.core.config import (
 )
 
 from app.semantic.mapper import SemanticMapper
-from app.semantic.ingestion_pipeline import (
-    IngestionPipeline,
-    SQLiteSourceReader,
-)
 
 from app.services.ingestion_job import (
     create_job,
     get_job,
-    run_ingestion_job,
 )
 from typing import Any
 from app.services.mapping_service import MappingService

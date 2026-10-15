@@ -7,8 +7,6 @@ pydantic-settings
 python-dotenv
 pyyaml
 openai
-langgraph
 gspread 
 google-auth
-neo4j
 psycopg[binary]

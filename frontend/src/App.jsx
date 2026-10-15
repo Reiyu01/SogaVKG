@@ -1,9 +1,6 @@
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 
 import Sidebar from './Sidebar';
-import GraphPage from './pages/GraphPage';
-import AskPage from './pages/AskPage';
-import BuildPage from './pages/BuildPage';
 import ProjectGraphPage from './pages/ProjectGraphPage';
 import ProjectsPage from './pages/ProjectsPage';
 import ProjectWorkspace from './pages/ProjectWorkspace';
@@ -13,6 +10,7 @@ import ProjectOverviewPage from './pages/ProjectOverviewPage';
 import MappingVersionsPage from './pages/MappingVersionsPage';
 import SourcesPage from './pages/SourcesPage';
 import IdentityMappingsPage from './pages/IdentityMappingsPage';
+import UserGuidePage from './pages/UserGuidePage';
 
 function App() {
   return (
@@ -27,9 +25,11 @@ function App() {
         <Sidebar />
 
         <Routes>
-          <Route path="/" element={<ProjectsPage />} />
-          <Route path="/ask" element={<AskPage />} />
-          <Route path="/build" element={<BuildPage />} />
+          <Route path="/" element={<Navigate to="/projects" replace />} />
+          <Route path="/projects" element={<ProjectsPage />} />
+          <Route path="/guide" element={<UserGuidePage />} />
+          <Route path="/ask" element={<Navigate to="/projects" replace />} />
+          <Route path="/build" element={<Navigate to="/projects" replace />} />
           <Route path="/projects/:projectId" element={<ProjectWorkspace />}>
             <Route index element={<ProjectOverviewPage />} />
             <Route path="mappings" element={<MappingVersionsPage />} />

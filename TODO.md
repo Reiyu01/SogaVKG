@@ -1,5 +1,12 @@
 # Product TODO
 
+目前架構：自適應 AI 查詢＋一般聊天，圖譜由來源即時投影。舊碼與整理前路線圖見 [legacy/README.md](legacy/README.md)。
+
+- [x] 歸檔舊單步／靜態規劃、Neo4j API、匯入流程及未使用頁面。
+- [x] 移除正式程式對 Neo4j、LangGraph 的相依；保留共用查詢引擎。
+- [ ] 完整掃描關聯目標重複鍵；目前遷移品質預覽只讀取最多 5,000 筆。
+- [ ] 補上 SQLite + PostgreSQL 實際來源的自適應端對端驗收。
+
 ## Phase 1 — Project workspace MVP
 
 - [x] Create a project list, project workspace routes, and project overview page.
@@ -47,12 +54,10 @@
   - [ ] Define restricted `SourceAdapter` query capabilities: projected columns, filters, batched key lookup, pagination, row estimates, and limits.
   - [ ] Add a `SemanticQueryPlanner` that produces bounded, project-scoped query plans and selects the filtered side first.
     - [x] Define a Mapping-constrained query-plan DSL: entity projections, approved filters, published relation-rule key handoffs, bounded pagination, and no raw SQL.
-    - [x] Support static plans: the LLM proposes a complete multi-step plan, then the planner validates and executes it with bounded key handoffs. (Cost-based reordering remains pending.)
     - [ ] Add cost estimation for candidate start points using source row estimates, filter selectivity, key cardinality, and relation direction; reject plans that cannot fit policy budgets.
     - [ ] Add deterministic plan rewriting/reordering: choose the lowest-cardinality valid filtered side first, or return an explicit request for narrower filters.
     - [ ] Support adaptive plans: after each bounded source lookup, provide only key counts and approved summaries to choose the next step; enforce maximum hops (3–5), cycle detection, and total budget.
     - [ ] Add an adaptive execution loop that validates every follow-up LLM step against the same DSL and stops on empty results, policy exhaustion, duplicate/cyclic paths, or a completed answer.
-    - [ ] Implement the hybrid orchestration mode: start from an LLM candidate plan, validate/rewrite it deterministically, and request a follow-up step only when intermediate cardinality materially changes the plan.
     - [ ] Validate every LLM-proposed step against project Mapping, field permissions, relation-rule direction, allowed operators, source availability, cycle detection, and data/key/result/time budgets.
     - [ ] Audit both the LLM candidate plan and the final executed plan, including per-step source, cardinality, rule/version lineage, rewrites, and policy rejections.
   - [ ] Add a `FederatedJoinExecutor` for Mapping-approved one-hop joins with parameterized source subqueries.
@@ -74,7 +79,7 @@
   - [x] Preview exact matches, unmatched keys, null keys, and duplicate keys before publishing an Identity Mapping.
   - [x] Validate identity cardinality (default one-to-one); block publishing when either side has duplicate non-empty keys.
   - [x] Allow an explicit normalization rule for safe keys.
-  - [x] Make AI semantic queries optionally expand aligned concepts at query time without materializing instance-to-instance identity edges.
+  - [ ] Connect the existing identity-expansion query helper to adaptive execution; the current adaptive entry point does not apply the UI option.
   - [x] Return both source records and field-conflict provenance when an LLM query follows an Identity Mapping.
   - [x] Add audit history and Mapping-version snapshots for Identity Mapping changes.
 - [ ] Provide Mapping templates for common domains.
@@ -83,17 +88,14 @@
 
 - [ ] Add users, organizations, project roles, and authorization checks.
 - [ ] Record query audit trails, source lineage, and AI-query history.
-- [ ] Provision one isolated Neo4j database per project and route all project operations to it.
 - [ ] Replace in-process background jobs with a persistent asynchronous worker and queue.
 - [ ] Add Docker Compose/deployment configuration, health monitoring, backup, and restore procedures.
 - [ ] Add API rate limiting, credential management, encryption, and data-retention/deletion policies.
 
 ## Project isolation before production
 
-- [ ] **One Neo4j database per project.** Provision a dedicated Neo4j database when a project is created, store its database identifier with the project, and route all ingestion, graph exploration, and query execution through that database.
-- [ ] Add project deletion/archival rules that preserve or explicitly remove the associated Neo4j database.
-- [ ] Add per-project Neo4j credentials or least-privilege access controls.
-- [ ] Add migration tooling from the development shared database to project-specific databases.
+- [ ] Enforce per-project source access controls and archival policies.
+
 
 ## Project model
 
