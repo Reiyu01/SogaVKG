@@ -3,5 +3,5 @@ import LazyProjectedGraph from '../LazyProjectedGraph';
 
 export default function ProjectGraphPage() {
   const { projectId } = useParams();
-  return <div style={{ flex: 1, height: '100vh', overflow: 'hidden' }}><LazyProjectedGraph projectId={projectId} /></div>;
+  return <div style={{ flex: 1, minWidth: 0, minHeight: 0, height: '100%', overflow: 'hidden' }}><LazyProjectedGraph projectId={projectId} /></div>;
 }

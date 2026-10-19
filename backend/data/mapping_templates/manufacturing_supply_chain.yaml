@@ -1,0 +1,84 @@
+id: manufacturing_supply_chain
+version: 1
+name: 製造業供應鏈
+description: 將常見的物料、庫存、產品、BOM、訂單、供應商與工單概念對應到來源結構。欄位與關係候選只是建議，會先做鍵值品質檢查，套用後仍可自行調整。
+entities:
+  - entity: Material
+    label: 物料
+    table_candidates: [materials, material, ft_demo_materials]
+    primary_key_candidates: [material_code, material_id, id]
+    properties:
+      material_code: {type: string, columns: [material_code, material_id, code]}
+      material_name: {type: string, columns: [material_name, name, description]}
+      criticality: {type: string, columns: [criticality, priority, importance]}
+  - entity: Inventory
+    label: 庫存
+    table_candidates: [inventory, inventories, stock, ft_demo_inventory]
+    primary_key_candidates: [material_code, inventory_id, id]
+    properties:
+      material_code: {type: string, columns: [material_code, material_id]}
+      on_hand_qty: {type: number, columns: [on_hand_qty, quantity, stock_qty]}
+      safety_stock_qty: {type: number, columns: [safety_stock_qty, safety_stock, min_qty]}
+  - entity: Product
+    label: 產品
+    table_candidates: [products, product, ft_demo_products]
+    primary_key_candidates: [product_code, product_id, id]
+    properties:
+      product_code: {type: string, columns: [product_code, product_id, code]}
+      product_name: {type: string, columns: [product_name, name]}
+      production_line: {type: string, columns: [production_line, line, work_center]}
+  - entity: BOM
+    label: 產品物料表
+    table_candidates: [bom, boms, bill_of_materials, ft_demo_bom]
+    primary_key_candidates: [bom_id, id]
+    properties:
+      bom_id: {type: string, columns: [bom_id, id]}
+      product_code: {type: string, columns: [product_code, product_id]}
+      material_code: {type: string, columns: [material_code, material_id]}
+      qty_per_unit: {type: number, columns: [qty_per_unit, quantity_per_unit, usage_qty]}
+  - entity: CustomerOrder
+    label: 客戶訂單
+    table_candidates: [customer_orders, sales_orders, orders, ft_demo_customer_orders]
+    primary_key_candidates: [order_no, order_id, id]
+    properties:
+      order_no: {type: string, columns: [order_no, order_id, id]}
+      customer_name: {type: string, columns: [customer_name, customer, client_name]}
+      product_code: {type: string, columns: [product_code, product_id]}
+      order_qty: {type: number, columns: [order_qty, quantity, qty]}
+      due_date: {type: string, columns: [due_date, delivery_date]}
+  - entity: Supplier
+    label: 供應商
+    table_candidates: [suppliers, supplier, ft_demo_suppliers]
+    primary_key_candidates: [supplier_code, supplier_id, id]
+    properties:
+      supplier_code: {type: string, columns: [supplier_code, supplier_id, code]}
+      supplier_name: {type: string, columns: [supplier_name, name]}
+  - entity: SupplierMaterial
+    label: 供應商供料
+    table_candidates: [supplier_materials, supplier_parts, ft_demo_supplier_materials]
+    primary_key_candidates: [supplier_material_id, id]
+    properties:
+      supplier_material_id: {type: string, columns: [supplier_material_id, id]}
+      supplier_code: {type: string, columns: [supplier_code, supplier_id]}
+      material_code: {type: string, columns: [material_code, material_id]}
+      lead_time_days: {type: number, columns: [lead_time_days, lead_time]}
+  - entity: WorkOrder
+    label: 生產工單
+    table_candidates: [work_orders, production_orders, ft_demo_work_orders]
+    primary_key_candidates: [work_order_no, work_order_id, id]
+    properties:
+      work_order_no: {type: string, columns: [work_order_no, work_order_id, id]}
+      product_code: {type: string, columns: [product_code, product_id]}
+      material_code: {type: string, columns: [material_code, material_id]}
+      planned_qty: {type: number, columns: [planned_qty, planned_quantity, quantity]}
+      status: {type: string, columns: [status, state]}
+      due_date: {type: string, columns: [due_date, planned_date]}
+relations:
+  - {source_entity: SupplierMaterial, relation_name: supplier, target_entity: Supplier, source_property: supplier_code, target_property: supplier_code}
+  - {source_entity: SupplierMaterial, relation_name: material, target_entity: Material, source_property: material_code, target_property: material_code}
+  - {source_entity: WorkOrder, relation_name: material, target_entity: Material, source_property: material_code, target_property: material_code}
+  - {source_entity: WorkOrder, relation_name: product, target_entity: Product, source_property: product_code, target_property: product_code}
+  - {source_entity: Inventory, relation_name: material, target_entity: Material, source_property: material_code, target_property: material_code}
+  - {source_entity: BOM, relation_name: material, target_entity: Material, source_property: material_code, target_property: material_code}
+  - {source_entity: BOM, relation_name: product, target_entity: Product, source_property: product_code, target_property: product_code}
+  - {source_entity: CustomerOrder, relation_name: product, target_entity: Product, source_property: product_code, target_property: product_code}

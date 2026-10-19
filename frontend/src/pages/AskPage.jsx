@@ -104,6 +104,11 @@ function AssistantBubble({ item }) {
             查詢失敗{item.attempts ? `（嘗試 ${item.attempts} 次）` : ''}：{item.error}
           </div>
         )}
+        {item.notice && <div style={{ marginTop: 8, color: '#8a5b00', fontSize: 13 }}>{item.notice}</div>}
+        {!item.result && item.adaptiveSummaries?.length > 0 && <details style={{ marginTop: 10, fontSize: 13 }}>
+          <summary style={{ cursor: 'pointer', color: '#185fa5' }}>查詢診斷（{item.adaptiveSummaries.length} 項）</summary>
+          <ul style={{ paddingLeft: 22 }}>{item.adaptiveSummaries.map((entry, index) => <li key={index} style={{ marginTop: 6 }}>{entry.rejected || `${entry.entity || '查詢步驟'}：找到 ${entry.result_count ?? 0} 筆`}</li>)}</ul>
+        </details>}
 
         {/* 純聊天回覆 */}
         {item.chatReply && (
@@ -111,10 +116,10 @@ function AssistantBubble({ item }) {
         )}
 
         {/* 查詢結果 */}
-        {item.success && item.result && (
+        {item.result && (
           <>
             <div style={{ fontSize: '13px', color: '#5f5e5a', marginBottom: '8px' }}>
-              找到 {item.result.count} 筆結果
+              {item.success ? '找到' : '目前最後一步找到'} {item.result.count} 筆結果
               {item.attempts > 1 && `（重試了 ${item.attempts - 1} 次）`}
             </div>
 
@@ -128,7 +133,7 @@ function AssistantBubble({ item }) {
                   {step.handoff?.allowed
                     ? <div style={{ color: '#667085', fontSize: 12, marginTop: 3 }}>可沿已發布關聯繼續查詢：{step.handoff.next_rules.join('、')}</div>
                     : <div style={{ color: '#667085', fontSize: 12, marginTop: 3 }}>此步沒有可用的下一段關聯</div>}
-                </li> : <li key={`retry-${index}`} style={{ color: '#8a5b00', marginBottom: 8 }}>系統調整查詢後重試</li>)}
+                </li> : <li key={`rejected-${index}`} style={{ color: '#8a5b00', marginBottom: 8 }}>查詢提案未通過：{step.rejected || '未提供原因'}</li>)}
               </ol>
             </details>}
 
@@ -285,12 +290,17 @@ export default function AskPage({ projectId }) {
             result: data.result,
             translatedQuery: data.translated_query,
             adaptiveSummaries: data.adaptive_summaries,
+            notice: data.notice,
             };
         } else {
             updated[lastIndex] = {
             type: 'assistant',
             error: data.error,
             attempts: data.attempts,
+            result: data.result,
+            translatedQuery: data.translated_query,
+            adaptiveSummaries: data.adaptive_summaries,
+            notice: data.notice,
             };
         }
 

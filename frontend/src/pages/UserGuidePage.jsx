@@ -67,7 +67,7 @@ export default function UserGuidePage() {
           <div style={{ marginTop: 4, color: '#667085', fontSize: 12 }}>{example.description}</div>
         </button>)}
       </div>
-      {!projects.length && <p style={{ marginBottom: 0, color: '#8a5b00', fontSize: 13 }}>尚無專案，請先到左側「建立專案」。</p>}
+      {!projects.length && <p style={{ marginBottom: 0, color: '#8a5b00', fontSize: 13 }}>尚無專案，請先到「專案列表」頁建立專案。</p>}
     </div>
   </div>;
 }

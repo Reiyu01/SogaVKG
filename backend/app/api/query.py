@@ -1,8 +1,10 @@
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+import logging
 import os
 import sqlite3
 from time import monotonic
+from typing import Any
 
 from app.core.config import (
     MAPPING_DIR,
@@ -28,6 +30,7 @@ router = APIRouter(
 print(f"[API] Mapping Dir = {MAPPING_DIR}")
 
 state_repository = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
+logger = logging.getLogger(__name__)
 
 
 # ======================================================
@@ -51,7 +54,7 @@ def get_projection_service(project_id: str) -> GraphProjectionService:
         )
     mapper = get_mapper(project_id)
     try:
-        return GraphProjectionService(mapper, resolve_entity_source_adapters(mapper, sources), state_repository.list_relation_rules(project_id))
+        return GraphProjectionService(mapper, resolve_entity_source_adapters(mapper, sources), state_repository.list_relation_rules(project_id), state_repository.list_entity_alignments(project_id))
     except (FileNotFoundError, ValueError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
@@ -88,14 +91,19 @@ def get_nl_graph(project_id: str) -> NLQueryGraph:
 
 
 def audit_query(project_id: str, query_kind: str, started: float, response: dict, plan: dict | None = None) -> None:
-    lineage = response.get("result", {}).get("lineage", {})
+    result = response.get("result")
+    if not isinstance(result, dict):
+        result = {}
+    lineage = result.get("lineage")
+    if not isinstance(lineage, dict):
+        lineage = {}
     latest_version = state_repository.latest_mapping_version(project_id)
     state_repository.record_query_audit_event({
         "project_id": project_id, "query_kind": query_kind,
         "mapping_version_id": latest_version["id"] if latest_version else None,
         "sources": lineage.get("entities", []),
         "plan": plan or response.get("translated_query", {}),
-        "result_count": response.get("result", {}).get("count"),
+        "result_count": result.get("count"),
         "duration_ms": round((monotonic() - started) * 1000),
         "error": response.get("error"),
     })
@@ -109,6 +117,12 @@ class NLQueryRequest(BaseModel):
     question: str
     project_id: str
     expand_identity_mappings: bool = False
+
+
+class GraphRecordUpdateRequest(BaseModel):
+    source_id: Any
+    changes: dict[str, Any]
+    expected: dict[str, Any] = Field(default_factory=dict)
 
 
 @router.post("/ask")
@@ -218,6 +232,24 @@ def get_projection_records(project_id: str, entity: str, limit: int = 50, keywor
         return get_projection_service(project_id).records(entity, limit, keyword)
     except (sqlite3.Error, ValueError) as error:
         raise HTTPException(status_code=400, detail=f"Could not read mapped records: {error}") from error
+
+
+@router.patch("/graph/projection/records/{entity}")
+def update_projection_record(entity: str, request: GraphRecordUpdateRequest, project_id: str):
+    if not request.changes or set(request.expected) != set(request.changes):
+        raise HTTPException(status_code=400, detail="Provide editable changes and matching expected values for conflict detection")
+    try:
+        projection = get_projection_service(project_id)
+        row = projection.update_record(entity, request.source_id, request.changes, request.expected)
+        logger.info("Graph record updated project=%s entity=%s source_id=%s fields=%s", project_id, entity, request.source_id, sorted(request.changes))
+        try:
+            state_repository.record_graph_edit_audit_event(project_id, entity, request.source_id, sorted(request.changes))
+        except Exception:
+            logger.exception("Could not persist graph edit audit event project=%s entity=%s", project_id, entity)
+        mapping = projection.mapper.get_entity(entity)
+        return {"entity": entity, "primary_key": projection._primary_key(mapping), "label": projection._label(entity, mapping, row), "data": row}
+    except (sqlite3.Error, ValueError, LookupError, NotImplementedError) as error:
+        raise HTTPException(status_code=400, detail=f"Could not update mapped record: {error}") from error
 
 
 @router.get("/graph/projection/entity")

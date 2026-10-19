@@ -15,9 +15,10 @@ from app.semantic.mapper import SemanticMapper
 
 
 class GraphProjectionService:
-    def __init__(self, mapper: SemanticMapper, sources: SourceAdapter | dict[str, SourceAdapter] | Path | dict[str, Path], relation_rules: list[dict[str, Any]] | None = None):
+    def __init__(self, mapper: SemanticMapper, sources: SourceAdapter | dict[str, SourceAdapter] | Path | dict[str, Path], relation_rules: list[dict[str, Any]] | None = None, identity_mappings: list[dict[str, Any]] | None = None):
         self.mapper = mapper
         self.relation_rules = relation_rules or []
+        self.identity_mappings = identity_mappings or []
         # Path inputs are retained for callers of the original SQLite-only API.
         if isinstance(sources, Path):
             adapter = SQLiteSourceAdapter(sources)
@@ -79,8 +80,45 @@ class GraphProjectionService:
         source_id = row[self._primary_key(mapping)]
         return {
             "id": self._node_id(entity, source_id), "entity": entity,
-            "label": self._label(entity, mapping, row), "properties": row,
+            "source_id": source_id, "label": self._label(entity, mapping, row), "properties": row,
+            "editable_fields": sorted(self.editable_fields(entity)),
         }
+
+    def editable_fields(self, entity: str) -> set[str]:
+        """Mapped property columns that cannot alter identity or graph joins."""
+        mapping = self.mapper.get_entity(entity)
+        protected = {self._primary_key(mapping)}
+        for source_entity, source_mapping in self.mapper.mappings.items():
+            for relation in self._relations(source_entity, source_mapping).values():
+                ingestion = relation.get("ingestion", {})
+                if source_entity == entity and ingestion.get("foreign_key"):
+                    protected.add(ingestion["foreign_key"])
+                target_entity = relation.get("target", {}).get("entity")
+                if target_entity == entity and ingestion.get("target_key"):
+                    protected.add(ingestion["target_key"])
+        for rule in self.relation_rules:
+            if rule.get("source_entity") == entity:
+                protected.add(rule.get("source_column"))
+            if rule.get("target_entity") == entity:
+                protected.add(rule.get("target_column"))
+        for alignment in self.identity_mappings:
+            if alignment.get("source_entity") == entity:
+                protected.add(alignment.get("source_column"))
+            if alignment.get("target_entity") == entity:
+                protected.add(alignment.get("target_column"))
+        properties = mapping.get("properties", {})
+        return {
+            item.get("column") for item in properties.values()
+            if item.get("column") and item.get("column") not in protected
+        }
+
+    def update_record(self, entity: str, source_id: Any, changes: dict[str, Any], expected: dict[str, Any] | None = None) -> dict[str, Any]:
+        mapping = self.mapper.get_entity(entity)
+        if not changes or not set(changes) <= self.editable_fields(entity):
+            raise ValueError("Only mapped, non-key properties can be edited")
+        table = self._mapping_table(mapping)
+        primary_key = self._primary_key(mapping)
+        return self.source_for_entity(entity).update_row(table, primary_key, source_id, changes, expected)
 
     def entity_nodes(self, entity: str, limit: int = 12) -> dict[str, Any]:
         """Load only a small first layer after its Entity node is selected."""
@@ -187,4 +225,4 @@ class GraphProjectionService:
             normalized = keyword.lower()
             rows = [row for row in rows if normalized in str(row.get(searchable, "")).lower()]
         rows = rows[:limit]
-        return {"entity": entity, "primary_key": self._primary_key(mapping), "data": rows, "count": len(rows)}
+        return {"entity": entity, "primary_key": self._primary_key(mapping), "editable_fields": sorted(self.editable_fields(entity)), "data": rows, "count": len(rows)}

@@ -36,6 +36,15 @@ class EntityAlignmentTests(unittest.TestCase):
             self.assertIn("maintenance_ticket", description)
             self.assertIn("關聯到 MaintenanceTicket", description)
 
+    def test_describes_cross_entity_handoff_direction_and_keys(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mappings = Path(directory) / "mappings"; mappings.mkdir()
+            (mappings / "asset.yaml").write_text("entity: Assets\nproperties: {asset_code: {column: asset_code}}\n", encoding="utf-8")
+            (mappings / "ticket.yaml").write_text("entity: MaintenanceTickets\nproperties: {asset_code: {column: asset_code}}\n", encoding="utf-8")
+            description = build_schema_description(SemanticMapper(mappings), relation_rules=[{"id": "ticket-asset", "source_entity": "MaintenanceTickets", "relation_name": "related_to", "target_entity": "Assets", "source_column": "asset_code", "target_column": "asset_code"}])
+            self.assertIn("若前一步是 Assets，下一步查 MaintenanceTickets", description)
+            self.assertIn("Assets.asset_code 比對本步 MaintenanceTickets.asset_code", description)
+
 
 if __name__ == "__main__":
     unittest.main()

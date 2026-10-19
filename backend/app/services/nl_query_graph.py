@@ -11,8 +11,41 @@ from app.services.sqlite_semantic_query import SemanticQueryService
 from app.services.semantic_query_planner import SemanticQueryPlanner
 from app.services.adaptive_query_session import AdaptiveQuerySession
 
-ADAPTIVE_STEP_TOOL = {"type": "function", "function": {"name": "propose_next_query_step", "description": "Propose exactly one bounded next query step. Never write SQL. Use an input handoff only with a published relation_rule_id.", "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "entity": {"type": "string"}, "fields": {"type": "array", "items": {"type": "string"}}, "filters": {"type": "array", "items": {"type": "object"}}, "input": {"type": "object"}}, "required": ["id", "entity"]}}}
+ADAPTIVE_STEP_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "propose_next_query_step",
+        "description": "Propose exactly one bounded next query step. Never write SQL. Filter field must use a semantic property name listed under the selected Entity's properties, never a database column name. Filter operators: =, !=, IN, LIKE, >, >=, <, <=. Use an input handoff only with a published relation_rule_id.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "entity": {"type": "string"},
+                "fields": {"type": "array", "items": {"type": "string"}},
+                "filters": {
+                    "type": "array",
+                    "description": "Every filter field must be an exact property name from the selected Entity in the schema, not a physical source-column name.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "field": {"type": "string", "description": "Exact Mapping property name for this Entity."},
+                            "operator": {"type": "string", "enum": ["=", "!=", "IN", "LIKE", ">", ">=", "<", "<="]},
+                            "value": {},
+                        },
+                        "required": ["field", "operator", "value"],
+                    },
+                },
+                "input": {"type": "object"},
+            },
+            "required": ["id", "entity"],
+        },
+    },
+}
 ADAPTIVE_FINISH_TOOL = {"type": "function", "function": {"name": "finish_adaptive_query", "description": "Finish when the last executor result answers the user.", "parameters": {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}}}
+MAX_ADAPTIVE_STEPS = 5
+MAX_ADAPTIVE_TURNS = MAX_ADAPTIVE_STEPS * 2 + 2
+MAX_CONSECUTIVE_REJECTIONS = 2
+MAX_EMPTY_ROUTE_REPLANS = 2
 
 
 class NLQueryGraph:
@@ -42,13 +75,36 @@ class NLQueryGraph:
         session = AdaptiveQuerySession(project_id=self.project_id or "default")
         last_result: dict[str, Any] | None = None
         summaries: list[dict[str, Any]] = []
-        for _ in range(5):
-            prompt = (
-                "You are an asset assistant. Reply normally to non-data chat. For data, call propose_next_query_step once. "
-                "Use only this schema:\n" + self.schema_text + "\n"
-                "Previous executor summaries (do not assume raw keys):\n" + json.dumps(summaries, ensure_ascii=False) + "\n"
-                "Question: " + question
-            )
+        consecutive_rejections = 0
+        executed_steps = 0
+        empty_route_replans = 0
+        attempted_steps: set[str] = set()
+
+        def partial_failure(reason: str) -> dict[str, Any]:
+            return {
+                "success": False,
+                "type": "query",
+                "error": f"自適應查詢停止：{reason}",
+                "result": last_result,
+                "translated_query": {"steps": steps},
+                "adaptive_summaries": summaries,
+            }
+
+        for _ in range(MAX_ADAPTIVE_TURNS):
+            step_budget_reached = executed_steps >= MAX_ADAPTIVE_STEPS
+            prompt = "".join([
+                "You are an assistant that answers questions using the mapped data. Reply normally to non-data chat. ",
+                "For a data question, propose exactly one bounded query step at a time. After each result, decide whether another relation handoff is required. ",
+                "When a question names an object from one Entity but asks for records in a related Entity, first query the Entity that owns that name/identifier, then use the published relation-rule handoff to query the requested records. The schema lists the exact direction and keys for every handoff. ",
+                "A zero-row result is not conclusive if another plausible Entity or published relation route can answer the question. In that case propose a different starting route (no input on its first step); never repeat an already attempted identical step. ",
+                "For filters, use the exact property names under the chosen Entity in the schema, not physical database column names. Use only operators =, !=, IN, LIKE, >, >=, <, <=. If a filter is rejected, read the executor's specific reason and correct that field or operator on the next attempt. ",
+                "When the last result is enough, call finish_adaptive_query immediately. Do not keep querying after the question is answered. ",
+                f"You may execute at most {MAX_ADAPTIVE_STEPS} query steps. ",
+                "The step budget is exhausted, so finish now and do not propose another query step. " if step_budget_reached else "",
+                "Use only this schema:\n", self.schema_text, "\n",
+                "Previous executor summaries and route attempts (do not assume raw keys):\n", json.dumps(summaries, ensure_ascii=False), "\n",
+                "Question: ", question,
+            ])
             response = self.client.chat.completions.create(model=self.model_name, messages=[{"role": "system", "content": prompt}], tools=[ADAPTIVE_STEP_TOOL, ADAPTIVE_FINISH_TOOL], tool_choice="auto")
             message = response.choices[0].message
             if not message.tool_calls:
@@ -59,26 +115,87 @@ class NLQueryGraph:
                 if not isinstance(payload, dict):
                     raise ValueError("Tool arguments must be an object")
             except (ValueError, TypeError):
-                summaries.append({"rejected": "Tool arguments must be a valid JSON object"})
+                reason = "模型工具參數不是有效的 JSON 物件"
+                summaries.append({"rejected": reason})
+                consecutive_rejections += 1
+                if consecutive_rejections >= MAX_CONSECUTIVE_REJECTIONS:
+                    return partial_failure(reason)
                 continue
             if call.function.name == "finish_adaptive_query":
                 if last_result is None or not isinstance(payload.get("answer"), str):
-                    summaries.append({"rejected": "Finish requires an executed query and an answer"})
+                    reason = "完成回答需要先有成功的查詢結果及文字答案"
+                    summaries.append({"rejected": reason})
+                    consecutive_rejections += 1
+                    if consecutive_rejections >= MAX_CONSECUTIVE_REJECTIONS:
+                        return partial_failure(reason)
                     continue
                 return {"success": True, "type": "query", "reply": payload["answer"], "result": last_result, "translated_query": {"steps": steps}, "adaptive_summaries": summaries}
             if call.function.name != "propose_next_query_step":
-                summaries.append({"rejected": "Unknown tool; propose one adaptive step or finish"})
+                reason = "模型呼叫了不支援的工具；請提出一個查詢步驟或完成回答"
+                summaries.append({"rejected": reason})
+                consecutive_rejections += 1
+                if consecutive_rejections >= MAX_CONSECUTIVE_REJECTIONS:
+                    return partial_failure(reason)
+                continue
+            if step_budget_reached:
+                reason = f"已達 {MAX_ADAPTIVE_STEPS} 步查詢上限，不能再提出新步驟"
+                summaries.append({"rejected": reason})
+                consecutive_rejections += 1
+                if consecutive_rejections >= MAX_CONSECUTIVE_REJECTIONS:
+                    return partial_failure(reason)
+                continue
+            fingerprint_payload = {key: value for key, value in payload.items() if key != "id"}
+            if isinstance(fingerprint_payload.get("input"), dict):
+                fingerprint_payload["input"] = {key: value for key, value in fingerprint_payload["input"].items() if key != "from_step"}
+            fingerprint = json.dumps(fingerprint_payload, ensure_ascii=False, sort_keys=True, default=str)
+            if fingerprint in attempted_steps:
+                reason = "此查詢步驟已嘗試過；請改用不同 Entity 或不同的有效關聯路徑"
+                summaries.append({"rejected": reason})
+                consecutive_rejections += 1
+                if consecutive_rejections >= MAX_CONSECUTIVE_REJECTIONS:
+                    return partial_failure(reason)
                 continue
             steps.append(payload)
             try:
                 last_result = SemanticQueryPlanner(self.mapper, self.query_service.sources, self.query_service.relation_rules).execute_adaptive_step(session, payload)
             except ValueError as error:
-                steps.pop(); summaries.append({"rejected": str(error)}); continue
+                steps.pop()
+                reason = str(error)
+                if summaries and summaries[-1].get("rejected") == reason:
+                    summaries[-1]["attempts"] = summaries[-1].get("attempts", 1) + 1
+                else:
+                    summaries.append({"rejected": reason})
+                consecutive_rejections += 1
+                if consecutive_rejections >= MAX_CONSECUTIVE_REJECTIONS:
+                    return partial_failure(reason)
+                continue
             next_rules = [rule["id"] for rule in self.query_service.relation_rules if rule["target_entity"] == payload["entity"]]
             mapping = self.mapper.get_entity(payload["entity"])
             source_id = mapping.get("ingestion", {}).get("source_id")
             source = self.source_profiles.get(source_id, {})
             summaries.append({"step_id": payload["id"], "entity": payload["entity"], "source": source.get("name") or source.get("source_type") or source_id or "未標示來源", "result_count": last_result["count"], "handoff": {"allowed": bool(next_rules), "next_rules": next_rules}})
+            consecutive_rejections = 0
+            attempted_steps.add(fingerprint)
+            executed_steps += 1
             if last_result["count"] == 0:
-                return {"success": True, "type": "query", "reply": "查無符合資料。", "result": last_result, "translated_query": {"steps": steps}, "adaptive_summaries": summaries}
-        return {"success": False, "type": "query", "error": "Adaptive query reached the maximum of 5 steps", "translated_query": {"steps": steps}, "adaptive_summaries": summaries}
+                if empty_route_replans < MAX_EMPTY_ROUTE_REPLANS and executed_steps < MAX_ADAPTIVE_STEPS:
+                    empty_route_replans += 1
+                    summaries[-1]["route_status"] = "zero_rows_replan"
+                    summaries[-1]["note"] = "此路徑沒有結果；將嘗試不同起點或關聯路徑。"
+                    # An alternate route starts a fresh server-side handoff chain.
+                    session = AdaptiveQuerySession(project_id=self.project_id or "default")
+                    steps.clear()
+                    last_result = None
+                    continue
+                return {"success": True, "type": "query", "reply": "已嘗試可用的替代查詢路徑，仍查無符合資料。", "result": last_result, "translated_query": {"steps": steps}, "adaptive_summaries": summaries}
+            if not next_rules:
+                return {
+                    "success": True,
+                    "type": "query",
+                    "reply": f"查詢完成，找到 {last_result['count']} 筆結果。",
+                    "notice": "此資料類型沒有可用的後續 Relation Rule，因此已停止擴展並保留目前結果。",
+                    "result": last_result,
+                    "translated_query": {"steps": steps},
+                    "adaptive_summaries": summaries,
+                }
+        return partial_failure(f"互動次數已達上限（已執行 {len(steps)}/{MAX_ADAPTIVE_STEPS} 步）；已保留最後一步結果。")

@@ -43,6 +43,10 @@ class SourceAdapter(ABC):
             rows = [{column: row.get(column) for column in columns} for row in rows]
         return rows[:limit]
 
+    def update_row(self, table: str, primary_key: str, key_value: Any, changes: dict[str, Any], expected: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Update one mapped source row; unsupported sources remain read-only."""
+        raise NotImplementedError(f"{self.source_type} source does not support graph editing")
+
 
 def quote_identifier(value: str) -> str:
     return '"' + value.replace('"', '""') + '"'
@@ -109,6 +113,27 @@ class SQLiteSourceAdapter(SourceAdapter):
         sql += " LIMIT ?"; params.append(limit)
         with self._connection() as connection:
             return [dict(row) for row in connection.execute(sql, params)]
+
+    def update_row(self, table: str, primary_key: str, key_value: Any, changes: dict[str, Any], expected: dict[str, Any] | None = None) -> dict[str, Any]:
+        available = self.table_columns(table)
+        if primary_key not in available or not changes or not set(changes) <= available:
+            raise ValueError("Invalid table, primary key, or update columns")
+        assignments = ", ".join(f"{quote_identifier(column)} = ?" for column in changes)
+        where = [f"{quote_identifier(primary_key)} = ?"]
+        params: list[Any] = [*changes.values(), key_value]
+        for column, value in (expected or {}).items():
+            if column not in available or column == primary_key:
+                raise ValueError("Invalid optimistic concurrency field")
+            where.append(f"{quote_identifier(column)} IS ?")
+            params.append(value)
+        with self._connection() as connection:
+            cursor = connection.execute(f"UPDATE {quote_identifier(table)} SET {assignments} WHERE {' AND '.join(where)}", params)
+            if cursor.rowcount != 1:
+                raise LookupError("Record was not found or changed since it was loaded")
+            row = connection.execute(f"SELECT * FROM {quote_identifier(table)} WHERE {quote_identifier(primary_key)} = ?", (key_value,)).fetchone()
+            if row is None:
+                raise LookupError("Updated record could not be reloaded")
+            return dict(row)
 
     def duplicate_keys(self, table: str, primary_key: str) -> dict[str, Any]:
         key, table_name = quote_identifier(primary_key), quote_identifier(table)

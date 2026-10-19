@@ -47,3 +47,27 @@ class AdaptiveEntrypointTests(unittest.TestCase):
     def test_finish_without_execution_does_not_return_null_query_result(self):
         graph = self.graph([response("finish_adaptive_query", '{"answer":"done"}') for _ in range(5)])
         self.assertFalse(graph.run("查資產")["success"])
+
+    def test_zero_row_route_restarts_and_allows_asset_to_ticket_handoff(self):
+        ticket_rule = {"id": "ticket-asset", "source_entity": "MaintenanceTickets", "target_entity": "Assets", "source_column": "asset_code", "target_column": "asset_code"}
+        graph = self.graph([
+            response("propose_next_query_step", json.dumps({"id": "wrong-start", "entity": "MaintenanceTickets", "fields": ["detail"], "filters": [{"field": "asset_name", "operator": "=", "value": "ESP32-CAM"}]})),
+            response("propose_next_query_step", json.dumps({"id": "asset", "entity": "Assets", "fields": ["asset_code"], "filters": [{"field": "name", "operator": "=", "value": "ESP32-CAM"}]})),
+            response("propose_next_query_step", json.dumps({"id": "tickets", "entity": "MaintenanceTickets", "fields": ["detail"], "input": {"from_step": "asset", "relation_rule_id": "ticket-asset"}})),
+            response("finish_adaptive_query", json.dumps({"answer": "找到工單"})),
+        ])
+        graph.query_service.relation_rules = [ticket_rule]
+        graph.mapper.get_entity.return_value = {"ingestion": {"source_id": "postgres"}}
+        with patch("app.services.nl_query_graph.SemanticQueryPlanner") as executor:
+            executor.return_value.execute_adaptive_step.side_effect = [
+                {"data": [], "count": 0},
+                {"data": [{"asset_code": "CAM-001"}], "count": 1},
+                {"data": [{"detail": "Camera stream is intermittent"}], "count": 1},
+            ]
+            result = graph.run("ESP32-CAM 的 detail 是甚麼")
+
+        self.assertTrue(result["success"])
+        self.assertEqual([step["entity"] for step in result["translated_query"]["steps"]], ["Assets", "MaintenanceTickets"])
+        self.assertEqual(result["result"]["data"], [{"detail": "Camera stream is intermittent"}])
+        self.assertEqual(result["adaptive_summaries"][0]["route_status"], "zero_rows_replan")
+        self.assertEqual(executor.return_value.execute_adaptive_step.call_count, 3)

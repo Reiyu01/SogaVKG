@@ -1,7 +1,6 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 
 import Sidebar from './Sidebar';
-import ProjectGraphPage from './pages/ProjectGraphPage';
 import ProjectsPage from './pages/ProjectsPage';
 import ProjectWorkspace from './pages/ProjectWorkspace';
 import ProjectBuildPage from './pages/ProjectBuildPage';
@@ -10,6 +9,7 @@ import ProjectOverviewPage from './pages/ProjectOverviewPage';
 import MappingVersionsPage from './pages/MappingVersionsPage';
 import SourcesPage from './pages/SourcesPage';
 import IdentityMappingsPage from './pages/IdentityMappingsPage';
+import RelationRulesPage from './pages/RelationRulesPage';
 import UserGuidePage from './pages/UserGuidePage';
 
 function App() {
@@ -35,8 +35,9 @@ function App() {
             <Route path="mappings" element={<MappingVersionsPage />} />
             <Route path="sources" element={<SourcesPage />} />
             <Route path="identity-mappings" element={<IdentityMappingsPage />} />
+            <Route path="relation-rules" element={<RelationRulesPage />} />
             <Route path="build" element={<ProjectBuildPage />} />
-            <Route path="graph" element={<ProjectGraphPage />} />
+            <Route path="graph" element={null} />
             <Route path="ask" element={<ProjectAskPage />} />
           </Route>
         </Routes>

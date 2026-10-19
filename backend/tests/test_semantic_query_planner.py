@@ -11,6 +11,14 @@ from unittest.mock import patch
 
 
 class SemanticQueryPlannerTests(unittest.TestCase):
+    @staticmethod
+    def _validator():
+        planner = SemanticQueryPlanner.__new__(SemanticQueryPlanner)
+        planner.policy = QueryPlanPolicy()
+        planner.relation_rules = []
+        planner.mapper = type("Mapper", (), {"get_entity": lambda _, entity: {"properties": {"asset_name": {"column": "name"}, "status": {"column": "status"}}}})()
+        return planner
+
     def test_adaptive_handoff_keeps_unselected_keys_without_repeating_reads(self):
         with tempfile.TemporaryDirectory() as directory:
             root, mappings = Path(directory), Path(directory) / "mappings"
@@ -51,6 +59,21 @@ class SemanticQueryPlannerTests(unittest.TestCase):
         planner.mapper = type("Mapper", (), {"get_entity": lambda _, entity: {"properties": {"name": {"column": "name"}}}})()
         with self.assertRaisesRegex(ValueError, "earlier step"):
             planner.validate({"steps": [{"id": "a", "entity": "Category"}, {"id": "b", "entity": "Asset", "input": {"from_step": "b", "relation_rule_id": "rule"}}]})
+
+    def test_filter_error_explains_semantic_property_names(self):
+        planner = self._validator()
+        with self.assertRaisesRegex(ValueError, "unknown property 'name'.*not database column names.*asset_name, status"):
+            planner.validate({"steps": [{"id": "step1", "entity": "Asset", "filters": [{"field": "name", "operator": "=", "value": "Camera"}]}]})
+
+    def test_filter_error_lists_supported_operators(self):
+        planner = self._validator()
+        with self.assertRaisesRegex(ValueError, "unsupported operator 'CONTAINS'.*allowed operators"):
+            planner.validate({"steps": [{"id": "step1", "entity": "Asset", "filters": [{"field": "asset_name", "operator": "contains", "value": "Camera"}]}]})
+
+    def test_filter_operator_is_normalized_case_insensitively(self):
+        planner = self._validator()
+        validated = planner.validate({"steps": [{"id": "step1", "entity": "Asset", "filters": [{"field": "asset_name", "operator": "like", "value": "Camera"}]}]})
+        self.assertEqual(validated[0]["filters"][0]["operator"], "LIKE")
 
 
 if __name__ == "__main__":

@@ -27,6 +27,7 @@ from app.services.runtime_credentials import remember_source_password
 from app.services.entity_alignment import preview_entity_alignment, preview_relation_rule
 from app.adapters.source_adapter import create_source_adapter
 from app.repositories.platform_state import PlatformStateRepository
+from app.services.mapping_template_catalog import list_mapping_templates
 
 router = APIRouter(
     prefix="/builder",
@@ -211,6 +212,14 @@ def create_project(request: ProjectRequest):
         get_mapping_service(project["id"]).replace_all(mapping_service.list_mappings())
     return project
 
+
+@router.get("/templates")
+def mapping_templates():
+    try:
+        return {"templates": list_mapping_templates()}
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=500, detail=f"Could not load Mapping templates: {error}") from error
+
 @router.get("/projects/{project_id}/overview")
 def project_overview(project_id: str):
     project = state_repository.get_project(project_id)
@@ -223,6 +232,8 @@ def project_overview(project_id: str):
     except FileNotFoundError:
         entities = {}
         entity_count = relation_count = 0
+    relation_rules = state_repository.list_relation_rules(project_id)
+    relation_count += len(relation_rules)
     latest_version = state_repository.latest_mapping_version(project_id)
     latest_snapshot = state_repository.get_mapping_version(project_id, latest_version["version"]) if latest_version else None
     draft_mappings = list(entities.values()) if entity_count else []
@@ -516,6 +527,22 @@ def list_relation_rules(project_id: str):
     return {"relation_rules": state_repository.list_relation_rules(project_id)}
 
 
+@router.post("/relation-rules/preview")
+def preview_relation_rule_candidate(request: RelationRuleRequest):
+    validate_relation_rule(request)
+    try:
+        mapper = get_mapper(request.project_id)
+        adapters = resolve_entity_source_adapters(mapper, state_repository.list_sources(request.project_id))
+        preview = preview_relation_rule(
+            mapper.get_entity(request.source_entity), mapper.get_entity(request.target_entity),
+            adapters[request.source_entity], adapters[request.target_entity],
+            request.source_column, request.target_column,
+        )
+        return preview
+    except (KeyError, ValueError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
 @router.post("/relation-rules")
 def save_relation_rule(request: RelationRuleRequest):
     validate_relation_rule(request)
@@ -531,7 +558,7 @@ def delete_relation_rule(rule_id: str, project_id: str):
 
 @router.get("/relation-rules/migration-drafts")
 def relation_rule_migration_drafts(project_id: str):
-    """Find legacy YAML relations that cross two published source profiles."""
+    """Find Mapping YAML relations that do not yet have a published Relation Rule."""
     mapper = get_mapper(project_id)
     adapters = resolve_entity_source_adapters(mapper, state_repository.list_sources(project_id))
     drafts = []
@@ -541,7 +568,7 @@ def relation_rule_migration_drafts(project_id: str):
             target = relation.get("target", {}).get("entity")
             target_mapping = mapper.mappings.get(target, {})
             target_source_id = target_mapping.get("ingestion", {}).get("source_id")
-            if not source_id or not target_source_id or source_id == target_source_id:
+            if not source_id or not target_source_id:
                 continue
             draft = {"source_entity": entity, "relation_name": name, "target_entity": target,
                 "source_column": relation.get("ingestion", {}).get("foreign_key"),

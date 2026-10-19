@@ -82,7 +82,7 @@
   - [ ] Connect the existing identity-expansion query helper to adaptive execution; the current adaptive entry point does not apply the UI option.
   - [x] Return both source records and field-conflict provenance when an LLM query follows an Identity Mapping.
   - [x] Add audit history and Mapping-version snapshots for Identity Mapping changes.
-- [ ] Provide Mapping templates for common domains.
+- [x] Provide declarative, file-backed Mapping templates and apply them from the existing data-model wizard.
 
 ## Phase 4 — Production operation and governance
 

@@ -50,6 +50,17 @@ class SourceAdapterContractTests(unittest.TestCase):
                 connection.executescript("CREATE TABLE assets (id INTEGER, name TEXT, secret TEXT); INSERT INTO assets VALUES (1, 'Camera', 'x'), (2, 'Sensor', 'y');")
             rows = SQLiteSourceAdapter(database).fetch_rows("assets", columns={"id", "name"}, key_column="id", keys={2}, limit=1)
             self.assertEqual(rows, [{"id": 2, "name": "Sensor"}])
+
+    def test_sqlite_update_row_uses_primary_key_and_optimistic_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "source.db"
+            with sqlite3.connect(database) as connection:
+                connection.executescript("CREATE TABLE assets (id INTEGER PRIMARY KEY, name TEXT, category_id INTEGER); INSERT INTO assets VALUES (1, 'Camera', 4);")
+            adapter = SQLiteSourceAdapter(database)
+            updated = adapter.update_row("assets", "id", 1, {"name": "Camera v2"}, {"name": "Camera"})
+            self.assertEqual(updated["name"], "Camera v2")
+            with self.assertRaises(LookupError):
+                adapter.update_row("assets", "id", 1, {"name": "Stale write"}, {"name": "Camera"})
     def _mapper(self, root: Path) -> SemanticMapper:
         mappings = root / "mappings"; mappings.mkdir()
         asset = "entity: Asset\ningestion: {source_table: assets, primary_key: id}\nproperties: {name: {column: name}, quantity: {column: quantity}}\nrelations:\n  category:\n    ingestion: {foreign_key: category_id, target_key: id}\n    target: {entity: Category}\n    display: {property: name}\n"
@@ -66,6 +77,15 @@ class SourceAdapterContractTests(unittest.TestCase):
             self.assertEqual(GraphProjectionService(mapper, sources).project()["count"], {"nodes": 2, "edges": 1})
             result = SemanticQueryService(mapper, sources).execute(SemanticQuery(entity="Asset", fields=["name", "category"], limit=10))
             self.assertEqual(result["data"], [{"name": "Camera", "category": "Optics"}])
+
+    def test_projection_edit_whitelist_excludes_primary_and_relation_keys(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mapper = self._mapper(Path(directory))
+            adapter = MemoryPostgreSQLAdapter({"assets": [], "categories": []})
+            projection = GraphProjectionService(mapper, {"Asset": adapter, "Category": adapter})
+            self.assertEqual(projection.editable_fields("Asset"), {"name", "quantity"})
+            with self.assertRaises(ValueError):
+                projection.update_record("Asset", 1, {"category_id": 9})
 
     def test_cross_source_relation_query_uses_bounded_mapping_approved_join(self):
         with tempfile.TemporaryDirectory() as directory:

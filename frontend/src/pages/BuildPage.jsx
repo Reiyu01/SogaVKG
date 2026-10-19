@@ -42,6 +42,61 @@ function mappingKey(entity) {
   return entity.sourceTable;
 }
 
+function applyEntityTemplate(sourceEntity, definition, allTemplateRelations = [], availableEntities = []) {
+  if (!definition) return sourceEntity;
+  const columnByLowerName = new Map(sourceEntity.properties.map((property) => [property.column.toLowerCase(), property.column]));
+  const propertyByColumn = new Map();
+  Object.entries(definition.properties || {}).forEach(([propertyName, propertyDefinition]) => {
+    const column = (propertyDefinition.columns || []).map((candidate) => columnByLowerName.get(candidate.toLowerCase())).find(Boolean);
+    if (column) propertyByColumn.set(column, { propertyName, type: propertyDefinition.type });
+  });
+  const usedNames = new Set();
+  const properties = sourceEntity.properties.map((property) => {
+    const match = propertyByColumn.get(property.column);
+    const name = match?.propertyName || property.property;
+    if (usedNames.has(name)) return property;
+    usedNames.add(name);
+    return { ...property, property: name, type: match?.type || property.type };
+  });
+  const primaryKey = (definition.primary_key_candidates || []).map((candidate) => columnByLowerName.get(candidate.toLowerCase())).find(Boolean) || sourceEntity.primaryKey;
+  const columnFor = (entity, propertyName) => {
+    const property = entity.properties?.find?.((item) => item.property === propertyName);
+    if (property) return property.column;
+    return entity.properties?.[propertyName]?.column;
+  };
+  const templateRelations = allTemplateRelations.filter((relation) => relation.source_entity === definition.entity);
+  const suggestedRelations = templateRelations.flatMap((relation) => {
+    const target = availableEntities.find((item) => item.entity === relation.target_entity);
+    const foreignKey = columnFor({ ...sourceEntity, properties }, relation.source_property);
+    const targetKey = target && columnFor(target, relation.target_property);
+    if (!foreignKey || !targetKey) return [];
+    return [{ name: relation.relation_name, label: relation.relation_name, relationshipType: relation.relation_name.toUpperCase(), foreignKey, targetEntity: relation.target_entity, targetKey, displayProperty: relation.display_property || relation.target_property }];
+  });
+  const existingRelations = sourceEntity.relations || [];
+  const relations = existingRelations.map((relation) => {
+    const equivalent = suggestedRelations.find((suggestion) => suggestion.foreignKey === relation.foreignKey && suggestion.targetEntity === relation.targetEntity && suggestion.targetKey === relation.targetKey);
+    return equivalent ? { ...relation, ...equivalent } : relation;
+  });
+  suggestedRelations.forEach((suggestion) => {
+    if (!relations.some((relation) => relation.name === suggestion.name || (relation.foreignKey === suggestion.foreignKey && relation.targetEntity === suggestion.targetEntity && relation.targetKey === suggestion.targetKey))) relations.push(suggestion);
+  });
+  return { ...sourceEntity, entity: definition.entity, label: definition.label, nodeLabel: definition.entity, primaryKey, properties, relations };
+}
+
+function applyMappingTemplate(sourceEntities, template, availableEntities = []) {
+  if (!template) return sourceEntities;
+  const templateEntities = template.entities || [];
+  const mapped = sourceEntities.map((sourceEntity) => {
+    const tableName = sourceEntity.sourceTable.toLowerCase();
+    const definition = templateEntities.find((candidate) => (candidate.table_candidates || []).some((name) => name.toLowerCase() === tableName));
+    return definition ? applyEntityTemplate(sourceEntity, definition) : sourceEntity;
+  });
+  return mapped.map((sourceEntity) => {
+    const definition = templateEntities.find((candidate) => candidate.entity === sourceEntity.entity);
+    return definition ? applyEntityTemplate(sourceEntity, definition, template.relations, [...mapped, ...availableEntities]) : sourceEntity;
+  });
+}
+
 const steps = [
   '選擇資料來源',
   '選擇要使用的資料',
@@ -50,6 +105,16 @@ const steps = [
   '檢查模型',
   '發布並探索',
 ];
+
+function readBuildDraft(projectId) {
+  if (!projectId || typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(`sogavkg:builder-draft:${projectId}`);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
 
 
 
@@ -90,7 +155,7 @@ function StepIntro({ title, children }) {
 
 function RelationRuleMigrationPanel({ drafts, onScan, onPublish }) {
   return <div style={{ marginTop: 12, padding: 12, border: '1px solid #d8d8d8', borderRadius: 8, fontSize: 13 }}>
-    <b>跨來源關聯遷移</b><br />將既有 YAML 跨來源關係發布為受控 relation rule。
+    <b>關聯規則發布</b><br />將 Mapping 中的關係建議經品質檢查後發布為受控 Relation Rule。
     <div style={{ marginTop: 8 }}><button onClick={onScan}>掃描草稿</button>{drafts.length > 0 && <button onClick={onPublish} style={{ marginLeft: 8 }}>發布安全規則</button>}</div>
     {drafts.map((rule) => {
       const preview = rule.quality_preview;
@@ -134,26 +199,54 @@ function Input({ label, help, value, onChange, disabled = false, containerStyle,
 
 export default function BuildPage({ projectId: fixedProjectId }) {
   const navigate = useNavigate();
-  const [step, setStep] = useState(0);
+  const [restoredDraft] = useState(() => readBuildDraft(fixedProjectId));
+  const [hasRestoredDraft, setHasRestoredDraft] = useState(Boolean(restoredDraft));
+  const [step, setStep] = useState(restoredDraft?.step ?? 0);
 
-  const [knowledgeName, setKnowledgeName] = useState('未命名知識圖譜');
-  const [sourceType, setSourceType] = useState('sqlite');
-  const [sourcePath, setSourcePath] = useState('');
-  const [postgresConfig, setPostgresConfig] = useState({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '' });
-  const [googleSheetsConfig, setGoogleSheetsConfig] = useState({ spreadsheet_id: '', credential_ref: '' });
-  const [sourceId, setSourceId] = useState(null);
+  const [knowledgeName, setKnowledgeName] = useState(restoredDraft?.knowledgeName || '未命名知識圖譜');
+  const [sourceType, setSourceType] = useState(restoredDraft?.sourceType || 'sqlite');
+  const [sourcePath, setSourcePath] = useState(restoredDraft?.sourcePath || '');
+  const [postgresConfig, setPostgresConfig] = useState({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '', ...(restoredDraft?.postgresConfig || {}) });
+  const [googleSheetsConfig, setGoogleSheetsConfig] = useState({ spreadsheet_id: '', credential_ref: '', ...(restoredDraft?.googleSheetsConfig || {}) });
+  const [sourceId, setSourceId] = useState(restoredDraft?.sourceId || null);
   const [sources, setSources] = useState([]);
   const [projects, setProjects] = useState([]);
-  const [projectId, setProjectId] = useState(fixedProjectId || null);
+  const [projectId, setProjectId] = useState(fixedProjectId || restoredDraft?.projectId || null);
   const [sourceSaving, setSourceSaving] = useState(false);
-  const [schema, setSchema] = useState(null);
+  const [schema, setSchema] = useState(restoredDraft?.schema || null);
   const [schemaLoading, setSchemaLoading] = useState(false);
   const [schemaError, setSchemaError] = useState(null);
 
-  const [selectedTables, setSelectedTables] = useState([]);
-  const [entities, setEntities] = useState([]);
+  const [selectedTables, setSelectedTables] = useState(restoredDraft?.selectedTables || []);
+  const [entities, setEntities] = useState(restoredDraft?.entities || []);
   const [existingMappings, setExistingMappings] = useState([]);
   const [migrationDrafts, setMigrationDrafts] = useState([]);
+  const [mappingTemplates, setMappingTemplates] = useState([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState(restoredDraft?.selectedTemplateId || '');
+
+  useEffect(() => {
+    if (!fixedProjectId || typeof window === 'undefined') return;
+    const draft = {
+      projectId: fixedProjectId,
+      step,
+      knowledgeName,
+      sourceType,
+      sourcePath,
+      sourceId,
+      // Never persist a raw database password in browser storage.
+      postgresConfig: { host: postgresConfig.host, port: postgresConfig.port, database: postgresConfig.database, username: postgresConfig.username, credential_ref: postgresConfig.credential_ref },
+      googleSheetsConfig,
+      schema,
+      selectedTables,
+      entities,
+      selectedTemplateId,
+    };
+    try {
+      window.sessionStorage.setItem(`sogavkg:builder-draft:${fixedProjectId}`, JSON.stringify(draft));
+    } catch {
+      // The current page remains usable if browser storage is unavailable.
+    }
+  }, [fixedProjectId, step, knowledgeName, sourceType, sourcePath, sourceId, postgresConfig, googleSheetsConfig, schema, selectedTables, entities, selectedTemplateId]);
 
   const [jobId, setJobId] = useState(null);
   const [job, setJob] = useState(null);
@@ -166,6 +259,13 @@ export default function BuildPage({ projectId: fixedProjectId }) {
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((data) => setProjects(data.projects))
       .catch(() => setProjects([]));
+  }, []);
+
+  useEffect(() => {
+    fetch(apiUrl('/builder/templates'))
+      .then((response) => response.ok ? response.json() : Promise.reject(new Error('無法載入 Mapping 範本')))
+      .then((data) => setMappingTemplates(data.templates || []))
+      .catch(() => setMappingTemplates([]));
   }, []);
 
   useEffect(() => {
@@ -221,6 +321,24 @@ export default function BuildPage({ projectId: fixedProjectId }) {
     } finally {
       setSourceSaving(false);
     }
+  }
+
+  function clearBuildDraft() {
+    if (fixedProjectId && typeof window !== 'undefined') {
+      window.sessionStorage.removeItem(`sogavkg:builder-draft:${fixedProjectId}`);
+    }
+    setHasRestoredDraft(false);
+    setStep(0);
+    setKnowledgeName('未命名知識圖譜');
+    setSourceType('sqlite');
+    setSourcePath('');
+    setPostgresConfig({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '' });
+    setGoogleSheetsConfig({ spreadsheet_id: '', credential_ref: '' });
+    setSourceId(null);
+    setSchema(null);
+    setSelectedTables([]);
+    setEntities([]);
+    setSelectedTemplateId('');
   }
 
   async function loadRelationRuleDrafts() {
@@ -361,6 +479,8 @@ export default function BuildPage({ projectId: fixedProjectId }) {
         ) {
             clearInterval(timer);
             if (result.status === 'done' && fixedProjectId) {
+              window.sessionStorage.removeItem(`sogavkg:builder-draft:${fixedProjectId}`);
+              setHasRestoredDraft(false);
               navigate(`/projects/${fixedProjectId}/graph`);
             }
         }
@@ -450,6 +570,31 @@ async function startBuild() {
 
     if (!mappingRes.ok) {
       throw new Error(`儲存 Mapping 失敗：${await mappingRes.text() || `HTTP ${mappingRes.status}`}`);
+    }
+
+    const selectedTemplate = mappingTemplates.find((template) => template.id === selectedTemplateId);
+    if (selectedTemplate?.relations?.length) {
+      const draftRes = await fetch(apiUrl(`/builder/relation-rules/migration-drafts?project_id=${encodeURIComponent(projectId)}`));
+      if (!draftRes.ok) throw new Error(`無法檢查範本關聯：${await draftRes.text()}`);
+      const allDrafts = (await draftRes.json()).drafts || [];
+      const templateRelations = new Set(selectedTemplate.relations.map((relation) => `${relation.source_entity}|${relation.relation_name}|${relation.target_entity}`));
+      const drafts = allDrafts.filter((relation) => templateRelations.has(`${relation.source_entity}|${relation.relation_name}|${relation.target_entity}`));
+      const blocked = drafts.filter((relation) => relation.quality_error || relation.quality_preview?.publishable === false);
+      if (blocked.length) {
+        const explanations = blocked.map((relation) => `${relation.source_entity}.${relation.relation_name} → ${relation.target_entity}: ${relation.quality_error || relation.quality_preview?.blocking_errors?.join('；')}`).join('\n');
+        throw new Error(`範本關聯未通過品質檢查，Mapping 草稿已儲存但尚未發布。請修正資料鍵後重試。\n${explanations}`);
+      }
+      if (drafts.length) {
+        const details = drafts.map((relation) => `${relation.source_entity}.${relation.source_column} → ${relation.target_entity}.${relation.target_column}（命中 ${relation.quality_preview?.matched_source_row_count ?? 0}/${relation.quality_preview?.source_non_empty_row_count ?? 0}）`).join('\n');
+        if (!window.confirm(`範本建議發布以下跨來源關聯規則：\n${details}\n\n系統已完成鍵值品質檢查。是否發布這些規則？`)) {
+          throw new Error('Mapping 草稿已儲存；你取消了跨來源 Relation Rule 發布，因此本次尚未發布 Mapping。');
+        }
+        const publishRes = await fetch(apiUrl('/builder/relation-rules/migrate'), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ project_id: projectId, rules: drafts.map(({ source_profile_id, target_profile_id, quality_preview, quality_error, ...rule }) => rule) }),
+        });
+        if (!publishRes.ok) throw new Error(`Relation Rule 發布失敗：${await publishRes.text()}`);
+      }
     }
 
     const validationRes = await fetch(apiUrl(`/builder/projects/${projectId}/validate-mappings`), {
@@ -765,7 +910,24 @@ async function startBuild() {
             </div>
         )}
 
-        {schema?.tables?.map((table) => (
+        {mappingTemplates.length > 0 && <label style={{ display: 'block', marginBottom: 16, padding: 12, borderRadius: 8, background: '#f5f8fc', fontSize: 13 }}>
+          套用語意範本（選用）
+          <select value={selectedTemplateId} onChange={(event) => {
+            const id = event.target.value;
+            setSelectedTemplateId(id);
+            const template = mappingTemplates.find((item) => item.id === id);
+            if (template) setEntities((current) => applyMappingTemplate(current, template, existingMappings));
+          }} style={{ display: 'block', width: '100%', marginTop: 6, padding: 9, border: '1px solid #d0d5dd', borderRadius: 7, background: '#fff' }}>
+            <option value="">選擇範本…</option>
+            {mappingTemplates.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
+          </select>
+          <span style={{ display: 'block', marginTop: 6, color: '#667085' }}>{mappingTemplates.find((item) => item.id === selectedTemplateId)?.description || '範本只提供語意名稱與欄位對應建議；實際資料表與欄位仍由你確認，可在後續步驟修改。'}</span>
+        </label>}
+
+        {schema?.tables?.map((table) => {
+          const currentMappedEntity = entities.find((item) => item.sourceTable === table.name);
+          const usedTemplateEntities = new Set(entities.filter((item) => item.sourceTable !== table.name).map((item) => item.entity));
+          return (
             <div
             key={table.name}
             style={{
@@ -803,6 +965,22 @@ async function startBuild() {
                 >
                     {table.row_count} rows
                 </div>
+                {selectedTemplateId && <select aria-label={`${table.name} 的範本概念`} value={currentMappedEntity?.entity || ''} onChange={(event) => {
+                  const selectedEntity = currentMappedEntity;
+                  const activeTemplate = mappingTemplates.find((item) => item.id === selectedTemplateId);
+                  const definition = activeTemplate?.entities.find((item) => item.entity === event.target.value);
+                  if (!selectedEntity || !definition) return;
+                  setEntities((current) => {
+                    const updated = current.map((item) => item.sourceTable === table.name ? applyEntityTemplate(item, definition) : item);
+                    return updated.map((item) => {
+                      const itemDefinition = activeTemplate.entities.find((candidate) => candidate.entity === item.entity);
+                      return itemDefinition ? applyEntityTemplate(item, itemDefinition, activeTemplate.relations, [...updated, ...existingMappings]) : item;
+                    });
+                  });
+                }} style={{ marginTop: 8, padding: 6, maxWidth: '100%', border: '1px solid #d0d5dd', borderRadius: 6, background: '#fff', fontSize: 12 }}>
+                  <option value="">選擇語意類型…</option>
+                  {mappingTemplates.find((item) => item.id === selectedTemplateId)?.entities.filter((item) => !usedTemplateEntities.has(item.entity) || item.entity === currentMappedEntity?.entity).map((item) => <option key={item.entity} value={item.entity}>{item.entity} · {item.label}</option>)}
+                </select>}
                 </div>
 
                 <label
@@ -1016,7 +1194,8 @@ async function startBuild() {
                 </div>
             )}
             </div>
-        ))}
+          );
+        })}
         </Card>
     );
     }
@@ -2291,6 +2470,11 @@ async function startBuild() {
             Data Source → Mapping → Visual Knowledge Graph
           </div>
         </div>
+
+        {hasRestoredDraft && <div role="status" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 16, padding: '10px 12px', border: '1px solid #b2ddff', borderRadius: 8, background: '#eff8ff', color: '#1849a9', fontSize: 13 }}>
+          <span>已恢復此專案上次的建置草稿；切換步驟或離開頁面後再回來，設定仍會保留。</span>
+          <button onClick={clearBuildDraft} style={{ flexShrink: 0, border: '1px solid #84adff', borderRadius: 6, padding: '5px 9px', color: '#1849a9', background: '#fff', cursor: 'pointer' }}>清除草稿</button>
+        </div>}
 
         <div
           style={{

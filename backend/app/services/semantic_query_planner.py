@@ -59,9 +59,24 @@ class SemanticQueryPlanner:
             filters = step.get("filters", [])
             if not isinstance(filters, list):
                 raise ValueError(f"Plan step {step_id} filters must be a list")
-            for item in filters:
-                if item.get("field") not in mapping.get("properties", {}) or item.get("operator", "=") not in {"=", "!=", "IN", "LIKE", ">", ">=", "<", "<="}:
-                    raise ValueError(f"Plan step {step_id} contains an unapproved filter")
+            property_names = set(mapping.get("properties", {}))
+            allowed_operators = {"=", "!=", "IN", "LIKE", ">", ">=", "<", "<="}
+            normalized_filters = []
+            for filter_index, item in enumerate(filters, start=1):
+                if not isinstance(item, dict):
+                    raise ValueError(f"Plan step {step_id} filter {filter_index} must be an object with field, operator, and value")
+                field = item.get("field")
+                if not isinstance(field, str) or field not in property_names:
+                    allowed = ", ".join(sorted(property_names)) or "(none)"
+                    raise ValueError(f"Plan step {step_id} filter {filter_index} uses unknown property {field!r}; use Mapping property names (not database column names). Allowed properties: {allowed}")
+                operator = item.get("operator", "=")
+                if isinstance(operator, str):
+                    operator = operator.upper()
+                if not isinstance(operator, str) or operator not in allowed_operators:
+                    allowed = ", ".join(sorted(allowed_operators))
+                    raise ValueError(f"Plan step {step_id} filter {filter_index} uses unsupported operator {operator!r}; allowed operators: {allowed}")
+                normalized_filters.append({**item, "operator": operator})
+            filters = normalized_filters
             limit = step.get("limit", self.policy.max_rows_per_step)
             if not isinstance(limit, int) or not 0 < limit <= self.policy.max_rows_per_step:
                 raise ValueError(f"Plan step {step_id} has an invalid limit")

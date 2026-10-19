@@ -122,6 +122,14 @@ class PlatformStateRepository:
                     error TEXT,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS graph_edit_audit_events (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    entity TEXT NOT NULL,
+                    source_id TEXT NOT NULL,
+                    changed_fields_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             self._add_column_if_missing(connection, "source_profiles", "project_id", "TEXT")
@@ -254,6 +262,13 @@ class PlatformStateRepository:
         with self._connection() as connection:
             rows = connection.execute("SELECT * FROM query_audit_events WHERE project_id = ? ORDER BY created_at DESC LIMIT ?", (project_id, limit)).fetchall()
         return [{**dict(row), "sources": json.loads(row["sources_json"]), "plan": json.loads(row["plan_json"])} for row in rows]
+
+    def record_graph_edit_audit_event(self, project_id: str, entity: str, source_id: Any, changed_fields: list[str]) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                "INSERT INTO graph_edit_audit_events VALUES (?, ?, ?, ?, ?, ?)",
+                (str(uuid.uuid4()), project_id, entity, str(source_id), _json_dumps(sorted(changed_fields)), datetime.now(timezone.utc).isoformat()),
+            )
 
     @staticmethod
     def _record_entity_alignment_audit(connection, alignment: dict[str, Any], action: str) -> None:

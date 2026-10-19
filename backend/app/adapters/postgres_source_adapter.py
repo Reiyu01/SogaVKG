@@ -1,6 +1,7 @@
-"""Read-only PostgreSQL implementation of the Builder source contract."""
+"""PostgreSQL implementation of the Builder source contract."""
 
 import os
+import uuid
 from typing import Any
 
 from app.adapters.source_adapter import SourceAdapter, quote_identifier
@@ -76,6 +77,29 @@ class PostgreSQLSourceAdapter(SourceAdapter):
         sql += " LIMIT %s"; params.append(limit)
         with self._connection() as connection, connection.cursor() as cursor:
             cursor.execute(sql, params); return cursor.fetchall()
+
+    def update_row(self, table: str, primary_key: str, key_value: Any, changes: dict[str, Any], expected: dict[str, Any] | None = None) -> dict[str, Any]:
+        schema = next((item for item in self.inspect_schema()["tables"] if item["name"] == table), None)
+        available = {column["name"] for column in schema["columns"]} if schema else set()
+        if primary_key not in available or not changes or not set(changes) <= available:
+            raise ValueError("Invalid table, primary key, or update columns")
+        primary_type = next(column["type"] for column in schema["columns"] if column["name"] == primary_key)
+        if primary_type == "uuid" and isinstance(key_value, str):
+            key_value = uuid.UUID(key_value)
+        assignments = ", ".join(f"{quote_identifier(column)} = %s" for column in changes)
+        where = [f"{quote_identifier(primary_key)} = %s"]
+        params: list[Any] = [*changes.values(), key_value]
+        for column, value in (expected or {}).items():
+            if column not in available or column == primary_key:
+                raise ValueError("Invalid optimistic concurrency field")
+            where.append(f"{quote_identifier(column)} IS NOT DISTINCT FROM %s")
+            params.append(value)
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute(f"UPDATE {quote_identifier(table)} SET {assignments} WHERE {' AND '.join(where)} RETURNING *", params)
+            row = cursor.fetchone()
+            if row is None:
+                raise LookupError("Record was not found or changed since it was loaded")
+            return row
 
     def duplicate_keys(self, table: str, primary_key: str) -> dict[str, Any]:
         key, table_name = quote_identifier(primary_key), quote_identifier(table)
