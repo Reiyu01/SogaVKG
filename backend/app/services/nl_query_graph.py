@@ -15,7 +15,7 @@ ADAPTIVE_STEP_TOOL = {
     "type": "function",
     "function": {
         "name": "propose_next_query_step",
-        "description": "Propose exactly one bounded next query step. Never write SQL. Filter field must use a semantic property name listed under the selected Entity's properties, never a database column name. Filter operators: =, !=, IN, LIKE, >, >=, <, <=. Use an input handoff only with a published relation_rule_id.",
+        "description": "Propose exactly one bounded next query step. Never write SQL. Filter field must use a semantic property name listed under the selected Entity's properties, never a database column name. Filter operators: =, !=, IN, LIKE, >, >=, <, <=. Use an input handoff only with a relation_id listed from Mapping relations in the schema.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -51,7 +51,7 @@ MAX_EMPTY_ROUTE_REPLANS = 2
 class NLQueryGraph:
     """Let the LLM choose each next step while the executor owns handoff values."""
 
-    def __init__(self, mapper: SemanticMapper, query_service: SemanticQueryService, project_id: str | None = None, entity_alignments: list[dict] | None = None, relation_rules: list[dict] | None = None, source_profiles: list[dict] | None = None):
+    def __init__(self, mapper: SemanticMapper, query_service: SemanticQueryService, project_id: str | None = None, entity_alignments: list[dict] | None = None, mapping_relations: list[dict] | None = None, source_profiles: list[dict] | None = None):
         self.mapper = mapper
         self.query_service = query_service
         self.project_id = project_id
@@ -64,7 +64,8 @@ class NLQueryGraph:
         )
         self.model_name = os.environ["MY_MODEL_NAME"]
 
-        self.schema_text = build_schema_description(mapper, entity_alignments, relation_rules)
+        self.mapping_relations = mapping_relations or []
+        self.schema_text = build_schema_description(mapper, entity_alignments, self.mapping_relations)
 
     def run(self, question: str, expand_identity_mappings: bool = False) -> dict:
         return self._run_adaptive(question)
@@ -94,14 +95,14 @@ class NLQueryGraph:
             step_budget_reached = executed_steps >= MAX_ADAPTIVE_STEPS
             prompt = "".join([
                 "You are an assistant that answers questions using the mapped data. Reply normally to non-data chat. ",
-                "For a data question, propose exactly one bounded query step at a time. After each result, decide whether another relation handoff is required. ",
-                "When a question names an object from one Entity but asks for records in a related Entity, first query the Entity that owns that name/identifier, then use the published relation-rule handoff to query the requested records. The schema lists the exact direction and keys for every handoff. ",
-                "A zero-row result is not conclusive if another plausible Entity or published relation route can answer the question. In that case propose a different starting route (no input on its first step); never repeat an already attempted identical step. ",
+                "For a data question, propose exactly one bounded query step at a time. After each result, decide whether another relation handoff is required. The executor assigns step IDs; the id you provide is ignored. ",
+                "When a question names an object from one Entity but asks for records in a related Entity, first query the Entity that owns that name/identifier, then use its Mapping relation handoff to query the requested records. The schema lists the exact direction and keys for every handoff. ",
+                "A zero-row result is not conclusive if another plausible Entity or Mapping relation route can answer the question. In that case propose a different starting route (no input on its first step); never repeat an already attempted identical step. ",
                 "For filters, use the exact property names under the chosen Entity in the schema, not physical database column names. Use only operators =, !=, IN, LIKE, >, >=, <, <=. If a filter is rejected, read the executor's specific reason and correct that field or operator on the next attempt. ",
                 "When the last result is enough, call finish_adaptive_query immediately. Do not keep querying after the question is answered. ",
                 f"You may execute at most {MAX_ADAPTIVE_STEPS} query steps. ",
                 "The step budget is exhausted, so finish now and do not propose another query step. " if step_budget_reached else "",
-                "Use only this schema:\n", self.schema_text, "\n",
+                "Use only this schema. For handoffs, use relation_id values derived from Mapping relations, and copy from_step exactly from the previous executor summary's step_id.\n", self.schema_text, "\n",
                 "Previous executor summaries and route attempts (do not assume raw keys):\n", json.dumps(summaries, ensure_ascii=False), "\n",
                 "Question: ", question,
             ])
@@ -144,6 +145,22 @@ class NLQueryGraph:
                 if consecutive_rejections >= MAX_CONSECUTIVE_REJECTIONS:
                     return partial_failure(reason)
                 continue
+            # The model is not a reliable owner of step identity: it commonly
+            # repeats `step1` on every tool call. IDs are server-owned so that
+            # later handoffs always reference an unambiguous executed step.
+            payload["id"] = f"step-{executed_steps + 1}"
+            input_spec = payload.get("input")
+            if isinstance(input_spec, dict) and (
+                not isinstance(input_spec.get("from_step"), str)
+                or input_spec.get("from_step") not in {item["id"] for item in session._plans}
+            ):
+                relation = next((item for item in self.mapping_relations if item["id"] == input_spec.get("relation_id")), None)
+                candidates = [item for item in session._plans if relation and item["entity"] == relation["target_entity"]]
+                if candidates:
+                    # Bind a stale/model-invented alias only when the Mapping
+                    # relation identifies the prior entity; use its latest
+                    # successful result so executor-held keys stay private.
+                    input_spec["from_step"] = candidates[-1]["id"]
             fingerprint_payload = {key: value for key, value in payload.items() if key != "id"}
             if isinstance(fingerprint_payload.get("input"), dict):
                 fingerprint_payload["input"] = {key: value for key, value in fingerprint_payload["input"].items() if key != "from_step"}
@@ -157,7 +174,7 @@ class NLQueryGraph:
                 continue
             steps.append(payload)
             try:
-                last_result = SemanticQueryPlanner(self.mapper, self.query_service.sources, self.query_service.relation_rules).execute_adaptive_step(session, payload)
+                last_result = SemanticQueryPlanner(self.mapper, self.query_service.sources, self.mapping_relations).execute_adaptive_step(session, payload)
             except ValueError as error:
                 steps.pop()
                 reason = str(error)
@@ -169,11 +186,11 @@ class NLQueryGraph:
                 if consecutive_rejections >= MAX_CONSECUTIVE_REJECTIONS:
                     return partial_failure(reason)
                 continue
-            next_rules = [rule["id"] for rule in self.query_service.relation_rules if rule["target_entity"] == payload["entity"]]
+            next_relations = [relation["id"] for relation in self.mapping_relations if relation["target_entity"] == payload["entity"]]
             mapping = self.mapper.get_entity(payload["entity"])
             source_id = mapping.get("ingestion", {}).get("source_id")
             source = self.source_profiles.get(source_id, {})
-            summaries.append({"step_id": payload["id"], "entity": payload["entity"], "source": source.get("name") or source.get("source_type") or source_id or "未標示來源", "result_count": last_result["count"], "handoff": {"allowed": bool(next_rules), "next_rules": next_rules}})
+            summaries.append({"step_id": payload["id"], "entity": payload["entity"], "source": source.get("name") or source.get("source_type") or source_id or "未標示來源", "result_count": last_result["count"], "handoff": {"allowed": bool(next_relations), "next_relations": next_relations}})
             consecutive_rejections = 0
             attempted_steps.add(fingerprint)
             executed_steps += 1
@@ -188,12 +205,12 @@ class NLQueryGraph:
                     last_result = None
                     continue
                 return {"success": True, "type": "query", "reply": "已嘗試可用的替代查詢路徑，仍查無符合資料。", "result": last_result, "translated_query": {"steps": steps}, "adaptive_summaries": summaries}
-            if not next_rules:
+            if not next_relations:
                 return {
                     "success": True,
                     "type": "query",
                     "reply": f"查詢完成，找到 {last_result['count']} 筆結果。",
-                    "notice": "此資料類型沒有可用的後續 Relation Rule，因此已停止擴展並保留目前結果。",
+                    "notice": "此資料類型沒有可用的後續 Mapping 關係，因此已停止擴展並保留目前結果。",
                     "result": last_result,
                     "translated_query": {"steps": steps},
                     "adaptive_summaries": summaries,

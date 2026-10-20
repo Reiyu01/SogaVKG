@@ -60,7 +60,7 @@ class PlatformStateRepositoryTests(unittest.TestCase):
             self.assertEqual(event["plan"], {"entity": "Asset"})
             self.assertEqual(event["sources"], ["Asset", "Category"])
 
-    def test_relation_rules_are_project_scoped_and_versioned(self):
+    def test_legacy_relation_rules_are_not_copied_into_new_mapping_versions(self):
         with tempfile.TemporaryDirectory() as directory:
             repository = PlatformStateRepository(Path(directory) / "platform.db")
             repository.create_project({"id": "project-1", "name": "Demo"})
@@ -71,7 +71,7 @@ class PlatformStateRepositoryTests(unittest.TestCase):
             })
             version = repository.create_mapping_version("project-1", [{"entity": "Asset"}])
             self.assertEqual(repository.list_relation_rules("project-1"), [rule])
-            self.assertEqual(repository.get_mapping_version("project-1", version["version"])["relation_rules"], [rule])
+            self.assertEqual(repository.get_mapping_version("project-1", version["version"])["relation_rules"], [])
 
     def test_job_result_serializes_postgres_decimal_values(self):
         with tempfile.TemporaryDirectory() as directory:

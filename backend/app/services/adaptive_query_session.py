@@ -42,5 +42,5 @@ class AdaptiveQuerySession:
             raise ValueError("Adaptive query session exceeded its key budget")
         return keys
 
-    def summary(self, step_id: str, entity: str, next_rule_ids: list[str]) -> dict[str, Any]:
-        return {"session_id": self.id, "step_id": step_id, "entity": entity, "result_count": len(self._outputs.get(step_id, [])), "next_relation_rule_ids": next_rule_ids}
+    def summary(self, step_id: str, entity: str, next_relation_ids: list[str]) -> dict[str, Any]:
+        return {"session_id": self.id, "step_id": step_id, "entity": entity, "result_count": len(self._outputs.get(step_id, [])), "next_relation_ids": next_relation_ids}

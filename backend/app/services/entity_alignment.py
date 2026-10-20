@@ -78,7 +78,7 @@ def preview_entity_alignment(
     }
 
 
-def preview_relation_rule(
+def preview_mapping_relation(
     source_mapping: dict[str, Any],
     target_mapping: dict[str, Any],
     source_adapter: SourceAdapter,
@@ -87,7 +87,7 @@ def preview_relation_rule(
     target_column: str,
     normalization_rule: str = "exact",
 ) -> dict[str, Any]:
-    """Preview a directed relation (source many-to-one target) safely.
+    """Preview a directed Mapping relation (source many-to-one target) safely.
 
     This differs from an identity mapping: repeated foreign keys in the source
     are normal (for example, many maintenance tickets can reference one asset).

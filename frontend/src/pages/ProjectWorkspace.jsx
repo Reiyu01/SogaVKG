@@ -12,7 +12,6 @@ export default function ProjectWorkspace() {
       <NavLink to={`/projects/${projectId}/sources`} style={link}>資料來源</NavLink>
       <NavLink to={`/projects/${projectId}/build`} style={link}>資料模型</NavLink>
       <NavLink to={`/projects/${projectId}/identity-mappings`} style={link}>Identity Mapping</NavLink>
-      <NavLink to={`/projects/${projectId}/relation-rules`} style={link}>Relation Rules</NavLink>
       <NavLink to={`/projects/${projectId}/graph`} style={link}>知識圖譜</NavLink>
       <NavLink to={`/projects/${projectId}/ask`} style={link}>AI 檢索</NavLink>
     </nav>

@@ -18,6 +18,8 @@ from app.services.nl_query_graph import NLQueryGraph
 from app.services.graph_projection import GraphProjectionService
 from app.services.sqlite_semantic_query import SQLiteSemanticQueryService
 from app.services.source_resolution import resolve_entity_source_adapters
+from app.services.mapping_relations import mapping_relations, migrate_legacy_relations, represented_legacy_relation_ids
+from app.services.mapping_service import MappingService
 from app.repositories.platform_state import PlatformStateRepository
 
 
@@ -39,7 +41,18 @@ logger = logging.getLogger(__name__)
 
 def get_mapper(project_id: str | None = None) -> SemanticMapper:
     """Load mappings at request time so saved Builder changes take effect."""
-    return SemanticMapper(PROJECT_MAPPING_ROOT / project_id / "mappings" if project_id else MAPPING_DIR)
+    mapping_dir = PROJECT_MAPPING_ROOT / project_id / "mappings" if project_id else MAPPING_DIR
+    mapper = SemanticMapper(mapping_dir)
+    if project_id:
+        legacy = state_repository.list_relation_rules(project_id)
+        changed = migrate_legacy_relations(mapper, legacy)
+        if changed:
+            writer = MappingService(mapping_dir)
+            for mapping in changed:
+                writer.save_mapping(mapping)
+        for relation_id in represented_legacy_relation_ids(mapper, legacy):
+            state_repository.delete_relation_rule(project_id, relation_id)
+    return mapper
 
 
 def get_projection_service(project_id: str) -> GraphProjectionService:
@@ -54,7 +67,7 @@ def get_projection_service(project_id: str) -> GraphProjectionService:
         )
     mapper = get_mapper(project_id)
     try:
-        return GraphProjectionService(mapper, resolve_entity_source_adapters(mapper, sources), state_repository.list_relation_rules(project_id), state_repository.list_entity_alignments(project_id))
+        return GraphProjectionService(mapper, resolve_entity_source_adapters(mapper, sources), state_repository.list_entity_alignments(project_id))
     except (FileNotFoundError, ValueError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
@@ -76,7 +89,8 @@ def required_environment(*names: str) -> dict[str, str]:
 
 def get_service(project_id: str) -> SQLiteSemanticQueryService:
     projection = get_projection_service(project_id)
-    return SQLiteSemanticQueryService(get_mapper(project_id), projection.sources, state_repository.list_relation_rules(project_id))
+    mapper = get_mapper(project_id)
+    return SQLiteSemanticQueryService(mapper, projection.sources)
 
 
 def get_nl_graph(project_id: str) -> NLQueryGraph:
@@ -85,7 +99,7 @@ def get_nl_graph(project_id: str) -> NLQueryGraph:
     return NLQueryGraph(
         mapper=mapper, query_service=get_service(project_id), project_id=project_id,
         entity_alignments=state_repository.list_entity_alignments(project_id),
-        relation_rules=state_repository.list_relation_rules(project_id),
+        mapping_relations=mapping_relations(mapper),
         source_profiles=[{key: source.get(key) for key in ("id", "name", "source_type")} for source in state_repository.list_sources(project_id)],
     )
 
@@ -204,13 +218,6 @@ def get_graph(project_id: str):
                 "target_column": alignment["target_column"],
             },
         })
-    for rule in state_repository.list_relation_rules(project_id):
-        edges.append({
-            "source": rule["source_entity"], "target": rule["target_entity"],
-            "label": rule["relation_name"], "relationship_type": "FEDERATED_RELATION",
-            "relation_rule_id": rule["id"],
-        })
-
     return {
         "nodes": nodes,
         "edges": edges,

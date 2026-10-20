@@ -5,6 +5,7 @@ from pathlib import Path
 from app.repositories.platform_state import PlatformStateRepository
 from app.semantic.mapper import SemanticMapper
 from app.semantic.schema_description import build_schema_description
+from app.services.mapping_relations import mapping_relations
 
 
 class EntityAlignmentTests(unittest.TestCase):
@@ -27,21 +28,23 @@ class EntityAlignmentTests(unittest.TestCase):
             self.assertIn("GoogleSheetAsset 與 Asset 是同一概念", description)
             self.assertIn("asset_code = asset_code", description)
 
-    def test_exposes_published_relation_rules_to_ai_schema(self):
+    def test_exposes_mapping_relations_to_ai_schema(self):
         with tempfile.TemporaryDirectory() as directory:
             mappings = Path(directory) / "mappings"; mappings.mkdir()
             (mappings / "asset.yaml").write_text("entity: Asset\nproperties: {asset_code: {column: asset_code}}\n", encoding="utf-8")
-            (mappings / "ticket.yaml").write_text("entity: MaintenanceTicket\nproperties: {status: {column: status}}\n", encoding="utf-8")
-            description = build_schema_description(SemanticMapper(mappings), relation_rules=[{"source_entity": "Asset", "relation_name": "maintenance_ticket", "target_entity": "MaintenanceTicket"}])
+            (mappings / "ticket.yaml").write_text("entity: MaintenanceTicket\ningestion: {primary_key: id}\nproperties: {status: {column: status}}\nrelations:\n  maintenance_ticket:\n    ingestion: {foreign_key: asset_code, target_key: asset_code}\n    target: {entity: Asset}\n", encoding="utf-8")
+            mapper = SemanticMapper(mappings)
+            description = build_schema_description(mapper, mapping_relations=mapping_relations(mapper))
             self.assertIn("maintenance_ticket", description)
-            self.assertIn("關聯到 MaintenanceTicket", description)
+            self.assertIn("關聯到 Asset", description)
 
     def test_describes_cross_entity_handoff_direction_and_keys(self):
         with tempfile.TemporaryDirectory() as directory:
             mappings = Path(directory) / "mappings"; mappings.mkdir()
             (mappings / "asset.yaml").write_text("entity: Assets\nproperties: {asset_code: {column: asset_code}}\n", encoding="utf-8")
-            (mappings / "ticket.yaml").write_text("entity: MaintenanceTickets\nproperties: {asset_code: {column: asset_code}}\n", encoding="utf-8")
-            description = build_schema_description(SemanticMapper(mappings), relation_rules=[{"id": "ticket-asset", "source_entity": "MaintenanceTickets", "relation_name": "related_to", "target_entity": "Assets", "source_column": "asset_code", "target_column": "asset_code"}])
+            (mappings / "ticket.yaml").write_text("entity: MaintenanceTickets\nproperties: {asset_code: {column: asset_code}}\nrelations:\n  related_to:\n    ingestion: {foreign_key: asset_code, target_key: asset_code}\n    target: {entity: Assets}\n", encoding="utf-8")
+            mapper = SemanticMapper(mappings)
+            description = build_schema_description(mapper, mapping_relations=mapping_relations(mapper))
             self.assertIn("若前一步是 Assets，下一步查 MaintenanceTickets", description)
             self.assertIn("Assets.asset_code 比對本步 MaintenanceTickets.asset_code", description)
 

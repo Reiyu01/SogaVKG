@@ -153,25 +153,6 @@ function StepIntro({ title, children }) {
   return <div style={{ margin: '-2px 0 18px', padding: '12px 14px', borderLeft: '3px solid #185fa5', borderRadius: 6, background: '#eef6ff', color: '#344054', fontSize: 13, lineHeight: 1.55 }}><strong>{title}</strong><div style={{ marginTop: 3 }}>{children}</div></div>;
 }
 
-function RelationRuleMigrationPanel({ drafts, onScan, onPublish }) {
-  return <div style={{ marginTop: 12, padding: 12, border: '1px solid #d8d8d8', borderRadius: 8, fontSize: 13 }}>
-    <b>關聯規則發布</b><br />將 Mapping 中的關係建議經品質檢查後發布為受控 Relation Rule。
-    <div style={{ marginTop: 8 }}><button onClick={onScan}>掃描草稿</button>{drafts.length > 0 && <button onClick={onPublish} style={{ marginLeft: 8 }}>發布安全規則</button>}</div>
-    {drafts.map((rule) => {
-      const preview = rule.quality_preview;
-      const blocked = Boolean(rule.quality_error || preview?.publishable === false);
-      const rate = preview?.match_rate == null ? '無非空來源鍵' : `${Math.round(preview.match_rate * 100)}%`;
-      return <div key={`${rule.source_entity}-${rule.relation_name}`} style={{ marginTop: 8, padding: 8, borderRadius: 6, background: blocked ? '#fff1f0' : '#f6ffed' }}>
-        <code>{rule.source_entity}.{rule.source_column} → {rule.target_entity}.{rule.target_column}</code>
-        {preview && <div style={{ marginTop: 4, fontSize: 12 }}>來源列命中：{preview.matched_source_row_count}/{preview.source_non_empty_row_count}（{rate}）；未命中鍵：{preview.source_unmatched_key_count}；目標鍵唯一：{preview.target_key_unique ? '是' : '否'}</div>}
-        {rule.quality_error && <div style={{ marginTop: 4, color: '#b42318', fontSize: 12 }}>無法檢查：{rule.quality_error}</div>}
-        {preview?.blocking_errors?.map((message) => <div key={message} style={{ marginTop: 4, color: '#b42318', fontSize: 12 }}>阻擋：{message}</div>)}
-        {!blocked && preview?.source_unmatched_key_count > 0 && <div style={{ marginTop: 4, color: '#8a5b00', fontSize: 12 }}>提醒：未命中鍵不會阻擋發布，但這些來源資料不會建立跨來源連線。</div>}
-      </div>;
-    })}
-  </div>;
-}
-
 function Input({ label, help, value, onChange, disabled = false, containerStyle, type = 'text' }) {
   return (
     <label style={{ display: 'block', marginBottom: 14, ...containerStyle }}>
@@ -220,7 +201,6 @@ export default function BuildPage({ projectId: fixedProjectId }) {
   const [selectedTables, setSelectedTables] = useState(restoredDraft?.selectedTables || []);
   const [entities, setEntities] = useState(restoredDraft?.entities || []);
   const [existingMappings, setExistingMappings] = useState([]);
-  const [migrationDrafts, setMigrationDrafts] = useState([]);
   const [mappingTemplates, setMappingTemplates] = useState([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState(restoredDraft?.selectedTemplateId || '');
 
@@ -339,20 +319,6 @@ export default function BuildPage({ projectId: fixedProjectId }) {
     setSelectedTables([]);
     setEntities([]);
     setSelectedTemplateId('');
-  }
-
-  async function loadRelationRuleDrafts() {
-    const res = await fetch(apiUrl(`/builder/relation-rules/migration-drafts?project_id=${encodeURIComponent(projectId)}`));
-    if (!res.ok) throw new Error(await res.text());
-    setMigrationDrafts((await res.json()).drafts || []);
-  }
-
-  async function publishRelationRuleDrafts() {
-    const publishableDrafts = migrationDrafts.filter((rule) => !rule.quality_error && rule.quality_preview?.publishable !== false);
-    if (!publishableDrafts.length) throw new Error('沒有可安全發布的跨來源關聯規則。請先修正標示為阻擋的資料品質問題。');
-    const res = await fetch(apiUrl('/builder/relation-rules/migrate'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project_id: projectId, rules: publishableDrafts.map(({ source_profile_id, target_profile_id, quality_preview, quality_error, ...rule }) => rule) }) });
-    if (!res.ok) throw new Error(await res.text());
-    setMigrationDrafts([]);
   }
 
     async function loadSchema() {
@@ -570,31 +536,6 @@ async function startBuild() {
 
     if (!mappingRes.ok) {
       throw new Error(`儲存 Mapping 失敗：${await mappingRes.text() || `HTTP ${mappingRes.status}`}`);
-    }
-
-    const selectedTemplate = mappingTemplates.find((template) => template.id === selectedTemplateId);
-    if (selectedTemplate?.relations?.length) {
-      const draftRes = await fetch(apiUrl(`/builder/relation-rules/migration-drafts?project_id=${encodeURIComponent(projectId)}`));
-      if (!draftRes.ok) throw new Error(`無法檢查範本關聯：${await draftRes.text()}`);
-      const allDrafts = (await draftRes.json()).drafts || [];
-      const templateRelations = new Set(selectedTemplate.relations.map((relation) => `${relation.source_entity}|${relation.relation_name}|${relation.target_entity}`));
-      const drafts = allDrafts.filter((relation) => templateRelations.has(`${relation.source_entity}|${relation.relation_name}|${relation.target_entity}`));
-      const blocked = drafts.filter((relation) => relation.quality_error || relation.quality_preview?.publishable === false);
-      if (blocked.length) {
-        const explanations = blocked.map((relation) => `${relation.source_entity}.${relation.relation_name} → ${relation.target_entity}: ${relation.quality_error || relation.quality_preview?.blocking_errors?.join('；')}`).join('\n');
-        throw new Error(`範本關聯未通過品質檢查，Mapping 草稿已儲存但尚未發布。請修正資料鍵後重試。\n${explanations}`);
-      }
-      if (drafts.length) {
-        const details = drafts.map((relation) => `${relation.source_entity}.${relation.source_column} → ${relation.target_entity}.${relation.target_column}（命中 ${relation.quality_preview?.matched_source_row_count ?? 0}/${relation.quality_preview?.source_non_empty_row_count ?? 0}）`).join('\n');
-        if (!window.confirm(`範本建議發布以下跨來源關聯規則：\n${details}\n\n系統已完成鍵值品質檢查。是否發布這些規則？`)) {
-          throw new Error('Mapping 草稿已儲存；你取消了跨來源 Relation Rule 發布，因此本次尚未發布 Mapping。');
-        }
-        const publishRes = await fetch(apiUrl('/builder/relation-rules/migrate'), {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ project_id: projectId, rules: drafts.map(({ source_profile_id, target_profile_id, quality_preview, quality_error, ...rule }) => rule) }),
-        });
-        if (!publishRes.ok) throw new Error(`Relation Rule 發布失敗：${await publishRes.text()}`);
-      }
     }
 
     const validationRes = await fetch(apiUrl(`/builder/projects/${projectId}/validate-mappings`), {
@@ -1222,7 +1163,6 @@ async function startBuild() {
             >
             尚未選擇任何資料表，請回到 Schema 步驟至少選擇一個 table。
             </div>
-            {projectId && <RelationRuleMigrationPanel drafts={migrationDrafts} onScan={() => loadRelationRuleDrafts().catch((error) => setSchemaError(error.message))} onPublish={() => publishRelationRuleDrafts().catch((error) => setSchemaError(error.message))} />}
         </Card>
         );
     }
@@ -1494,7 +1434,6 @@ async function startBuild() {
             </div>
             );
         })}
-        {projectId && <RelationRuleMigrationPanel drafts={migrationDrafts} onScan={() => loadRelationRuleDrafts().catch((error) => setSchemaError(error.message))} onPublish={() => publishRelationRuleDrafts().catch((error) => setSchemaError(error.message))} />}
         </Card>
     );
     }

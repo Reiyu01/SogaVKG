@@ -20,26 +20,17 @@ class FederatedQueryPolicy:
 
 
 class FederatedJoinExecutor:
-    """Executes only relations published in Mapping; never accepts raw joins."""
+    """Executes only relations defined in Mapping; never accepts raw joins."""
 
-    def __init__(self, mapper: SemanticMapper, sources: dict[str, SourceAdapter], policy: FederatedQueryPolicy | None = None, relation_rules: list[dict[str, Any]] | None = None):
+    def __init__(self, mapper: SemanticMapper, sources: dict[str, SourceAdapter], policy: FederatedQueryPolicy | None = None):
         self.mapper, self.sources, self.policy = mapper, sources, policy or FederatedQueryPolicy()
-        self.relation_rules = relation_rules or []
 
     def _relation(self, entity: str, relation_name: str) -> dict[str, Any]:
-        """Use a repository rule when published; YAML remains a legacy fallback."""
-        rule = next((item for item in self.relation_rules if item["source_entity"] == entity and item["relation_name"] == relation_name), None)
-        if rule:
-            return {
-                "target": {"entity": rule["target_entity"]},
-                "ingestion": {"foreign_key": rule["source_column"], "target_key": rule["target_column"]},
-                "display": {"property": rule["display_property"]} if rule.get("display_property") else {},
-                "rule_id": rule["id"],
-            }
+        """Resolve the join exclusively from the owning Entity's Mapping."""
         relation = self.mapper.get_entity(entity).get("relations", {}).get(relation_name)
         if not relation:
             raise ValueError(f"Unknown relation: {entity}.{relation_name}")
-        return relation
+        return {**relation, "mapping_relation_id": f"mapping:{entity}:{relation_name}"}
 
     @staticmethod
     def _table(mapping: dict[str, Any]) -> str:
@@ -95,8 +86,8 @@ class FederatedJoinExecutor:
                     item[field] = row.get(self._property_column(source_mapping, field))
             data.append(item)
         lineage = {"federated": True, "entities": [query.entity, target_entity], "join": f"{query.entity}.{foreign_key} = {target_entity}.{target_key}", "policy": {"max_join_keys": self.policy.max_join_keys, "max_source_rows": self.policy.max_source_rows, "max_result_rows": self.policy.max_result_rows, "max_duration_seconds": self.policy.max_duration_seconds}}
-        if relation.get("rule_id"):
-            lineage["relation_rule_id"] = relation["rule_id"]
+        if relation.get("mapping_relation_id"):
+            lineage["mapping_relation_id"] = relation["mapping_relation_id"]
         return {
             "data": data, "count": len(data),
             "lineage": lineage,

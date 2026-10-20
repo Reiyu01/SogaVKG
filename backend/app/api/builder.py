@@ -24,10 +24,11 @@ from app.services.mapping_service import MappingService
 from app.services.data_quality import preview_mappings_by_source
 from app.services.source_resolution import resolve_entity_source_adapters
 from app.services.runtime_credentials import remember_source_password
-from app.services.entity_alignment import preview_entity_alignment, preview_relation_rule
+from app.services.entity_alignment import preview_entity_alignment, preview_mapping_relation
 from app.adapters.source_adapter import create_source_adapter
 from app.repositories.platform_state import PlatformStateRepository
 from app.services.mapping_template_catalog import list_mapping_templates
+from app.services.mapping_relations import migrate_legacy_relations, represented_legacy_relation_ids
 
 router = APIRouter(
     prefix="/builder",
@@ -89,19 +90,6 @@ class EntityAlignmentRequest(BaseModel):
     relation_type: str = "CONCEPT_EQUIVALENT_TO"
     normalization_rule: str = "exact"
 
-class RelationRuleRequest(BaseModel):
-    project_id: str
-    source_entity: str
-    relation_name: str = Field(min_length=1, max_length=120)
-    target_entity: str
-    source_column: str
-    target_column: str
-    display_property: str | None = None
-
-class RelationRuleMigrationRequest(BaseModel):
-    project_id: str
-    rules: list[dict[str, Any]]
-
 # ======================================================
 # Helpers
 # ======================================================
@@ -122,7 +110,18 @@ def get_mapper(project_id: str | None = None) -> SemanticMapper:
     如果繼續使用舊 mapper，
     就不會看到新的 mapping。
     """
-    return SemanticMapper(project_mapping_dir(project_id) if project_id else MAPPING_DIR)
+    mapping_dir = project_mapping_dir(project_id) if project_id else MAPPING_DIR
+    mapper = SemanticMapper(mapping_dir)
+    if project_id:
+        legacy = state_repository.list_relation_rules(project_id)
+        changed = migrate_legacy_relations(mapper, legacy)
+        if changed:
+            writer = MappingService(mapping_dir)
+            for mapping in changed:
+                writer.save_mapping(mapping)
+        for relation_id in represented_legacy_relation_ids(mapper, legacy):
+            state_repository.delete_relation_rule(project_id, relation_id)
+    return mapper
 
 
 def get_mapping_service(project_id: str) -> MappingService:
@@ -232,8 +231,6 @@ def project_overview(project_id: str):
     except FileNotFoundError:
         entities = {}
         entity_count = relation_count = 0
-    relation_rules = state_repository.list_relation_rules(project_id)
-    relation_count += len(relation_rules)
     latest_version = state_repository.latest_mapping_version(project_id)
     latest_snapshot = state_repository.get_mapping_version(project_id, latest_version["version"]) if latest_version else None
     draft_mappings = list(entities.values()) if entity_count else []
@@ -282,8 +279,31 @@ def validate_mappings(project_id: str, request: BuildRequest):
             if definition.get("column") not in columns: errors.append(f"{entity}.{name}: column '{definition.get('column')}' does not exist")
         for name, relation in mapping.get("relations", {}).items():
             target = relation.get("target", {}).get("entity"); foreign_key = relation.get("ingestion", {}).get("foreign_key")
-            if target not in mapper.mappings: errors.append(f"{entity}.{name}: target entity '{target}' does not exist")
-            if foreign_key not in columns: errors.append(f"{entity}.{name}: foreign_key '{foreign_key}' does not exist")
+            if target not in mapper.mappings:
+                errors.append(f"{entity}.{name}: target entity '{target}' does not exist")
+                continue
+            if foreign_key not in columns:
+                errors.append(f"{entity}.{name}: foreign_key '{foreign_key}' does not exist")
+                continue
+            target_mapping = mapper.get_entity(target)
+            target_adapter = source_adapters[target]
+            target_table = target_mapping.get("ingestion", {}).get("source_table")
+            target_key = relation.get("ingestion", {}).get("target_key") or target_mapping.get("ingestion", {}).get("primary_key", "id")
+            try:
+                target_columns = target_adapter.table_columns(target_table)
+                if target_key not in target_columns:
+                    errors.append(f"{entity}.{name}: target_key '{target_key}' does not exist in {target_table}")
+                    continue
+                duplicate_target_keys = target_adapter.duplicate_keys(target_table, target_key)
+                if duplicate_target_keys["duplicate_key_count"]:
+                    errors.append(f"{entity}.{name}: target key {target}.{target_key} is not unique ({duplicate_target_keys['duplicate_key_count']} duplicate value(s)); this relation cannot be used safely for AI handoff")
+                if relation.get("display", {}).get("property") and relation["display"]["property"] not in target_mapping.get("properties", {}):
+                    errors.append(f"{entity}.{name}: display property '{relation['display']['property']}' is not mapped on {target}")
+                preview = preview_mapping_relation(mapping, target_mapping, adapter, target_adapter, foreign_key, target_key)
+                if preview["source_unmatched_key_count"]:
+                    warnings.append(f"{entity}.{name}: {preview['source_unmatched_key_count']} distinct source key(s) do not match {target}.{target_key}")
+            except Exception as error:
+                errors.append(f"{entity}.{name}: could not validate relation to {target}: {error}")
         if not mapping.get("properties"): warnings.append(f"{entity}: no properties are mapped")
     return {"valid": not errors, "errors": errors, "warnings": warnings}
 
@@ -501,118 +521,6 @@ def delete_entity_alignment(alignment_id: str, project_id: str):
     return {"status": "deleted", "id": alignment_id}
 
 
-def validate_relation_rule(request: RelationRuleRequest) -> None:
-    if state_repository.get_project(request.project_id) is None:
-        raise HTTPException(status_code=404, detail="Project not found")
-    if request.source_entity == request.target_entity:
-        raise HTTPException(status_code=400, detail="Relation rule must connect two different entity types")
-    try:
-        mapper = get_mapper(request.project_id)
-        source_mapping = mapper.get_entity(request.source_entity)
-        target_mapping = mapper.get_entity(request.target_entity)
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    source_columns = {item.get("column") for item in source_mapping.get("properties", {}).values()} | {source_mapping.get("ingestion", {}).get("primary_key", "id")}
-    target_columns = {item.get("column") for item in target_mapping.get("properties", {}).values()} | {target_mapping.get("ingestion", {}).get("primary_key", "id")}
-    if request.source_column not in source_columns or request.target_column not in target_columns:
-        raise HTTPException(status_code=400, detail="Relation rule fields must be mapped source columns")
-    if request.display_property and request.display_property not in target_mapping.get("properties", {}):
-        raise HTTPException(status_code=400, detail="Relation display_property must be a mapped target property")
-
-
-@router.get("/relation-rules")
-def list_relation_rules(project_id: str):
-    if state_repository.get_project(project_id) is None:
-        raise HTTPException(status_code=404, detail="Project not found")
-    return {"relation_rules": state_repository.list_relation_rules(project_id)}
-
-
-@router.post("/relation-rules/preview")
-def preview_relation_rule_candidate(request: RelationRuleRequest):
-    validate_relation_rule(request)
-    try:
-        mapper = get_mapper(request.project_id)
-        adapters = resolve_entity_source_adapters(mapper, state_repository.list_sources(request.project_id))
-        preview = preview_relation_rule(
-            mapper.get_entity(request.source_entity), mapper.get_entity(request.target_entity),
-            adapters[request.source_entity], adapters[request.target_entity],
-            request.source_column, request.target_column,
-        )
-        return preview
-    except (KeyError, ValueError) as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-
-
-@router.post("/relation-rules")
-def save_relation_rule(request: RelationRuleRequest):
-    validate_relation_rule(request)
-    return state_repository.save_relation_rule({"id": str(uuid.uuid4()), **request.model_dump()})
-
-
-@router.delete("/relation-rules/{rule_id}")
-def delete_relation_rule(rule_id: str, project_id: str):
-    if not state_repository.delete_relation_rule(project_id, rule_id):
-        raise HTTPException(status_code=404, detail="Relation rule not found")
-    return {"status": "deleted", "id": rule_id}
-
-
-@router.get("/relation-rules/migration-drafts")
-def relation_rule_migration_drafts(project_id: str):
-    """Find Mapping YAML relations that do not yet have a published Relation Rule."""
-    mapper = get_mapper(project_id)
-    adapters = resolve_entity_source_adapters(mapper, state_repository.list_sources(project_id))
-    drafts = []
-    for entity, mapping in mapper.mappings.items():
-        source_id = mapping.get("ingestion", {}).get("source_id")
-        for name, relation in mapping.get("relations", {}).items():
-            target = relation.get("target", {}).get("entity")
-            target_mapping = mapper.mappings.get(target, {})
-            target_source_id = target_mapping.get("ingestion", {}).get("source_id")
-            if not source_id or not target_source_id:
-                continue
-            draft = {"source_entity": entity, "relation_name": name, "target_entity": target,
-                "source_column": relation.get("ingestion", {}).get("foreign_key"),
-                "target_column": relation.get("ingestion", {}).get("target_key") or target_mapping.get("ingestion", {}).get("primary_key", "id"),
-                "display_property": relation.get("display", {}).get("property"),
-                "source_profile_id": source_id, "target_profile_id": target_source_id}
-            try:
-                draft["quality_preview"] = preview_relation_rule(mapping, target_mapping, adapters[entity], adapters[target], draft["source_column"], draft["target_column"], "exact")
-            except Exception as error:
-                draft["quality_error"] = str(error)
-            drafts.append(draft)
-    return {"drafts": drafts}
-
-
-@router.post("/relation-rules/migrate")
-def migrate_relation_rules(request: RelationRuleMigrationRequest):
-    mapper = get_mapper(request.project_id)
-    adapters = resolve_entity_source_adapters(mapper, state_repository.list_sources(request.project_id))
-    candidates = []
-    for rule in request.rules:
-        candidate = RelationRuleRequest(project_id=request.project_id, **rule)
-        validate_relation_rule(candidate)
-        preview = preview_relation_rule(
-            mapper.get_entity(candidate.source_entity),
-            mapper.get_entity(candidate.target_entity),
-            adapters[candidate.source_entity],
-            adapters[candidate.target_entity],
-            candidate.source_column,
-            candidate.target_column,
-        )
-        if not preview["publishable"]:
-            raise HTTPException(status_code=400, detail={
-                "message": "Relation rule migration is blocked by data quality.",
-                "source_entity": candidate.source_entity,
-                "target_entity": candidate.target_entity,
-                "blocking_errors": preview["blocking_errors"],
-            })
-        candidates.append(candidate)
-    saved = []
-    for candidate in candidates:
-        saved.append(state_repository.save_relation_rule({"id": str(uuid.uuid4()), **candidate.model_dump()}))
-    return {"relation_rules": saved, "count": len(saved)}
-
-
 # ======================================================
 # Graph Preview
 # ======================================================
@@ -734,7 +642,7 @@ def start_build(
         mapper,
         resolve_entity_source_adapters(mapper, state_repository.list_sources(request.project_id)),
     )
-    version = state_repository.create_mapping_version(request.project_id, list(mapper.mappings.values()), state_repository.list_entity_alignments(request.project_id), state_repository.list_relation_rules(request.project_id))
+    version = state_repository.create_mapping_version(request.project_id, list(mapper.mappings.values()), state_repository.list_entity_alignments(request.project_id), [])
     job = create_job(source_id=source_id, project_id=request.project_id)
     job.mapping_version_id = version["id"]
     job.status = "done"

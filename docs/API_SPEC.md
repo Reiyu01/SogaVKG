@@ -1,0 +1,149 @@
+# SogaVKG Backend API 規格書
+
+> 本文件描述目前程式實作（as-is），不是未來設計承諾。Base URL 由 `frontend/src/config.js` 的 API 設定決定；本機開發預設常見為 `http://localhost:8000`。所有成功回應均為 JSON，除非另有說明。此版本沒有登入／授權機制。API router 共有 37 個路由（Builder 29、Query 8），另有根層級 `GET /health`。
+
+## 共通規則
+
+- FastAPI 標題：`Laboratory Data Platform`，版本 `0.1.0`。
+- CORS 來源由 `CORS_ALLOW_ORIGINS` 設定；預設允許 `http://localhost:5173` 與 `http://127.0.0.1:5173`。
+- 錯誤通常為 `{ "detail": "說明" }`。部分衝突驗證會在 `detail` 放物件。
+- 專案內資料由 `project_id` 隔離；大多數查詢端點要求明確傳入該 ID。
+- Mapping YAML 是 Entity、欄位與資料關係的正式定義。Identity Mapping 是獨立的概念對應設定。
+- 圖譜直接投影自來源資料；不會將資料匯入 Neo4j。
+- API 不提供通用 CRUD、專案刪除、使用者管理或憑證讀取端點。
+
+## Health
+
+| Method / Path | 用途 | 回應 |
+|---|---|---|
+| `GET /health` | 服務存活檢查 | `{status: "ok", service: "knowledge-graph-platform"}` |
+| `GET /builder/health` | Builder 設定檢查 | `{status, mapping_dir, sqlite_db}` |
+
+## Builder API
+
+### 專案、範本、概覽及版本
+
+| Method / Path | 查詢／Body | 成功回應與行為 |
+|---|---|---|
+| `GET /builder/projects` | — | `{projects: Project[]}`；Project 含 `id`, `name`, `description`, `created_at`, `updated_at`。 |
+| `POST /builder/projects` | `{name: string (1–120), description?: string (≤500), import_legacy_mappings?: boolean}` | 新建專案並回傳 Project。若 `import_legacy_mappings=true`，複製舊版全域 Mapping 作為起始內容。 |
+| `GET /builder/templates` | — | `{templates: MappingTemplate[]}`。範本目錄讀取錯誤為 500。 |
+| `GET /builder/projects/{project_id}/overview` | — | `{project, source_count, entity_count, relation_count, latest_mapping_version, draft_status, latest_job, builds}`。`draft_status`: `no_draft`／`unpublished`／`published`。 |
+| `GET /builder/projects/{project_id}/mapping-versions` | — | `{versions: MappingVersionSummary[]}`。 |
+| `GET /builder/projects/{project_id}/mapping-versions/{version}` | path `version: int` | Mapping 版本完整快照（含 mappings、identity alignments、建立時間等）。 |
+| `POST /builder/projects/{project_id}/mapping-versions/{version}/restore` | — | 將指定快照複製回目前 YAML 草稿；回 `{status: "restored_to_draft", project_id, version, mapping_count}`。不會直接發布。 |
+
+常見錯誤：專案或 Mapping 版本不存在為 404。
+
+### 資料來源與 Schema 探索
+
+| Method / Path | 查詢／Body | 成功回應與行為 |
+|---|---|---|
+| `POST /builder/source/schema` | `{source_type?: "sqlite"|"postgresql"|"google_sheets", path?: string, config?: object}` | 回傳來源 Adapter 的 schema 描述（表格／欄位與型別等，依 Adapter 而異）。連線或設定錯誤為 400。 |
+| `GET /builder/sources?project_id={id}` | `project_id` optional | `{sources: SourceProfile[]}`；未帶 ID 時列出所有來源。 |
+| `POST /builder/sources` | `{project_id?: string, source_id?: string, name: string (1–120), source_type: string, config: object}` | 新增或更新來源 Profile。SQLite config 需 `path`；PostgreSQL 需 `host`, `database`, `username`, 以及 `credential_ref` 或開發用 `password`；Google Sheets 需 `spreadsheet_id`, `credential_ref`。回傳來源 Profile；密碼不回傳，開發密碼由 runtime credential store 保存。 |
+| `PUT /builder/sources/{source_id}` | `{project_id: string, name: string, source_type: "sqlite", config: {path: string}}` | 更新現有 SQLite 來源。此更新路由目前只支援 SQLite。 |
+| `DELETE /builder/sources/{source_id}` | — | `{status: "deleted", id}`；只刪除平台中的來源設定，不刪原始資料庫。 |
+| `POST /builder/sources/{source_id}/active?active={bool}` | query `active` | 啟用／停用來源，回傳更新後 SourceProfile。 |
+
+SourceProfile 的回應欄位主要為 `id`, `project_id`, `name`, `source_type`, `config`, `active`, `created_at`, `updated_at`。請勿將資料庫密碼視為可由 GET 取回的設定。
+
+### Mapping、驗證、預覽及發布
+
+| Method / Path | 查詢／Body | 成功回應與行為 |
+|---|---|---|
+| `GET /builder/mappings?project_id={id}` | required `project_id` | `{count, mappings}`。每個 Mapping 含 `entity`, `label`, `source`, `ingestion`, `properties`, `relations`。 |
+| `PUT /builder/mappings` | `{project_id: string, mappings: Mapping[]}`；至少一筆 | 以 Entity 名稱合併／更新專案 Mapping，不在此次請求中的既有 Entity 會保留。回 `{status: "saved", project_id, count, project_entity_count}`。 |
+| `POST /builder/projects/{project_id}/validate-mappings` | BuildRequest：`{project_id?: string, source_id?: string, source_path?: string, reset?: bool, mode?: string}` | `{valid: bool, errors: string[], warnings: string[]}`。檢查來源表／欄位、PK、Mapping relation 目標／FK／target key 唯一性、顯示欄位與未匹配鍵。來源無法解析為 400。 |
+| `POST /builder/projects/{project_id}/build-preview` | 同上 BuildRequest | `{entities: ...}`，回傳依來源讀取的 Mapping 資料品質預覽。 |
+| `POST /builder/build` | BuildRequest；`project_id` 必填，通常指定 `source_id` 或 `source_path` | 驗證後發布 Mapping 版本，建立已完成的 job；回 `{job_id, status: "done", mapping_version}`。這是發布／投影設定，不是資料搬移工作。 |
+| `GET /builder/build/{job_id}` | path job ID | 回傳 job 狀態、logs、error、result 等；不存在為 404。 |
+
+Mapping 結構（簡化）：
+
+```json
+{
+  "project_id": "...",
+  "entity": "MaintenanceTickets",
+  "label": "維護工單",
+  "source": {"table": "maintenance_tickets"},
+  "ingestion": {"source_id": "...", "source_table": "maintenance_tickets", "primary_key": "ticket_no"},
+  "properties": {"ticket_no": {"column": "ticket_no"}, "detail": {"column": "detail"}},
+  "relations": {
+    "related_to": {
+      "target": {"entity": "Assets"},
+      "ingestion": {"foreign_key": "asset_code", "target_key": "asset_code"},
+      "display": {"property": "name"}
+    }
+  }
+}
+```
+
+### Identity Mapping
+
+| Method / Path | 查詢／Body | 成功回應與行為 |
+|---|---|---|
+| `GET /builder/entity-alignments?project_id={id}` | required `project_id` | `{alignments: IdentityMapping[]}`。 |
+| `GET /builder/entity-alignments/audit-events?project_id={id}` | required `project_id` | `{events: IdentityMappingAuditEvent[]}`。 |
+| `POST /builder/entity-alignments/preview` | IdentityMappingRequest | 回傳鍵值比對預覽：匹配／未匹配／空值／重複統計及樣本、`one_to_one_valid`。不儲存。 |
+| `POST /builder/entity-alignments` | IdentityMappingRequest | 僅一對一驗證成功才儲存，回 IdentityMapping。驗證失敗為 409，`detail` 含 `message` 與 `preview`。 |
+| `DELETE /builder/entity-alignments/{alignment_id}?project_id={id}` | required project ID | `{status: "deleted", id}`；找不到為 404。 |
+
+IdentityMappingRequest：`{project_id, source_entity, target_entity, source_column, target_column, label?, relation_type?, normalization_rule?}`。正規化目前支援 `exact`, `trim`, `trim_casefold`；欄位需是 Mapping 映射欄或主鍵，兩個 Entity 必須不同。
+
+### 舊版相容性 Mapping API
+
+以下路由仍在程式中，但新的專案工作流程使用 `/mappings`、`/projects/.../validate-mappings` 與 `/build`：
+
+| Method / Path | 用途 |
+|---|---|
+| `GET /builder/preview` | 預覽舊版全域 Mapping 的 Entity／Relation 結構；不接受 project ID。 |
+| `GET /builder/mapping/{entity}?project_id={id}` | 讀取單一 Mapping。 |
+| `POST /builder/mapping` | 以 MappingRequest 寫入單一 Mapping。 |
+| `DELETE /builder/mapping/{entity}` | 刪除舊版全域 Mapping；此路由不帶 project ID，不應用於專案 Mapping 管理。 |
+
+### Query 與圖譜
+
+| Method / Path | 查詢／Body | 成功回應與行為 |
+|---|---|---|
+| `POST /query/ask` | `{project_id: string, question: string, expand_identity_mappings?: bool}` | AI 對話或自適應查詢結果，詳見下方。模型未設定時 503；其他錯誤可能由查詢流程回成 `{success:false,...}`。 |
+| `GET /query/audit-events?project_id={id}` | required `project_id` | `{events: QueryAuditEvent[]}`。 |
+| `GET /query/graph?project_id={id}` | required `project_id` | Entity schema graph：`{nodes: [{id,label,properties,searchable_properties}], edges: [{source,target,label,...}]}`。包含 Mapping relation 與 Identity Mapping 概念連結。 |
+| `GET /query/graph/projection?project_id={id}&limit=120` | `limit` optional；Service 會限制投影範圍 | 真實資料節點／邊：`{nodes, edges, count}`。無有效來源為 400。 |
+| `GET /query/graph/projection/records?project_id={id}&entity={entity}&limit=50&keyword={text}` | `project_id`, `entity` required | `{entity, primary_key, editable_fields, data, count}`；取 Entity 實例列表，可用 keyword 搜尋。limit 上限 100。 |
+| `PATCH /query/graph/projection/records/{entity}?project_id={id}` | `{source_id: any, changes: {column: value}, expected: {column: old_value}}` | 更新允許編輯的映射欄位並做 optimistic conflict check；回 `{entity, primary_key, label, data}`。主鍵、關係鍵、Identity Mapping 鍵不可編輯。 |
+| `GET /query/graph/projection/entity?project_id={id}&entity={entity}&limit=12` | `project_id`, `entity` required | 展開指定 Entity 的前幾筆節點：`{nodes, edges}`；limit 上限 30。 |
+| `GET /query/graph/projection/neighbors?project_id={id}&entity={entity}&source_id={id}&limit=20` | 三個參數 required | 展開資料節點沿 Mapping relation 的相鄰節點／邊：`{nodes, edges}`；每條關係 limit 上限 30。 |
+
+`/query/ask` 成功查詢主要回應：
+
+```json
+{
+  "success": true,
+  "type": "query",
+  "reply": "自然語言回答",
+  "result": {"data": [], "count": 0, "lineage": {}},
+  "translated_query": {"steps": []},
+  "adaptive_summaries": []
+}
+```
+
+一般聊天回應為 `{success:true, type:"chat", reply}`。部分失敗可同時帶 `success:false`, `error`, `result`（最後成功結果，可能為 null）、`translated_query` 及 `adaptive_summaries`。診斷摘要提供已執行步驟、Entity、來源、筆數與可用 Mapping handoff，不應包含 executor 保留的 raw handoff keys。
+
+## 常見 HTTP 狀態碼
+
+| Code | 意義 |
+|---|---|
+| 200 | 成功（含部分 query 失敗時可能仍以 200 回傳 `success:false`） |
+| 400 | 請求欄位／來源設定／Mapping 驗證或來源讀寫錯誤 |
+| 404 | 專案、來源、Mapping version 或 job 不存在 |
+| 409 | Identity Mapping 一對一驗證未通過 |
+| 503 | AI 查詢所需模型環境變數未設定 |
+
+## 實作注意事項與目前落差
+
+- API schema 並非全部以嚴格 Pydantic response model 約束；請以本文的欄位說明和實際 JSON 為準。
+- `GET /builder/sources` 支援 PostgreSQL／Google Sheets Profile，但前端 Sources 管理頁目前只提供 SQLite 編輯表單。
+- `POST /builder/sources` 的開發用 PostgreSQL `password` 只供建立連線使用，不寫入回傳 Profile 的 config；正式部署建議使用環境變數名稱作為 `credential_ref`。
+- 舊 relation-rule 表格仍可能為歷史資料遷移保留；新的正式關係來源是 Mapping YAML。
+- 沒有 API 認證／授權；勿直接暴露到不可信任網路。

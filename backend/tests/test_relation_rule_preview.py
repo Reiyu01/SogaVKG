@@ -1,6 +1,6 @@
 import unittest
 
-from app.services.entity_alignment import preview_relation_rule
+from app.services.entity_alignment import preview_mapping_relation
 
 
 class FakeAdapter:
@@ -13,7 +13,7 @@ class FakeAdapter:
 
 class RelationRulePreviewTests(unittest.TestCase):
     def test_many_source_rows_to_one_target_is_publishable(self):
-        preview = preview_relation_rule(
+        preview = preview_mapping_relation(
             {"ingestion": {"table": "tickets"}},
             {"ingestion": {"table": "assets"}},
             FakeAdapter([{"asset_code": "A-1"}, {"asset_code": "A-1"}, {"asset_code": "A-2"}]),
@@ -25,7 +25,7 @@ class RelationRulePreviewTests(unittest.TestCase):
         self.assertEqual(preview["match_rate"], 1)
 
     def test_duplicate_target_keys_blocks_publish(self):
-        preview = preview_relation_rule(
+        preview = preview_mapping_relation(
             {"ingestion": {"table": "tickets"}},
             {"ingestion": {"table": "assets"}},
             FakeAdapter([{"asset_code": "A-1"}]),

@@ -131,7 +131,7 @@ function AssistantBubble({ item }) {
                 {item.adaptiveSummaries.map((step, index) => step.step_id ? <li key={step.step_id} style={{ marginBottom: 10 }}>
                   <div><strong>{step.entity}</strong> · {step.source} · 找到 {step.result_count} 筆</div>
                   {step.handoff?.allowed
-                    ? <div style={{ color: '#667085', fontSize: 12, marginTop: 3 }}>可沿已發布關聯繼續查詢：{step.handoff.next_rules.join('、')}</div>
+                    ? <div style={{ color: '#667085', fontSize: 12, marginTop: 3 }}>可沿 Mapping 關係繼續查詢：{(step.handoff.next_relations || step.handoff.next_rules || []).join('、')}</div>
                     : <div style={{ color: '#667085', fontSize: 12, marginTop: 3 }}>此步沒有可用的下一段關聯</div>}
                 </li> : <li key={`rejected-${index}`} style={{ color: '#8a5b00', marginBottom: 8 }}>查詢提案未通過：{step.rejected || '未提供原因'}</li>)}
               </ol>

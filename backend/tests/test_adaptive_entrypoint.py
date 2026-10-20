@@ -16,7 +16,7 @@ class AdaptiveEntrypointTests(unittest.TestCase):
     def graph(self, messages):
         with patch.dict(os.environ, {"MY_MODEL_BASE_URL": "http://localhost:1", "MY_MODEL_NAME": "test"}), patch("app.services.nl_query_graph.OpenAI") as client, patch("app.services.nl_query_graph.build_schema_description", return_value="Asset"):
             client.return_value.chat.completions.create.side_effect = messages
-            return NLQueryGraph(MagicMock(), SimpleNamespace(sources={}, relation_rules=[]), project_id="test")
+            return NLQueryGraph(MagicMock(), SimpleNamespace(sources={}), project_id="test")
 
     def test_chat_needs_no_query_and_only_adaptive_tools_are_exposed(self):
         graph = self.graph([response(content="你好")])
@@ -51,19 +51,25 @@ class AdaptiveEntrypointTests(unittest.TestCase):
     def test_zero_row_route_restarts_and_allows_asset_to_ticket_handoff(self):
         ticket_rule = {"id": "ticket-asset", "source_entity": "MaintenanceTickets", "target_entity": "Assets", "source_column": "asset_code", "target_column": "asset_code"}
         graph = self.graph([
-            response("propose_next_query_step", json.dumps({"id": "wrong-start", "entity": "MaintenanceTickets", "fields": ["detail"], "filters": [{"field": "asset_name", "operator": "=", "value": "ESP32-CAM"}]})),
+            response("propose_next_query_step", json.dumps({"id": "step1", "entity": "MaintenanceTickets", "fields": ["detail"], "filters": [{"field": "asset_name", "operator": "=", "value": "ESP32-CAM"}]})),
             response("propose_next_query_step", json.dumps({"id": "asset", "entity": "Assets", "fields": ["asset_code"], "filters": [{"field": "name", "operator": "=", "value": "ESP32-CAM"}]})),
-            response("propose_next_query_step", json.dumps({"id": "tickets", "entity": "MaintenanceTickets", "fields": ["detail"], "input": {"from_step": "asset", "relation_rule_id": "ticket-asset"}})),
+            response("propose_next_query_step", json.dumps({"id": "step1", "entity": "MaintenanceTickets", "fields": ["detail"], "input": {"from_step": "asset", "relation_id": "ticket-asset"}})),
             response("finish_adaptive_query", json.dumps({"answer": "找到工單"})),
         ])
-        graph.query_service.relation_rules = [ticket_rule]
+        graph.mapping_relations = [ticket_rule]
         graph.mapper.get_entity.return_value = {"ingestion": {"source_id": "postgres"}}
         with patch("app.services.nl_query_graph.SemanticQueryPlanner") as executor:
-            executor.return_value.execute_adaptive_step.side_effect = [
+            outputs = iter([
                 {"data": [], "count": 0},
                 {"data": [{"asset_code": "CAM-001"}], "count": 1},
                 {"data": [{"detail": "Camera stream is intermittent"}], "count": 1},
-            ]
+            ])
+
+            def execute(session, payload):
+                session._plans.append({"id": payload["id"], "entity": payload["entity"]})
+                return next(outputs)
+
+            executor.return_value.execute_adaptive_step.side_effect = execute
             result = graph.run("ESP32-CAM 的 detail 是甚麼")
 
         self.assertTrue(result["success"])
@@ -71,3 +77,6 @@ class AdaptiveEntrypointTests(unittest.TestCase):
         self.assertEqual(result["result"]["data"], [{"detail": "Camera stream is intermittent"}])
         self.assertEqual(result["adaptive_summaries"][0]["route_status"], "zero_rows_replan")
         self.assertEqual(executor.return_value.execute_adaptive_step.call_count, 3)
+        calls = executor.return_value.execute_adaptive_step.call_args_list
+        self.assertEqual([call.args[1]["id"] for call in calls], ["step-1", "step-2", "step-3"])
+        self.assertEqual(calls[2].args[1]["input"]["from_step"], "step-2")

@@ -15,9 +15,8 @@ from app.semantic.mapper import SemanticMapper
 
 
 class GraphProjectionService:
-    def __init__(self, mapper: SemanticMapper, sources: SourceAdapter | dict[str, SourceAdapter] | Path | dict[str, Path], relation_rules: list[dict[str, Any]] | None = None, identity_mappings: list[dict[str, Any]] | None = None):
+    def __init__(self, mapper: SemanticMapper, sources: SourceAdapter | dict[str, SourceAdapter] | Path | dict[str, Path], identity_mappings: list[dict[str, Any]] | None = None):
         self.mapper = mapper
-        self.relation_rules = relation_rules or []
         self.identity_mappings = identity_mappings or []
         # Path inputs are retained for callers of the original SQLite-only API.
         if isinstance(sources, Path):
@@ -36,18 +35,8 @@ class GraphProjectionService:
         return self.sources[entity]
 
     def _relations(self, entity: str, mapping: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        """Published rules override legacy YAML relations in graph projection."""
-        relations = dict(mapping.get("relations", {}))
-        for rule in self.relation_rules:
-            if rule["source_entity"] != entity:
-                continue
-            relations[rule["relation_name"]] = {
-                "target": {"entity": rule["target_entity"]},
-                "ingestion": {"foreign_key": rule["source_column"], "target_key": rule["target_column"]},
-                "label": rule["relation_name"],
-                "rule_id": rule["id"],
-            }
-        return relations
+        """Return the canonical relations from Mapping YAML."""
+        return dict(mapping.get("relations", {}))
 
     @staticmethod
     def _node_id(entity: str, source_id: Any) -> str:
@@ -96,11 +85,6 @@ class GraphProjectionService:
                 target_entity = relation.get("target", {}).get("entity")
                 if target_entity == entity and ingestion.get("target_key"):
                     protected.add(ingestion["target_key"])
-        for rule in self.relation_rules:
-            if rule.get("source_entity") == entity:
-                protected.add(rule.get("source_column"))
-            if rule.get("target_entity") == entity:
-                protected.add(rule.get("target_column"))
         for alignment in self.identity_mappings:
             if alignment.get("source_entity") == entity:
                 protected.add(alignment.get("source_column"))

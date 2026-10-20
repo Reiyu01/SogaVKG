@@ -8,17 +8,17 @@ from app.services.graph_projection import GraphProjectionService
 
 
 class GraphProjectionTests(unittest.TestCase):
-    def test_projects_published_relation_rules_without_legacy_yaml_relation(self):
+    def test_projects_relation_defined_in_mapping_yaml(self):
         with tempfile.TemporaryDirectory() as directory:
             root, mappings = Path(directory), Path(directory) / "mappings"
             mappings.mkdir(); assets_db, tickets_db = root / "assets.db", root / "tickets.db"
             (mappings / "asset.yaml").write_text("entity: Asset\ningestion: {source_table: assets, primary_key: id}\nproperties: {asset_code: {column: asset_code}, name: {column: name}}\n", encoding="utf-8")
-            (mappings / "ticket.yaml").write_text("entity: Ticket\ningestion: {source_table: tickets, primary_key: ticket_no}\nproperties: {asset_code: {column: asset_code}, status: {column: status}}\n", encoding="utf-8")
+            (mappings / "ticket.yaml").write_text("entity: Ticket\ningestion: {source_table: tickets, primary_key: ticket_no}\nproperties: {asset_code: {column: asset_code}, status: {column: status}}\nrelations:\n  asset:\n    ingestion: {foreign_key: asset_code, target_key: asset_code}\n    target: {entity: Asset}\n", encoding="utf-8")
             with sqlite3.connect(assets_db) as connection:
                 connection.executescript("CREATE TABLE assets (id INTEGER, asset_code TEXT, name TEXT); INSERT INTO assets VALUES (1, 'PCB-001', 'ESP32-CAM');")
             with sqlite3.connect(tickets_db) as connection:
                 connection.executescript("CREATE TABLE tickets (ticket_no TEXT, asset_code TEXT, status TEXT); INSERT INTO tickets VALUES ('MT-1', 'PCB-001', 'open');")
-            projection = GraphProjectionService(SemanticMapper(mappings), {"Asset": assets_db, "Ticket": tickets_db}, [{"id": "ticket-asset", "source_entity": "Ticket", "relation_name": "asset", "target_entity": "Asset", "source_column": "asset_code", "target_column": "asset_code"}]).project()
+            projection = GraphProjectionService(SemanticMapper(mappings), {"Asset": assets_db, "Ticket": tickets_db}).project()
             self.assertEqual(projection["count"], {"nodes": 2, "edges": 1})
             self.assertEqual(projection["edges"][0]["source"], "Ticket:MT-1")
             self.assertEqual(projection["edges"][0]["target"], "Asset:1")

@@ -25,8 +25,8 @@ class QueryPlanPolicy:
 class SemanticQueryPlanner:
     """Validates and executes a small, Mapping-constrained adaptive step history."""
 
-    def __init__(self, mapper: SemanticMapper, sources: dict[str, SourceAdapter], relation_rules: list[dict[str, Any]], policy: QueryPlanPolicy | None = None):
-        self.mapper, self.sources, self.relation_rules = mapper, sources, relation_rules
+    def __init__(self, mapper: SemanticMapper, sources: dict[str, SourceAdapter], mapping_relations: list[dict[str, Any]], policy: QueryPlanPolicy | None = None):
+        self.mapper, self.sources, self.mapping_relations = mapper, sources, mapping_relations
         self.policy = policy or QueryPlanPolicy()
 
     @staticmethod
@@ -85,14 +85,15 @@ class SemanticQueryPlanner:
             if index == 0 and input_spec:
                 raise ValueError("The first plan step cannot have an input handoff")
             if index and not input_spec:
-                raise ValueError("Every later plan step requires a published relation-rule handoff")
+                raise ValueError("Every later plan step requires a Mapping relation handoff")
             if input_spec:
-                from_step, rule_id = input_spec.get("from_step"), input_spec.get("relation_rule_id")
+                from_step = input_spec.get("from_step")
+                relation_id = input_spec.get("relation_id")
                 if from_step not in ids:
                     raise ValueError("Plan inputs must refer to an earlier step")
-                rule = next((candidate for candidate in self.relation_rules if candidate["id"] == rule_id), None)
+                rule = next((candidate for candidate in self.mapping_relations if candidate["id"] == relation_id), None)
                 if not rule or rule["source_entity"] != entity:
-                    raise ValueError("Plan input must use a published rule for its destination entity")
+                    raise ValueError("Plan input must use a Mapping relation for its destination entity")
                 previous = next(candidate for candidate in validated if candidate["id"] == from_step)
                 if rule["target_entity"] != previous["entity"]:
                     raise ValueError("Relation rule does not connect the handoff entities")
@@ -114,11 +115,11 @@ class SemanticQueryPlanner:
             key_column = rule["source_column"]; columns.add(key_column)
             keys = session.handoff_keys(step["input"]["from_step"], rule["target_column"])
         # Preserve approved handoff keys even when omitted from displayed fields.
-        columns.update(rule["target_column"] for rule in self.relation_rules if rule["target_entity"] == step["entity"])
+        columns.update(rule["target_column"] for rule in self.mapping_relations if rule["target_entity"] == step["entity"])
         primary = mapping.get("ingestion", {}).get("primary_key", "id"); columns.add(primary)
         rows = self.sources[step["entity"]].fetch_rows(self._table(mapping), columns=columns, key_column=key_column, keys=keys, limit=step["limit"])
         rows = [row for row in rows if all(self._matches(row.get(columns_by_field[item["field"]]), item.get("operator", "="), item.get("value")) for item in step["filters"])]
         session.store_step(proposed, rows)
         data = [{field: row.get(columns_by_field[field]) for field in step["fields"]} for row in rows]
-        next_rules = [rule["id"] for rule in self.relation_rules if rule["target_entity"] == step["entity"]]
-        return {"data": data, "count": len(data), "lineage": {"planner": "adaptive", "session": session.summary(step["id"], step["entity"], next_rules)}}
+        next_relations = [relation["id"] for relation in self.mapping_relations if relation["target_entity"] == step["entity"]]
+        return {"data": data, "count": len(data), "lineage": {"planner": "adaptive", "session": session.summary(step["id"], step["entity"], next_relations)}}

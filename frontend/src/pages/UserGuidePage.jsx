@@ -46,7 +46,7 @@ export default function UserGuidePage() {
     <ol style={{ paddingLeft: 22, lineHeight: 1.9 }}>
       <li><strong>建立或選擇專案：</strong>每個專案各自保存來源、Mapping 與關聯規則。</li>
       <li><strong>設定資料：</strong>在專案上方選單開啟「資料來源」和「資料模型」，確認 Entity、欄位及關聯。</li>
-      <li><strong>發布關聯：</strong>跨來源查詢前，確認 Relation Rule 已發布，且來源鍵可對應到目標資料。</li>
+      <li><strong>設定資料關係：</strong>在 Mapping 的「資料關係」中設定來源鍵與目標鍵；發布時系統會檢查目標鍵唯一性，AI 查詢與圖譜共用這份關係。</li>
       <li><strong>開始查詢：</strong>進入專案的「AI 檢索」，查看答案及每一步的來源、筆數和關聯依據。</li>
     </ol>
 

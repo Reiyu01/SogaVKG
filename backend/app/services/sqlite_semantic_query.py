@@ -17,9 +17,8 @@ from app.services.federated_join import FederatedJoinExecutor
 
 
 class SemanticQueryService:
-    def __init__(self, mapper: SemanticMapper, sources: SourceAdapter | dict[str, SourceAdapter] | Path | dict[str, Path], relation_rules: list[dict[str, Any]] | None = None):
+    def __init__(self, mapper: SemanticMapper, sources: SourceAdapter | dict[str, SourceAdapter] | Path | dict[str, Path]):
         self.mapper = mapper
-        self.relation_rules = relation_rules or []
         if isinstance(sources, Path):
             adapter = SQLiteSourceAdapter(sources)
             self.sources = {entity: adapter for entity in mapper.mappings}
@@ -36,11 +35,9 @@ class SemanticQueryService:
         return self.sources[entity]
 
     def validate(self, query: SemanticQuery) -> None:
-        """Validate an AI-produced query against Mapping and published rules."""
+        """Validate an AI-produced query against Mapping properties and relations."""
         mapping = self.mapper.get_entity(query.entity)
-        relation_names = set(mapping.get("relations", {})) | {
-            rule["relation_name"] for rule in self.relation_rules if rule["source_entity"] == query.entity
-        }
+        relation_names = set(mapping.get("relations", {}))
         allowed_fields = set(mapping.get("properties", {})) | relation_names
         requested = set(query.fields) | {item.field for item in query.filters}
         if query.order_by:
@@ -50,9 +47,6 @@ class SemanticQueryService:
             raise ValueError(f"Unknown mapped field(s) for {query.entity}: {', '.join(sorted(unknown))}")
 
     def _relation_target(self, entity: str, field: str) -> str | None:
-        rule = next((item for item in self.relation_rules if item["source_entity"] == entity and item["relation_name"] == field), None)
-        if rule:
-            return rule["target_entity"]
         return self.mapper.get_entity(entity).get("relations", {}).get(field, {}).get("target", {}).get("entity")
 
     @staticmethod
@@ -122,7 +116,7 @@ class SemanticQueryService:
         if cross_source_filters:
             if len(cross_source_filters) != 1 or len(query.filters) != 1 or cross_source_filters[0].operator != "=":
                 raise ValueError("Federated queries currently support one cross-source relation equality filter")
-            return FederatedJoinExecutor(self.mapper, self.sources, relation_rules=self.relation_rules).execute_relation_filter(query, cross_source_filters[0].field, cross_source_filters[0].value)
+            return FederatedJoinExecutor(self.mapper, self.sources).execute_relation_filter(query, cross_source_filters[0].field, cross_source_filters[0].value)
         mapping = self.mapper.get_entity(query.entity)
         fields = query.fields or list(mapping.get("properties", {}).keys())
         rows = self.source_for_entity(query.entity).read_rows(self._table(mapping))

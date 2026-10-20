@@ -168,7 +168,7 @@ class PlatformStateRepository:
         with self._connection() as connection:
             version = connection.execute("SELECT COALESCE(MAX(version), 0) + 1 FROM mapping_versions WHERE project_id = ?", (project_id,)).fetchone()[0]
             version_id = f"{project_id}:v{version}"
-            connection.execute("INSERT INTO mapping_versions (id, project_id, version, mappings_json, entity_alignments_json, relation_rules_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (version_id, project_id, version, _json_dumps(mappings), _json_dumps(entity_alignments or []), _json_dumps(relation_rules if relation_rules is not None else self.list_relation_rules(project_id)), now))
+            connection.execute("INSERT INTO mapping_versions (id, project_id, version, mappings_json, entity_alignments_json, relation_rules_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (version_id, project_id, version, _json_dumps(mappings), _json_dumps(entity_alignments or []), _json_dumps(relation_rules or []), now))
         return {"id": version_id, "version": version, "created_at": now}
 
     def latest_mapping_version(self, project_id: str) -> dict[str, Any] | None:

@@ -5,7 +5,7 @@
 from app.semantic.mapper import SemanticMapper
 
 
-def build_schema_description(mapper: SemanticMapper, entity_alignments: list[dict] | None = None, relation_rules: list[dict] | None = None) -> str:
+def build_schema_description(mapper: SemanticMapper, entity_alignments: list[dict] | None = None, mapping_relations: list[dict] | None = None) -> str:
     """
     把所有已載入的語義映射，轉成給 AI 看的純文字說明，
     讓 AI 知道有哪些 entity、property、relation 可以查詢。
@@ -25,13 +25,13 @@ def build_schema_description(mapper: SemanticMapper, entity_alignments: list[dic
                 lines.append(f"  - {name}（{prop_label}, type={prop_type}）")
 
         relations = dict(mapping.get("relations", {}))
-        for rule in relation_rules or []:
+        for rule in mapping_relations or []:
             if rule["source_entity"] == entity:
                 relations[rule["relation_name"]] = {
-                    "label": f"{rule['relation_name']} (rule_id={rule.get('id', 'published-rule')})", "target": {"entity": rule["target_entity"]},
+                    "label": f"{rule['relation_name']} (relation_id={rule.get('id', 'mapping-relation')})", "target": {"entity": rule["target_entity"]},
                 }
         if relations:
-            lines.append("關聯欄位（relations，會自動 JOIN）：")
+            lines.append("Mapping 關係（可供圖譜展開與查詢 handoff 使用）：")
             for name, info in relations.items():
                 rel_label = info.get("label", name)
                 target_entity = info["target"]["entity"]
@@ -51,14 +51,14 @@ def build_schema_description(mapper: SemanticMapper, entity_alignments: list[dic
             )
         lines.append("")
 
-    if relation_rules:
-        lines.append("## 已發布的跨 Entity 查詢關聯（自適應 handoff）")
-        lines.append("多步查詢時，先查詢持有使用者指定名稱或識別資訊的 Entity；後續步驟使用下列規則把前一步結果交給關聯 Entity。")
-        for rule in relation_rules:
+    if mapping_relations:
+        lines.append("## Mapping 關係（自適應 handoff）")
+        lines.append("多步查詢時，先查詢持有使用者指定名稱或識別資訊的 Entity；後續步驟沿下列 Mapping 關係把前一步結果交給關聯 Entity。")
+        for rule in mapping_relations:
             target_column = rule.get("target_column", "未設定")
             source_column = rule.get("source_column", "未設定")
             lines.append(
-                f"  - rule_id={rule.get('id')}: 若前一步是 {rule['target_entity']}，"
+                f"  - relation_id={rule.get('id')}: 若前一步是 {rule['target_entity']}，"
                 f"下一步查 {rule['source_entity']} 時可使用此規則；"
                 f"以前一步 {rule['target_entity']}.{target_column} "
                 f"比對本步 {rule['source_entity']}.{source_column}。"
