@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiUrl } from '../config';
+import { invalidateProjectView } from '../api';
 
 function toPascalCase(value) {
   return value
@@ -233,6 +234,8 @@ export default function BuildPage({ projectId: fixedProjectId }) {
   const [buildError, setBuildError] = useState(null);
   const [validation, setValidation] = useState(null);
   const [preview, setPreview] = useState(null);
+  const [publishing, setPublishing] = useState(false);
+  const publishLock = useRef(false);
 
   useEffect(() => {
     fetch(apiUrl('/builder/projects'))
@@ -327,7 +330,7 @@ export default function BuildPage({ projectId: fixedProjectId }) {
 
     try {
         const res = await fetch(
-        apiUrl('/builder/source/schema'),
+        apiUrl(sourceId ? `/builder/sources/${encodeURIComponent(sourceId)}/schema?project_id=${encodeURIComponent(projectId)}` : '/builder/source/schema'),
         {
             method: 'POST',
             headers: {
@@ -408,8 +411,26 @@ export default function BuildPage({ projectId: fixedProjectId }) {
         }
         );
 
-        setEntities(autoEntities);
-        setSelectedTables(autoEntities.map(mappingKey));
+        // Reconnecting a saved source must not overwrite its semantic names
+        // and relations with newly inferred table defaults.
+        const restored = autoEntities.map((entity) => {
+          const mapping = existingMappings.find((item) => item.ingestion?.source_table === entity.sourceTable
+            && (sourceId ? item.ingestion?.source_id === sourceId : !item.ingestion?.source_id));
+          if (!mapping) return entity;
+          return {
+            ...entity, entity: mapping.entity, label: mapping.label || mapping.entity,
+            nodeLabel: mapping.source?.node_label || mapping.entity,
+            primaryKey: mapping.ingestion?.primary_key || entity.primaryKey,
+            properties: Object.entries(mapping.properties || {}).map(([property, definition]) => ({ ...definition, property, column: definition.column })),
+            relations: Object.entries(mapping.relations || {}).map(([name, definition]) => ({
+              name, label: definition.label || name, relationshipType: definition.relationship_type || name.toUpperCase(),
+              foreignKey: definition.ingestion?.foreign_key, targetKey: definition.ingestion?.target_key,
+              targetEntity: definition.target?.entity, displayProperty: definition.display?.property || '',
+            })),
+          };
+        });
+        setEntities(restored);
+        setSelectedTables(restored.map(mappingKey));
 
     } catch (err) {
         setSchemaError(err.message);
@@ -461,6 +482,9 @@ export default function BuildPage({ projectId: fixedProjectId }) {
     }, [jobId, fixedProjectId, navigate]);
 
 async function startBuild() {
+  if (publishLock.current) return;
+  publishLock.current = true;
+  setPublishing(true);
   setBuildError(null);
   setValidation(null);
   setPreview(null);
@@ -511,7 +535,9 @@ async function startBuild() {
         },
         properties: Object.fromEntries(entity.properties.map((property) => [
           property.property,
-          { column: property.column, type: property.type },
+          { column: property.column, type: property.type, ...(property.label ? { label: property.label } : {}),
+            ...(property.searchable !== undefined ? { searchable: property.searchable } : {}),
+            ...(property.fulltext !== undefined ? { fulltext: property.fulltext } : {}) },
         ])),
         relations: Object.fromEntries((entity.relations || []).map((relation) => [
           relation.name,
@@ -589,6 +615,7 @@ async function startBuild() {
 
     const result =
       await buildRes.json();
+    invalidateProjectView(projectId, { clearDraft: true });
 
     setJobId(
       result.job_id
@@ -606,6 +633,9 @@ async function startBuild() {
     setBuildError(
       err.message
     );
+  } finally {
+    publishLock.current = false;
+    setPublishing(false);
   }
 }
 
@@ -672,7 +702,6 @@ async function startBuild() {
             {[
                 'sqlite',
                 'google_sheets',
-                'mysql',
                 'postgresql',
             ].map((type) => (
                 <button
@@ -1151,7 +1180,7 @@ async function startBuild() {
         return (
         <Card title="資料類型與欄位">
         <StepIntro title="替資料表取一個容易理解的名稱">
-          例如資料表 <code>asset_records</code> 可以叫做「資產」。接著確認每筆資料的唯一編號，並決定哪些欄位要顯示在圖譜中。
+          為資料表設定符合你領域的名稱，確認每筆資料的唯一編號，並決定哪些欄位要顯示在圖譜中。
         </StepIntro>
             <div
             style={{
@@ -1170,7 +1199,7 @@ async function startBuild() {
     return (
         <Card title="資料類型與欄位">
         <StepIntro title="替資料表取一個容易理解的名稱">
-          例如資料表 <code>asset_records</code> 可以叫做「資產」。接著確認每筆資料的唯一編號，並決定哪些欄位要顯示在圖譜中。
+          為資料表設定符合你領域的名稱，確認每筆資料的唯一編號，並決定哪些欄位要顯示在圖譜中。
         </StepIntro>
         <div style={{ margin: '-4px 0 18px', padding: '10px 12px', borderRadius: 7, background: '#f7f7f7', color: '#475467', fontSize: 13 }}>
           本次資料模型固定使用：<strong>{sourceId ? (sources.find((source) => source.id === sourceId)?.name || sourceType) : `${sourceType}（本次使用）`}</strong>。
@@ -1213,7 +1242,7 @@ async function startBuild() {
                 >
                 <Input
                     label="資料類型代號"
-                    help="供系統與 API 使用的英文代號，例如 Asset。建議不要有空格。"
+                    help="供系統與 API 使用的識別名稱，請依資料用途命名，建議不要有空格。"
                     value={entity.entity}
                     onChange={(value) => {
                     const next = structuredClone(
@@ -1229,7 +1258,7 @@ async function startBuild() {
 
                 <Input
                     label="顯示名稱"
-                    help="介面上顯示給使用者看的名稱，例如「資產」。"
+                    help="介面上顯示給使用者看的名稱，可使用你領域中的常用名稱。"
                     value={entity.label}
                     onChange={(value) => {
                     const next = structuredClone(
@@ -1628,7 +1657,7 @@ async function startBuild() {
 
                         <Input
                         label="來源欄位"
-                        help="目前資料表中，用來存放「目標資料唯一編號」的欄位，例如 Asset.category_id。"
+                        help="目前資料表中，用來連接目標資料的欄位。"
                         containerStyle={{ order: 1 }}
                         value={relation.foreignKey}
                         onChange={(value) => {
@@ -1655,7 +1684,7 @@ async function startBuild() {
                             }}
                         >
                             要連到的資料類型
-                            <HelpTip>選擇來源欄位指向的資料類型，例如 Asset.category_id 指向 Category。</HelpTip>
+                            <HelpTip>選擇來源連結欄位所指向的資料類型。</HelpTip>
                         </div>
 
                         <select
@@ -2227,6 +2256,7 @@ async function startBuild() {
             <button
             onClick={startBuild}
             disabled={
+                publishing ||
                 job?.status === 'running' ||
                 job?.status === 'pending'
             }
@@ -2251,7 +2281,7 @@ async function startBuild() {
                 fontWeight: 600,
             }}
             >
-            {job?.status === 'running' ||
+            {publishing || job?.status === 'running' ||
             job?.status === 'pending'
                 ? '發布中...'
                 : '驗證並發布'}
@@ -2404,9 +2434,9 @@ async function startBuild() {
         }}
       >
         <div style={{ marginBottom: 24 }}>
-          <h1 style={{ margin: 0, fontSize: 24 }}>Knowledge Builder</h1>
+          <h1 style={{ margin: 0, fontSize: 24 }}>來源與欄位設定</h1>
           <div style={{ color: '#777', marginTop: 6, fontSize: 14 }}>
-            Data Source → Mapping → Visual Knowledge Graph
+            連接來源、選擇資料，再定義你的資料類型與欄位。
           </div>
         </div>
 

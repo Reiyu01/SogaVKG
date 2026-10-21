@@ -1,12 +1,27 @@
-import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { apiUrl } from '../config';
+import { Badge, Empty, Loading, Notice, PageHeader } from '../ui';
+import { useResource } from '../api';
+
 export default function ProjectOverviewPage() {
-  const { projectId } = useParams(); const [data, setData] = useState(null); const [graphStats, setGraphStats] = useState(null);
-  useEffect(() => { fetch(apiUrl(`/builder/projects/${projectId}/overview`)).then((r) => r.json()).then(setData); fetch(apiUrl(`/query/graph/projection?project_id=${projectId}&limit=120`)).then((r) => r.ok ? r.json() : null).then((graph) => setGraphStats(graph?.count || null)).catch(() => setGraphStats(null)); }, [projectId]);
-  if (!data) return <div style={{ padding: 32 }}>載入中...</div>;
-  const draftLabel = { no_draft: '尚未建立草稿', unpublished: '有未發布變更', published: '草稿已同步' }[data.draft_status];
-  const cards = [['資料來源', data.source_count], ['Entities', data.entity_count], ['Relations', data.relation_count], ['圖譜節點', graphStats?.nodes ?? '—'], ['圖譜關係', graphStats?.edges ?? '—'], ['最新 Mapping', data.latest_mapping_version ? `v${data.latest_mapping_version.version}` : '尚未發布'], ['草稿狀態', draftLabel]];
-  const versionFor = (job) => job.result?.mapping_version || job.mapping_version_id?.split(':v').pop();
-  return <div style={{ padding: '32px 40px' }}><h2 style={{ marginTop: 0 }}>{data.project.name}</h2><p style={{ color: '#777' }}>{data.project.description || '尚未設定描述'}</p><div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', margin: '24px 0' }}>{cards.map(([label, value]) => <div key={label} style={{ minWidth: 150, padding: 18, border: '1px solid #e5e7eb', borderRadius: 10 }}><div style={{ color: '#777', fontSize: 13 }}>{label}</div><strong style={{ fontSize: 22 }}>{value}</strong></div>)}</div><h3>最近 Mapping 發布</h3>{data.builds.length ? data.builds.map((job) => <div key={job.id} style={{ padding: '8px 0', borderBottom: '1px solid #eee' }}>{job.status} · {job.started_at}{versionFor(job) && <> · <Link to={`/projects/${projectId}/mappings`}>Mapping v{versionFor(job)}</Link></>}</div>) : <p style={{ color: '#777' }}>尚無紀錄</p>}<Link to={`/projects/${projectId}/build`}>設定資料模型 →</Link></div>;
+  const { projectId } = useParams();
+  const { data, loading, error, reload } = useResource(`/builder/projects/${projectId}/overview`);
+  const base = `/projects/${projectId}`;
+  if (loading) return <Loading />;
+  if (error) return <Notice error={error} onRetry={reload} />;
+  const tasks = [
+    { title: '連接資料來源', detail: '加入資料庫或試算表，確認連線設定。', done: data.source_count > 0, path: '/sources' },
+    { title: '定義資料模型', detail: '命名資料類型、欄位與跨來源關係。', done: data.entity_count > 0, path: '/build' },
+    { title: '驗證並建立版本', detail: '檢查欄位與關係，保存可還原的版本快照。', done: data.draft_status === 'published', path: '/build?tab=publish' },
+  ];
+  return <div className="page">
+    <PageHeader eyebrow="PROJECT OVERVIEW" title={data.project.name} description={data.project.description || '在這裡掌握模型設定進度，接著開始圖譜探索或 AI 查詢。'} actions={<><Link className="button" to={`${base}/graph`}>探索圖譜</Link><Link className="button primary" to={`${base}/ask`}>開始查詢</Link></>} />
+    <div className="metrics">{[['資料來源', data.source_count], ['資料類型', data.entity_count], ['資料關聯', data.relation_count], ['目前版本', data.latest_mapping_version ? `v${data.latest_mapping_version.version}` : '尚未發布']].map(([label, value]) => <div className="card metric" key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
+    <div className="card-grid">
+      <section className="card"><div className="row-between"><h3>設定進度</h3><Badge>{tasks.filter((item) => item.done).length} / 3 完成</Badge></div><ol className="step-list">{tasks.map((task, i) => <li key={task.title}><span className="step-number">{task.done ? '✓' : i + 1}</span><div style={{ flex: 1 }}><Link to={`${base}${task.path}`}>{task.title}</Link><div className="muted">{task.detail}</div></div></li>)}</ol></section>
+      <section className="card"><h3>模型的使用方式</h3><p className="muted">圖譜與 AI 查詢共用資料模型，並直接讀取啟用的來源。你可從任一資料領域建立 Entity 與關係。</p><Notice>目前查詢使用已儲存的模型；「發布」會保存版本快照。儲存變更後即可影響查詢。</Notice><Link to={`${base}/build?tab=relations`}>管理資料關係與概念對齊 →</Link></section>
+    </div>
+    <section className="card"><div className="row-between"><h3>最近發布</h3><Link to={`${base}/build?tab=versions`}>查看版本紀錄</Link></div>
+      {data.builds?.length ? <div className="table-scroll"><table><thead><tr><th>狀態</th><th>發布時間</th><th>版本</th></tr></thead><tbody>{data.builds.map((job) => <tr key={job.id}><td><Badge tone={job.status === 'done' ? 'good' : 'warning'}>{job.status === 'done' ? '已完成' : job.status}</Badge></td><td>{new Date(job.started_at).toLocaleString()}</td><td>{job.result?.mapping_version ? `v${job.result.mapping_version}` : '—'}</td></tr>)}</tbody></table></div> : <Empty title="還沒有版本快照">完成資料模型後，可到「檢查與發布」建立第一個版本。</Empty>}
+    </section>
+  </div>;
 }

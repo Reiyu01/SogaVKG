@@ -5,6 +5,8 @@ import os
 import sqlite3
 from time import monotonic
 from typing import Any
+import hashlib
+import json
 
 from app.core.config import (
     MAPPING_DIR,
@@ -42,7 +44,7 @@ logger = logging.getLogger(__name__)
 def get_mapper(project_id: str | None = None) -> SemanticMapper:
     """Load mappings at request time so saved Builder changes take effect."""
     mapping_dir = PROJECT_MAPPING_ROOT / project_id / "mappings" if project_id else MAPPING_DIR
-    mapper = SemanticMapper(mapping_dir)
+    mapper = SemanticMapper(mapping_dir, allow_empty=bool(project_id))
     if project_id:
         legacy = state_repository.list_relation_rules(project_id)
         changed = migrate_legacy_relations(mapper, legacy)
@@ -164,7 +166,10 @@ def query_audit_events(project_id: str):
 @router.get("/graph")
 def get_graph(project_id: str):
 
+    if state_repository.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
     mapper = get_mapper(project_id)
+    sources = {item["id"]: item for item in state_repository.list_sources(project_id)}
 
     nodes = []
     edges = []
@@ -178,6 +183,8 @@ def get_graph(project_id: str):
                     "label",
                     entity,
                 ),
+                "source_profile_id": mapping.get("ingestion", {}).get("source_id"),
+                "source_name": sources.get(mapping.get("ingestion", {}).get("source_id"), {}).get("name", "自動解析來源"),
                 "properties": list(
                     mapping.get(
                         "properties",
@@ -221,6 +228,11 @@ def get_graph(project_id: str):
     return {
         "nodes": nodes,
         "edges": edges,
+        "model_revision": hashlib.sha256(json.dumps(
+            {"mappings": mapper.mappings, "alignments": state_repository.list_entity_alignments(project_id),
+             "sources": [(item["id"], item["updated_at"]) for item in sources.values()]},
+            sort_keys=True, default=str,
+        ).encode()).hexdigest(),
     }
 
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { apiUrl } from '../config';
+import { invalidateProjectView } from '../api';
 
 const inputStyle = { display: 'block', boxSizing: 'border-box', width: '100%', marginTop: 6, padding: '9px 10px', border: '1px solid #d0d5dd', borderRadius: 7, background: '#fff' };
 const primaryButton = { border: 0, borderRadius: 7, padding: '9px 14px', background: '#185fa5', color: '#fff', cursor: 'pointer' };
@@ -25,7 +26,6 @@ export default function IdentityMappingsPage() {
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
-    setLoading(true); setError('');
     try {
       const [mappingsResponse, alignmentsResponse, auditResponse] = await Promise.all([
         fetch(apiUrl(`/builder/mappings?project_id=${encodeURIComponent(projectId)}`)),
@@ -39,6 +39,7 @@ export default function IdentityMappingsPage() {
       if (!alignmentsResponse.ok) throw new Error(alignmentsBody.detail || '無法載入 Identity Mappings');
       if (!auditResponse.ok) throw new Error(auditBody.detail || '無法載入 Identity Mapping 歷史');
       setMappings(mappingsBody.mappings || []);
+      setError('');
       setAlignments(alignmentsBody.alignments || []);
       setAuditEvents(auditBody.events || []);
     } catch (requestError) {
@@ -96,6 +97,7 @@ export default function IdentityMappingsPage() {
         return [...withoutSamePair, body];
       });
       setForm({ source_entity: '', target_entity: '', source_column: '', target_column: '', label: '同一概念', normalization_rule: 'exact' }); setPreview(null);
+      invalidateProjectView(projectId);
       load();
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : '儲存失敗');
@@ -110,16 +112,17 @@ export default function IdentityMappingsPage() {
       const body = await response.json();
       if (!response.ok) throw new Error(body.detail || '刪除失敗');
       setAlignments((current) => current.filter((item) => item.id !== alignment.id));
+      invalidateProjectView(projectId);
       load();
     } catch (requestError) { setError(requestError instanceof Error ? requestError.message : '刪除失敗'); }
   };
 
-  return <div style={{ padding: '32px 40px', overflow: 'auto', width: '100%', boxSizing: 'border-box' }}>
-    <h2 style={{ marginTop: 0 }}>Identity Mappings</h2>
+  return <div style={{ width: '100%', boxSizing: 'border-box' }}>
+    <h2 style={{ marginTop: 0 }}>概念對齊</h2>
     <p style={{ color: '#667085', maxWidth: 760 }}>將兩個來源的 Entity 視為同一概念。這只建立概念層連結，不會複製資料或建立逐筆資料的 identity edges。</p>
     {error && <p role="alert" style={{ color: '#b42318', padding: '10px 12px', background: '#fef3f2', borderRadius: 7 }}>{error}</p>}
     <section style={{ maxWidth: 820, marginTop: 24, padding: 20, border: '1px solid #d0d5dd', borderRadius: 10 }}>
-      <h3 style={{ marginTop: 0 }}>新增 Identity Mapping</h3>
+      <h3 style={{ marginTop: 0 }}>新增概念對齊</h3>
       {loading ? <p style={{ color: '#667085' }}>載入資料模型中…</p> : mappings.length < 2 ? <p style={{ color: '#667085' }}>至少需要兩個已建立的 Entity；請先在「資料模型」新增 Mapping。</p> : <form onSubmit={save}>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14 }}>
           <label>來源 Entity<select required value={form.source_entity} onChange={(event) => updateEntity('source_entity', event.target.value)} style={inputStyle}><option value="">請選擇</option>{entities.map((entity) => <option key={entity.value} value={entity.value}>{entity.label} ({entity.value})</option>)}</select></label>
@@ -143,7 +146,7 @@ export default function IdentityMappingsPage() {
       </div>}
     </section>
     <section style={{ maxWidth: 820, marginTop: 28 }}>
-      <h3>目前的 Identity Mappings</h3>
+      <h3>目前的概念對齊</h3>
       {!loading && alignments.length === 0 ? <p style={{ color: '#667085' }}>尚未建立任何 Identity Mapping。</p> : alignments.map((alignment) => <article key={alignment.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, padding: 16, marginBottom: 10, border: '1px solid #e5e7eb', borderRadius: 9 }}>
         <div><strong>{alignment.source_entity}</strong><span style={{ margin: '0 10px', color: '#667085' }}>↔</span><strong>{alignment.target_entity}</strong><div style={{ marginTop: 7, color: '#667085', fontSize: 14 }}>{alignment.source_column} = {alignment.target_column} · {alignment.label} · {{ exact: '完全相同', trim: '去除空白', trim_casefold: '去除空白＋忽略大小寫' }[alignment.normalization_rule || 'exact']}</div></div>
         <button onClick={() => remove(alignment)} style={{ border: 0, color: '#b42318', background: 'transparent', cursor: 'pointer', whiteSpace: 'nowrap' }}>移除</button>

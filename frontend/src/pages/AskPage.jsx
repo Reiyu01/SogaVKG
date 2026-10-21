@@ -1,422 +1,70 @@
-import { useState, useRef, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { apiUrl } from '../config';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Badge, Empty, Loading, PageHeader } from '../ui';
+import { request, useResource } from '../api';
+import { suggestedQuestions } from '../modelInsights';
 
-const ASK_API_URL = apiUrl('/query/ask');
-
-function ResultTable({ rows }) {
-  const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
-
-  if (rows.length === 0) {
-    return <div style={{ color: '#888', fontSize: '13px' }}>沒有符合的資料</div>;
-  }
-
-  return (
-    <div style={{ overflowX: 'auto' }}>
-      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
-        <thead>
-          <tr>
-            {columns.map((col) => (
-              <th
-                key={col}
-                style={{
-                  textAlign: 'left',
-                  borderBottom: '1.5px solid #ddd',
-                  padding: '6px 8px',
-                  background: '#fafafa',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {col}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, i) => (
-            <tr key={i}>
-              {columns.map((col) => (
-                <td
-                  key={col}
-                  style={{ borderBottom: '1px solid #eee', padding: '6px 8px', whiteSpace: 'nowrap' }}
-                >
-                  {row[col] === null ? <span style={{ color: '#ccc' }}>—</span> : String(row[col])}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
+const cellText = (value) => value == null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+function Answer({ item }) {
+  if (item.loading) return <Loading text="正在規劃與執行查詢…" />;
+  const data = item.response;
+  const rows = data?.result?.data || [];
+  const fields = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+  const partial = (!data?.success || item.error) && !!data?.result;
+  const status = item.cancelled ? '已停止等待' : partial ? '部分結果' : item.error || data?.success === false ? '執行失敗' : data?.type === 'chat' ? '一般回答' : rows.length ? '查詢結果' : '查無符合資料';
+  return <>
+    <Badge tone={item.error || partial || data?.success === false ? 'warning' : 'good'}>{status}</Badge>
+    {(item.error || data?.error) && <p role="alert" style={{ color: '#b42318', marginTop: 12 }}>{item.error || data.error}</p>}
+    {data?.reply && <p style={{ whiteSpace: 'pre-wrap', marginTop: 12 }}>{data.reply}</p>}
+    {data?.notice && <p className="muted">{data.notice}</p>}
+    {partial && <p className="muted">以下為最後成功步驟的資料，可能尚未回答原始問題。</p>}
+    {data?.result && <><small>目前結果 {data.result.count ?? rows.length} 筆</small>{rows.length ? <div className="table-scroll" style={{ marginTop: 10 }}><table><thead><tr>{fields.map((field) => <th key={field}>{field}</th>)}</tr></thead><tbody>{rows.map((row, i) => <tr key={i}>{fields.map((field) => <td key={field}>{cellText(row[field])}</td>)}</tr>)}</tbody></table></div> : <p className="muted">此步驟沒有符合的資料，可確認搜尋名稱或調整條件。</p>}</>}
+    {data?.adaptive_summaries?.length > 0 && <details style={{ marginTop: 16 }}><summary>查詢過程 · {data.adaptive_summaries.filter((step) => step.step_id).length} 個步驟</summary><ol className="step-list">{data.adaptive_summaries.map((step, index) => <li key={step.step_id || index}><span className="step-number">{step.step_id ? '✓' : '!'}</span><div>{step.step_id ? <><strong>{step.entity}</strong><div className="muted">{step.source || '來源未提供'} · {step.result_count} 筆</div><small>{step.handoff?.allowed ? '有可用的後續資料關係' : '此步沒有後續資料關係'}</small></> : <span>{step.rejected || '查詢提案未通過'}{step.attempts > 1 ? `（共 ${step.attempts} 次）` : ''}</span>}</div></li>)}</ol></details>}
+    {data?.translated_query && <details style={{ marginTop: 12 }}><summary>技術細節</summary><pre>{JSON.stringify(data.translated_query, null, 2)}</pre></details>}
+  </>;
 }
-
-function UserBubble({ text }) {
-  return (
-    <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '12px' }}>
-      <div
-        style={{
-          background: '#185fa5',
-          color: 'white',
-          padding: '10px 16px',
-          borderRadius: '14px 14px 2px 14px',
-          maxWidth: '70%',
-          fontSize: '14px',
-        }}
-      >
-        {text}
-      </div>
-    </div>
-  );
-}
-
-function AssistantBubble({ item }) {
-  return (
-    <div style={{ display: 'flex', justifyContent: 'flex-start', marginBottom: '20px' }}>
-      <div
-        style={{
-          background: '#f1efe8',
-          padding: '14px 16px',
-          borderRadius: '14px 14px 14px 2px',
-          maxWidth: '85%',
-          width: item.chatReply ? 'auto' : '100%',
-        }}
-      >
-        {item.loading && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '13px', color: '#888' }}>
-            <span
-              style={{
-                width: 14,
-                height: 14,
-                border: '2px solid #ccc',
-                borderTopColor: '#185fa5',
-                borderRadius: '50%',
-                display: 'inline-block',
-                animation: 'spin 0.6s linear infinite',
-              }}
-            />
-            思考中...
-          </div>
-        )}
-
-        {item.error && (
-          <div style={{ color: '#993c1d', fontSize: '13px' }}>
-            查詢失敗{item.attempts ? `（嘗試 ${item.attempts} 次）` : ''}：{item.error}
-          </div>
-        )}
-        {item.notice && <div style={{ marginTop: 8, color: '#8a5b00', fontSize: 13 }}>{item.notice}</div>}
-        {!item.result && item.adaptiveSummaries?.length > 0 && <details style={{ marginTop: 10, fontSize: 13 }}>
-          <summary style={{ cursor: 'pointer', color: '#185fa5' }}>查詢診斷（{item.adaptiveSummaries.length} 項）</summary>
-          <ul style={{ paddingLeft: 22 }}>{item.adaptiveSummaries.map((entry, index) => <li key={index} style={{ marginTop: 6 }}>{entry.rejected || `${entry.entity || '查詢步驟'}：找到 ${entry.result_count ?? 0} 筆`}</li>)}</ul>
-        </details>}
-
-        {/* 純聊天回覆 */}
-        {item.chatReply && (
-          <div style={{ fontSize: '14px', whiteSpace: 'pre-wrap' }}>{item.chatReply}</div>
-        )}
-
-        {/* 查詢結果 */}
-        {item.result && (
-          <>
-            <div style={{ fontSize: '13px', color: '#5f5e5a', marginBottom: '8px' }}>
-              {item.success ? '找到' : '目前最後一步找到'} {item.result.count} 筆結果
-              {item.attempts > 1 && `（重試了 ${item.attempts - 1} 次）`}
-            </div>
-
-            <ResultTable rows={item.result.data} />
-
-            {item.adaptiveSummaries?.length > 0 && <details open style={{ marginTop: 12, fontSize: 13 }}>
-              <summary style={{ cursor: 'pointer', color: '#185fa5', fontWeight: 600 }}>查詢過程（{item.adaptiveSummaries.filter((step) => step.step_id).length} 步）</summary>
-              <ol style={{ paddingLeft: 22, margin: '10px 0 0' }}>
-                {item.adaptiveSummaries.map((step, index) => step.step_id ? <li key={step.step_id} style={{ marginBottom: 10 }}>
-                  <div><strong>{step.entity}</strong> · {step.source} · 找到 {step.result_count} 筆</div>
-                  {step.handoff?.allowed
-                    ? <div style={{ color: '#667085', fontSize: 12, marginTop: 3 }}>可沿 Mapping 關係繼續查詢：{(step.handoff.next_relations || step.handoff.next_rules || []).join('、')}</div>
-                    : <div style={{ color: '#667085', fontSize: 12, marginTop: 3 }}>此步沒有可用的下一段關聯</div>}
-                </li> : <li key={`rejected-${index}`} style={{ color: '#8a5b00', marginBottom: 8 }}>查詢提案未通過：{step.rejected || '未提供原因'}</li>)}
-              </ol>
-            </details>}
-
-            {item.result.identity_expansion && <details style={{ marginTop: '10px', fontSize: '12px' }}>
-              <summary style={{ cursor: 'pointer', color: '#185fa5' }}>同概念來源：找到 {item.result.identity_expansion.matched_record_count} 筆對應資料</summary>
-              {item.result.identity_expansion.matches.map((match, index) => <div key={index} style={{ marginTop: 8, padding: 10, background: 'white', borderRadius: 6 }}>
-                <div>比對鍵：{String(match.identity_key)}</div>
-                {match.records.map((record) => <div key={record.entity} style={{ marginTop: 5 }}><strong>{record.entity}</strong>：{Object.entries(record.data).map(([field, value]) => `${field}=${value ?? '—'}`).join('、')}</div>)}
-                {match.field_conflicts.length > 0 && <div style={{ marginTop: 6, color: '#b42318' }}>欄位衝突：{match.field_conflicts.map((conflict) => `${conflict.field}（${conflict.values.map((value) => `${value.entity}: ${value.value}`).join(' / ')}）`).join('；')}</div>}
-              </div>)}
-            </details>}
-
-            <details style={{ marginTop: '10px', fontSize: '12px' }}>
-              <summary style={{ cursor: 'pointer', color: '#888' }}>查看查詢細節</summary>
-              <pre
-                style={{
-                  background: 'white',
-                  padding: '10px',
-                  borderRadius: 6,
-                  overflowX: 'auto',
-                  fontSize: '11px',
-                  marginTop: '6px',
-                }}
-              >
-                {JSON.stringify(item.translatedQuery, null, 2)}
-              </pre>
-            </details>
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
-
-// function AssistantBubble({ item }) {
-//   return (
-//     <div style={{ display: 'flex', justifyContent: 'flex-start', marginBottom: '20px' }}>
-//       <div
-//         style={{
-//           background: '#f1efe8',
-//           padding: '14px 16px',
-//           borderRadius: '14px 14px 14px 2px',
-//           maxWidth: '85%',
-//           width: '100%',
-//         }}
-//       >
-//         {item.loading && (
-//           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '13px', color: '#888' }}>
-//             <span
-//               style={{
-//                 width: 14,
-//                 height: 14,
-//                 border: '2px solid #ccc',
-//                 borderTopColor: '#185fa5',
-//                 borderRadius: '50%',
-//                 display: 'inline-block',
-//                 animation: 'spin 0.6s linear infinite',
-//               }}
-//             />
-//             思考中...
-//           </div>
-//         )}
-
-//         {item.error && (
-//           <div style={{ color: '#993c1d', fontSize: '13px' }}>
-//             查詢失敗{item.attempts ? `（嘗試 ${item.attempts} 次）` : ''}：{item.error}
-//           </div>
-//         )}
-
-//         {item.success && (
-//           <>
-//             <div style={{ fontSize: '13px', color: '#5f5e5a', marginBottom: '8px' }}>
-//               找到 {item.result.count} 筆結果
-//               {item.attempts > 1 && `（重試了 ${item.attempts - 1} 次）`}
-//             </div>
-
-//             <ResultTable rows={item.result.data} />
-
-//             <details style={{ marginTop: '10px', fontSize: '12px' }}>
-//               <summary style={{ cursor: 'pointer', color: '#888' }}>查看查詢細節</summary>
-//               <pre
-//                 style={{
-//                   background: 'white',
-//                   padding: '10px',
-//                   borderRadius: 6,
-//                   overflowX: 'auto',
-//                   fontSize: '11px',
-//                   marginTop: '6px',
-//                 }}
-//               >
-//                 {JSON.stringify(item.translatedQuery, null, 2)}
-//               </pre>
-//             </details>
-//           </>
-//         )}
-//       </div>
-//     </div>
-//   );
-// }
 
 export default function AskPage({ projectId }) {
-  const [searchParams] = useSearchParams();
-  const [question, setQuestion] = useState('');
+  const [params] = useSearchParams();
+  const example = params.get('question') || '';
+  const [input, setInput] = useState({ example, value: example });
+  const question = input.example === example ? input.value : example;
+  const setQuestion = (value) => setInput({ example, value });
   const [messages, setMessages] = useState([]);
-
-  const bottomRef = useRef(null);
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
-
-  useEffect(() => {
-    const exampleQuestion = searchParams.get('question');
-    if (exampleQuestion) setQuestion(exampleQuestion);
-  }, [searchParams]);
-
-  const handleSubmit = async () => {
-    const q = question.trim();
-    if (!q) return;
-
-    setQuestion('');
-
-    setMessages((prev) => [
-      ...prev,
-      { type: 'user', text: q },
-      { type: 'assistant', loading: true },
-    ]);
-
+  const [busy, setBusy] = useState(false);
+  const controller = useRef(null);
+  const history = useRef(null);
+  const mappings = useResource(`/builder/mappings?project_id=${projectId}`);
+  useEffect(() => () => controller.current?.abort(), []);
+  useEffect(() => { if (history.current) history.current.scrollTop = history.current.scrollHeight; }, [messages]);
+  async function submit(event) {
+    event.preventDefault();
+    const text = question.trim();
+    if (!text || controller.current) return;
+    const current = new AbortController();
+    controller.current = current; setBusy(true); setQuestion('');
+    const id = crypto.randomUUID();
+    setMessages((items) => [...items, { id: `${id}-user`, user: text }, { id, loading: true }]);
+    const update = (values) => setMessages((items) => items.map((item) => item.id === id ? { ...item, ...values, loading: false } : item));
     try {
-      const res = await fetch(ASK_API_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: q, project_id: projectId }),
-      });
-
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      
-        const data = await res.json();
-
-        setMessages((prev) => {
-        const updated = [...prev];
-        const lastIndex = updated.length - 1;
-
-        if (data.type === 'chat') {
-            updated[lastIndex] = {
-            type: 'assistant',
-            chatReply: data.reply,
-            };
-        } else if (data.success) {
-            updated[lastIndex] = {
-            type: 'assistant',
-            success: true,
-            attempts: data.attempts,
-            result: data.result,
-            translatedQuery: data.translated_query,
-            adaptiveSummaries: data.adaptive_summaries,
-            notice: data.notice,
-            };
-        } else {
-            updated[lastIndex] = {
-            type: 'assistant',
-            error: data.error,
-            attempts: data.attempts,
-            result: data.result,
-            translatedQuery: data.translated_query,
-            adaptiveSummaries: data.adaptive_summaries,
-            notice: data.notice,
-            };
-        }
-
-        return updated;
-        });
-
-
-    //   const data = await res.json();
-
-    //   setMessages((prev) => {
-    //     const updated = [...prev];
-    //     const lastIndex = updated.length - 1;
-
-    //     if (data.success) {
-    //       updated[lastIndex] = {
-    //         type: 'assistant',
-    //         success: true,
-    //         attempts: data.attempts,
-    //         result: data.result,
-    //         translatedQuery: data.translated_query,
-    //       };
-    //     } else {
-    //       updated[lastIndex] = {
-    //         type: 'assistant',
-    //         error: data.error,
-    //         attempts: data.attempts,
-    //       };
-    //     }
-
-    //     return updated;
-    //   });
-    } catch (err) {
-      setMessages((prev) => {
-        const updated = [...prev];
-        updated[updated.length - 1] = { type: 'assistant', error: err.message };
-        return updated;
-      });
-    }
-  };
-
-  return (
-    <div
-      style={{
-        flex: 1,
-        minHeight: 0,
-        display: 'flex',
-        flexDirection: 'column',
-        boxSizing: 'border-box',
-      }}
-    >
-      <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-
-      <div style={{ padding: '20px 40px 12px', borderBottom: '1px solid #eee' }}>
-        <h2 style={{ margin: 0 }}>AI 檢索</h2>
-        <p style={{ color: '#888', fontSize: '13px', margin: '4px 0 0' }}>
-          用一般中文描述你想查詢的內容
-        </p>
-      </div>
-
-      <div style={{ flex: 1, overflowY: 'auto', padding: '20px 40px' }}>
-        {messages.length === 0 && (
-          <div style={{ color: '#ccc', fontSize: '14px', textAlign: 'center', marginTop: '60px' }}>
-            試著問問看，例如「C217 有哪些感測器類的資產」
-          </div>
-        )}
-
-        {messages.map((msg, i) =>
-          msg.type === 'user' ? (
-            <UserBubble key={i} text={msg.text} />
-          ) : (
-            <AssistantBubble key={i} item={msg} />
-          )
-        )}
-
-        <div ref={bottomRef} />
-      </div>
-
-      <div
-        style={{
-          display: 'flex',
-          gap: '10px',
-          padding: '16px 40px',
-          borderTop: '1px solid #eee',
-        }}
-      >
-        <input
-          type="text"
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') handleSubmit();
-          }}
-          placeholder="輸入你的問題..."
-          style={{
-            flex: 1,
-            padding: '10px 14px',
-            border: '1px solid #ddd',
-            borderRadius: 8,
-            fontSize: '14px',
-          }}
-        />
-        <button
-          onClick={handleSubmit}
-          style={{
-            padding: '10px 20px',
-            border: 'none',
-            borderRadius: 8,
-            background: '#185fa5',
-            color: 'white',
-            fontSize: '14px',
-            cursor: 'pointer',
-          }}
-        >
-          送出
-        </button>
-      </div>
+      const response = await request('/query/ask', { method: 'POST', signal: current.signal, body: JSON.stringify({ question: text, project_id: projectId }) });
+      update({ response });
+    } catch (error) {
+      update(current.signal.aborted ? { cancelled: true, error: '已停止等待此回應；伺服器端的查詢可能仍在執行。' } : { error: error.message });
+    } finally { if (controller.current === current) controller.current = null; setBusy(false); }
+  }
+  return <section className="chat-page">
+    <PageHeader eyebrow="ASK YOUR DATA" title="AI 查詢" description="依專案的資料類型與關係查詢。每次提問獨立執行，請包含完整的搜尋條件。" actions={<button disabled={busy || !messages.length} onClick={() => setMessages([])}>清除畫面</button>} />
+    <div className="chat-history" ref={history}>
+      {!messages.length && <><Empty title="從你的資料開始提問">可描述要查詢的資料類型、條件與希望取得的欄位；跨來源問題需要已設定的資料關係。</Empty>
+        {suggestedQuestions(mappings.data?.mappings).map((text) => <button key={text} style={{ display: 'block', marginBottom: 10, textAlign: 'left' }} onClick={() => setQuestion(text)}>{text} ↗</button>)}
+        {!mappings.loading && !mappings.data?.mappings?.length && <Link to={`/projects/${projectId}/build`}>先設定資料模型 →</Link>}
+      </>}
+      {messages.map((item) => <article className={`chat-message ${item.user ? 'chat-user' : ''}`} key={item.id}>{item.user ? <div style={{ whiteSpace: 'pre-wrap' }}>{item.user}</div> : <Answer item={item} />}</article>)}
     </div>
-  );
+    <form className="chat-composer" onSubmit={submit}>
+      <textarea aria-label="查詢問題" placeholder="輸入問題，例如：列出指定資料類型的資料…" value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form.requestSubmit(); } }} />
+      {busy ? <button type="button" onClick={() => controller.current?.abort()}>停止等待</button> : <button className="primary" disabled={!question.trim()}>送出查詢</button>}
+    </form><small style={{ marginTop: 7 }}>Enter 送出 · Shift + Enter 換行。結果請配合來源資料與查詢過程確認。</small>
+  </section>;
 }

@@ -1,24 +1,72 @@
-import { useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
-import { apiUrl } from '../config';
+import { useRef, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { Badge, Empty, Loading, Notice, PageHeader } from '../ui';
+import { invalidateProjectView, request, useResource, useUnsavedChanges } from '../api';
 
+const fields = {
+  sqlite: [['path', '資料庫檔案路徑', 'text']],
+  postgresql: [['host', 'Host', 'text'], ['port', 'Port', 'number'], ['database', 'Database', 'text'], ['username', 'Username', 'text'], ['credential_ref', '密碼環境變數名稱（選填）', 'text'], ['password', '開發用密碼（選填）', 'password']],
+  google_sheets: [['spreadsheet_id', '試算表 ID', 'text'], ['credential_ref', '服務帳戶憑證環境變數名稱', 'text']],
+};
 export default function SourcesPage() {
   const { projectId } = useParams();
-  const [sources, setSources] = useState([]);
+  const sources = useResource(`/builder/sources?project_id=${projectId}`);
+  const mappings = useResource(`/builder/mappings?project_id=${projectId}`);
   const [editing, setEditing] = useState(null);
+  const [busy, setBusy] = useState('');
+  const lock = useRef(false);
   const [error, setError] = useState('');
-  const [saving, setSaving] = useState(false);
-  const load = () => fetch(apiUrl(`/builder/sources?project_id=${projectId}`)).then((r) => r.json()).then((d) => setSources(d.sources || []));
-  useEffect(() => { load(); }, [projectId]);
-  const remove = async (source) => { if (!window.confirm(`刪除資料來源「${source.name}」？這不會刪除原始資料庫。`)) return; await fetch(apiUrl(`/builder/sources/${source.id}`), { method: 'DELETE' }); load(); };
-  const toggle = async (source) => { await fetch(apiUrl(`/builder/sources/${source.id}/active?active=${!source.active}`), { method: 'POST' }); load(); };
-  const save = async (event) => {
-    event.preventDefault(); setError(''); setSaving(true);
-    try {
-      const response = await fetch(apiUrl(`/builder/sources/${editing.id}`), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project_id: projectId, name: editing.name, source_type: 'sqlite', config: { path: editing.path } }) });
-      if (!response.ok) { const body = await response.json().catch(() => null); throw new Error(body?.detail || '儲存失敗'); }
-      setEditing(null); load();
-    } catch (err) { setError(err instanceof Error ? err.message : '儲存失敗'); } finally { setSaving(false); }
+  const [notice, setNotice] = useState('');
+  const [checks, setChecks] = useState({});
+  const original = sources.data?.sources?.find((item) => item.id === editing?.id);
+  useUnsavedChanges(!!editing && !!original && (editing.name !== original.name || Object.entries(editing.config).some(([key, value]) => key === 'password' ? !!value : value !== original.config[key])));
+  const usedBy = (id) => (mappings.data?.mappings || []).filter((item) => item.ingestion?.source_id === id);
+  async function action(id, operation) {
+    if (lock.current) return;
+    lock.current = true; setBusy(id); setError(''); setNotice('');
+    try { await operation(); } catch (e) { setError(e.message); } finally { lock.current = false; setBusy(''); }
+  }
+  const mutate = async (path, options, message) => {
+    await request(path, options); sources.reload(); invalidateProjectView(projectId); setNotice(message);
   };
-  return <div style={{ padding: '32px 40px' }}><h2>資料來源</h2><p style={{ color: '#667085' }}>VKG 直接從啟用的來源資料庫投影圖譜；不會複製資料到另一套圖資料庫。</p>{sources.length === 0 ? <p style={{ color: '#777' }}>尚無資料來源。請到資料模型頁新增。</p> : sources.map((source) => <div key={source.id} style={{ border: '1px solid #e5e7eb', borderRadius: 9, padding: 16, marginBottom: 10, opacity: source.active ? 1 : .55 }}><strong>{source.name}</strong><div style={{ color: '#777', fontSize: 13, margin: '6px 0' }}>{source.source_type} · {source.config.path || '已設定'} · {source.active ? '啟用中' : '已停用'}</div><button onClick={() => setEditing({ id: source.id, name: source.name, path: source.config.path || '' })} style={{ border: 0, color: '#185fa5', background: 'transparent', padding: 0, marginRight: 14 }}>編輯</button><button onClick={() => toggle(source)} style={{ border: 0, color: '#185fa5', background: 'transparent', padding: 0, marginRight: 14 }}>{source.active ? '停用' : '啟用'}</button><button onClick={() => remove(source)} style={{ border: 0, color: '#993c1d', background: 'transparent', padding: 0 }}>刪除</button></div>)}{editing && <form onSubmit={save} style={{ marginTop: 24, maxWidth: 640, padding: 18, border: '1px solid #d0d5dd', borderRadius: 9 }}><h3 style={{ marginTop: 0 }}>編輯 SQLite 資料來源</h3><label style={{ display: 'block', marginBottom: 12 }}>名稱<input required value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} style={{ display: 'block', boxSizing: 'border-box', width: '100%', marginTop: 5, padding: 9 }} /></label><label style={{ display: 'block', marginBottom: 12 }}>資料庫路徑<input required value={editing.path} onChange={(e) => setEditing({ ...editing, path: e.target.value })} style={{ display: 'block', boxSizing: 'border-box', width: '100%', marginTop: 5, padding: 9 }} /></label>{error && <p role="alert" style={{ color: '#b42318' }}>{error}</p>}<button disabled={saving} style={{ border: 0, borderRadius: 7, padding: '9px 14px', background: '#185fa5', color: '#fff' }}>{saving ? '儲存中…' : '儲存變更'}</button><button type="button" onClick={() => { setEditing(null); setError(''); }} style={{ marginLeft: 10, border: 0, background: 'transparent' }}>取消</button></form>}</div>;
+  async function test(source) {
+    const result = await request(`/builder/sources/${source.id}/schema?project_id=${projectId}`, { method: 'POST' });
+    setChecks((current) => ({ ...current, [source.id]: `${new Date().toLocaleTimeString()} 檢查成功 · ${result.tables?.length ?? 0} 個資料表` }));
+  }
+  async function save(event) {
+    event.preventDefault();
+    await action(editing.id, async () => {
+      const config = { ...editing.config };
+      if (editing.source_type === 'postgresql') { config.port = Number(config.port || 5432); if (!config.password) delete config.password; }
+      await mutate(`/builder/sources/${editing.id}`, { method: 'PUT', body: JSON.stringify({ project_id: projectId, name: editing.name.trim(), source_type: editing.source_type, config }) }, '已儲存來源設定；請檢查連線以確認可讀取。');
+      setChecks((current) => ({ ...current, [editing.id]: '' })); setEditing(null);
+    });
+  }
+  return <div className="page"><PageHeader eyebrow="DATA CONNECTIONS" title="資料來源" description="管理來源連線與使用狀態。資料保留在原始系統，模型透過這些設定讀取資料。" actions={<Link className="button primary" to={`/projects/${projectId}/build?tab=configure`}>新增來源與模型</Link>} />
+    <Notice error={error || sources.error || mappings.error} onRetry={sources.error || mappings.error ? () => { sources.reload(); mappings.reload(); } : undefined} /><Notice>{notice}</Notice>
+    {sources.loading ? <Loading /> : sources.data?.sources?.length ? <div className="card-grid">{sources.data.sources.map((source) => <article className="card" key={source.id}>
+      <div className="row-between"><Badge>{source.source_type}</Badge><Badge tone={source.active ? 'good' : ''}>{source.active ? '已啟用' : '已停用'}</Badge></div><h3 style={{ marginTop: 16 }}>{source.name}</h3>
+      <p className="muted" style={{ overflowWrap: 'anywhere' }}>{source.config.path || (source.source_type === 'postgresql' ? `${source.config.host}:${source.config.port || 5432} / ${source.config.database}` : source.config.spreadsheet_id)}</p>
+      <p className="muted">使用此來源：{usedBy(source.id).map((item) => item.label || item.entity).join('、') || '尚無明確綁定的資料類型'}</p>
+      <small aria-live="polite">{checks[source.id] || '尚未在本頁檢查連線'}</small>
+      <div className="actions" style={{ marginTop: 16 }}>
+        <button disabled={!!busy} onClick={() => { setError(''); setEditing({ ...source, config: { ...source.config, password: '' } }); }}>編輯</button>
+        <button disabled={!!busy} onClick={() => action(source.id, () => test(source))}>{busy === source.id ? '處理中…' : '檢查連線'}</button>
+        <button disabled={!!busy || mappings.loading || !!mappings.error} onClick={() => {
+          if (source.active && !window.confirm(`停用「${source.name}」會使使用此來源的圖譜與查詢無法讀取。確定停用？`)) return;
+          action(source.id, () => mutate(`/builder/sources/${source.id}/active?active=${!source.active}`, { method: 'POST' }, source.active ? '來源已停用。' : '來源已啟用。'));
+        }}>{source.active ? '停用' : '啟用'}</button>
+        <button className="danger" disabled={!!busy || mappings.loading || !!mappings.error} onClick={() => {
+          if (!window.confirm(`刪除「${source.name}」的連線設定？使用它的 ${usedBy(source.id).length} 個資料類型可能無法查詢。原始資料不會刪除。`)) return;
+          action(source.id, () => mutate(`/builder/sources/${source.id}`, { method: 'DELETE' }, '來源設定已移除，原始資料未刪除。'));
+        }}>移除</button>
+      </div>
+    </article>)}</div> : !sources.error && <Empty title="尚未連接資料來源" action={<Link className="button primary" to={`/projects/${projectId}/build?tab=configure`}>設定第一個來源</Link>}>支援 SQLite、PostgreSQL 與 Google Sheets。</Empty>}
+    {editing && <section className="card" style={{ marginTop: 24 }}><PageHeader title={`編輯 ${editing.name}`} description={`來源類型：${editing.source_type}。儲存會更新現有連線設定。`} />
+      <form onSubmit={save}><div className="form-grid"><label>名稱<input required maxLength={120} value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} /></label>
+        {(fields[editing.source_type] || []).map(([key, label, type]) => <label key={key}>{label}<input type={type} autoComplete={type === 'password' ? 'new-password' : undefined} required={!['credential_ref', 'password'].includes(key) || editing.source_type === 'google_sheets'} min={type === 'number' ? 1 : undefined} max={type === 'number' ? 65535 : undefined} value={editing.config[key] ?? ''} onChange={(e) => setEditing({ ...editing, config: { ...editing.config, [key]: e.target.value } })} /></label>)}
+      </div>{editing.source_type === 'postgresql' && <p className="muted" style={{ marginTop: 14 }}>密碼留白會沿用目前可用的憑證；開發用密碼只保留在後端程序，重啟後需重新提供。</p>}
+      <div className="actions" style={{ marginTop: 18 }}><button className="primary" disabled={!!busy}>儲存設定</button><button type="button" disabled={!!busy} onClick={() => setEditing(null)}>取消</button></div></form>
+    </section>}
+  </div>;
 }

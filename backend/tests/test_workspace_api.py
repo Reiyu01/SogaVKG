@@ -1,0 +1,112 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi import HTTPException
+from app.repositories.platform_state import PlatformStateRepository
+from app.services.mapping_service import MappingService
+from app.services.graph_projection import GraphProjectionService
+from app.adapters.google_sheets_source_adapter import GoogleSheetsSourceAdapter
+from app.adapters.source_adapter import SQLiteSourceAdapter
+from app.services.runtime_credentials import source_config_with_runtime_password
+
+# Import routes without opening the user's platform database.
+with patch("app.repositories.platform_state.PlatformStateRepository"):
+    from app.api import builder
+
+
+class WorkspaceAPITests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.state = PlatformStateRepository(self.root / "state.db")
+        self.state.create_project({"id": "p", "name": "Domain-independent project"})
+        self.state.create_project({"id": "q", "name": "Other project"})
+        for name, value in (("state_repository", self.state), ("PROJECT_MAPPING_ROOT", self.root)):
+            patcher = patch.object(builder, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.db = self.root / "records.db"
+        with sqlite3.connect(self.db) as connection:
+            connection.executescript("CREATE TABLE records (id INTEGER PRIMARY KEY, title TEXT); INSERT INTO records VALUES (1, 'Example');")
+        self.state.save_source({"id": "s", "project_id": "p", "name": "Local", "source_type": "sqlite", "config": {"path": str(self.db)}})
+        self.mapping = {"entity": "Record", "source": {}, "ingestion": {"source_id": "s", "source_table": "records", "primary_key": "id"}, "properties": {"title": {"column": "title"}}, "relations": {}}
+        MappingService(self.root / "p" / "mappings").save_mapping(self.mapping)
+
+    def test_postgres_update_keeps_type_and_never_persists_runtime_password(self):
+        self.state.save_source({"id": "pg", "project_id": "p", "name": "Remote", "source_type": "postgresql", "config": {"host": "db", "database": "example", "username": "user"}})
+        with patch.object(builder, "source_config_with_runtime_password", return_value={"password": "ephemeral"}):
+            updated = builder.update_source("pg", builder.SourceProfileRequest(project_id="p", name="Renamed", source_type="postgresql", config={"port": 5433}))
+        self.assertEqual(updated["source_type"], "postgresql")
+        self.assertEqual(updated["config"]["port"], 5433)
+        self.assertNotIn("password", self.state.get_source("pg")["config"])
+        referenced = builder.update_source("pg", builder.SourceProfileRequest(project_id="p", name="Referenced", source_type="postgresql", config={"credential_ref": "DATABASE_PASSWORD"}))
+        self.assertNotIn("password", source_config_with_runtime_password(referenced))
+        with self.assertRaises(HTTPException) as error:
+            builder.update_source("pg", builder.SourceProfileRequest(project_id="p", name="Wrong", source_type="sqlite", config={"path": str(self.db)}))
+        self.assertEqual(error.exception.status_code, 400)
+        self.assertEqual(self.state.get_source("pg")["source_type"], "postgresql")
+
+    def test_saved_schema_is_project_scoped(self):
+        self.assertEqual(builder.inspect_saved_source("s", "p")["tables"][0]["name"], "records")
+        with self.assertRaises(HTTPException) as error:
+            builder.inspect_saved_source("s", "q")
+        self.assertEqual(error.exception.status_code, 404)
+
+    def test_restore_includes_concept_alignments_and_preserves_other_project(self):
+        alignment = {"source_entity": "Record", "target_entity": "Other", "source_column": "id", "target_column": "id"}
+        saved = self.state.save_entity_alignment({"id": "p-alignment", "project_id": "p", **alignment})
+        version = self.state.create_mapping_version("p", [self.mapping], [saved])
+        self.state.delete_entity_alignment("p", saved["id"])
+        self.state.save_entity_alignment({"id": "q-alignment", "project_id": "q", **alignment})
+        builder.restore_mapping_version("p", version["version"])
+        self.assertEqual(self.state.list_entity_alignments("p")[0]["target_entity"], "Other")
+        self.assertEqual(self.state.list_entity_alignments("q")[0]["id"], "q-alignment")
+        self.assertEqual(self.state.list_entity_alignment_audit_events("p")[0]["action"], "created")
+        self.assertEqual(builder.project_overview("p")["draft_status"], "published")
+        self.state.delete_entity_alignment("p", self.state.list_entity_alignments("p")[0]["id"])
+        self.assertEqual(builder.project_overview("p")["draft_status"], "unpublished")
+
+    def test_publish_revalidates_before_creating_a_version(self):
+        self.mapping["properties"]["title"]["column"] = "missing"
+        MappingService(self.root / "p" / "mappings").save_mapping(self.mapping)
+        with self.assertRaises(HTTPException) as error:
+            builder.start_build(builder.BuildRequest(project_id="p", source_id="s"))
+        self.assertEqual(error.exception.status_code, 400)
+        self.assertFalse(self.state.list_mapping_versions("p"))
+
+    def test_validation_rejects_conflicting_project_ids(self):
+        with self.assertRaises(HTTPException) as error:
+            builder.validate_mappings("p", builder.BuildRequest(project_id="q", source_id="s"))
+        self.assertEqual(error.exception.status_code, 400)
+
+    def test_new_project_without_mapping_files_returns_an_empty_model(self):
+        self.assertEqual(builder.get_mappings("q"), {"count": 0, "mappings": []})
+        self.assertEqual(builder.project_overview("q")["draft_status"], "no_draft")
+
+    def test_read_only_source_does_not_offer_editable_fields(self):
+        projection = GraphProjectionService.__new__(GraphProjectionService)
+        projection.sources = {"Item": GoogleSheetsSourceAdapter(
+            {"spreadsheet_id": "unused"}, spreadsheet=object(),
+        )}
+        self.assertEqual(projection.editable_fields("Item"), set())
+
+    def test_record_search_does_not_silently_ignore_keywords_without_flags(self):
+        projection = GraphProjectionService(builder.get_mapper("p"), SQLiteSourceAdapter(self.db))
+        self.assertEqual(projection.records("Record", keyword="EXAMPLE")["count"], 1)
+        self.assertEqual(projection.records("Record", keyword="not present")["count"], 0)
+
+    def test_failed_alignment_restore_rolls_back_yaml(self):
+        changed = {**self.mapping, "label": "Previous version"}
+        version = self.state.create_mapping_version("p", [changed], [])
+        with patch.object(self.state, "replace_entity_alignments", side_effect=RuntimeError("write failed")):
+            with self.assertRaises(RuntimeError):
+                builder.restore_mapping_version("p", version["version"])
+        self.assertNotIn("label", MappingService(self.root / "p" / "mappings").get_mapping("Record"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,24 +1,35 @@
-import { NavLink, Outlet, useMatch, useParams } from 'react-router-dom';
-import LazyProjectedGraph from '../LazyProjectedGraph';
+import { lazy, Suspense, useEffect } from 'react';
+import { NavLink, Outlet, useMatch, useNavigate, useParams } from 'react-router-dom';
+import { Badge, Loading, Notice } from '../ui';
+import { useResource } from '../api';
+const LazyProjectedGraph = lazy(() => import('../LazyProjectedGraph'));
 
 export default function ProjectWorkspace() {
   const { projectId } = useParams();
+  const navigate = useNavigate();
   const isGraphPage = Boolean(useMatch('/projects/:projectId/graph'));
-  const link = ({ isActive }) => ({ padding: '8px 12px', borderRadius: 6, textDecoration: 'none', color: isActive ? '#185fa5' : '#555', background: isActive ? '#e6f1fb' : 'transparent' });
-  return <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-    <nav style={{ flexShrink: 0, padding: '14px 28px', borderBottom: '1px solid #eee', display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-      <NavLink to={`/projects/${projectId}`} end style={link}>概覽</NavLink>
-      <NavLink to={`/projects/${projectId}/mappings`} style={link}>Mapping 版本</NavLink>
-      <NavLink to={`/projects/${projectId}/sources`} style={link}>資料來源</NavLink>
-      <NavLink to={`/projects/${projectId}/build`} style={link}>資料模型</NavLink>
-      <NavLink to={`/projects/${projectId}/identity-mappings`} style={link}>Identity Mapping</NavLink>
-      <NavLink to={`/projects/${projectId}/graph`} style={link}>知識圖譜</NavLink>
-      <NavLink to={`/projects/${projectId}/ask`} style={link}>AI 檢索</NavLink>
+  const projects = useResource('/builder/projects');
+  const overview = useResource(`/builder/projects/${encodeURIComponent(projectId)}/overview`);
+  useEffect(() => {
+    window.addEventListener('project-updated', overview.reload);
+    return () => window.removeEventListener('project-updated', overview.reload);
+  }, [overview.reload]);
+  const base = `/projects/${projectId}`;
+  const status = overview.data?.draft_status;
+  return <div className="workspace">
+    <div className="project-bar"><label><span className="eyebrow" style={{ display: 'block', margin: 0 }}>目前專案</span>
+      <select aria-label="切換專案" value={projectId} onChange={(event) => { if (window.dispatchEvent(new Event('before-project-switch', { cancelable: true }))) navigate(`/projects/${event.target.value}`); }}>
+        {!projects.data?.projects?.some((item) => item.id === projectId) && <option value={projectId}>{overview.data?.project?.name || '載入專案…'}</option>}
+        {projects.data?.projects?.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+      </select></label>
+      {status && <Badge tone={status === 'published' ? 'good' : 'warning'}>{{ no_draft: '尚未設定資料模型', unpublished: '有未發布變更', published: '已建立版本快照' }[status]}</Badge>}
+      {overview.data?.latest_mapping_version && <small>版本 v{overview.data.latest_mapping_version.version}</small>}
+    </div>
+    <nav className="project-tabs" aria-label="專案功能">
+      <NavLink to={base} end>概覽</NavLink><NavLink to={`${base}/sources`}>資料來源</NavLink><NavLink to={`${base}/pipelines`}>文件流程</NavLink><NavLink to={`${base}/build`}>資料模型</NavLink><NavLink to={`${base}/graph`}>知識圖譜</NavLink><NavLink to={`${base}/ask`}>AI 查詢</NavLink>
     </nav>
-    <main style={{ flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden', display: 'flex', position: 'relative' }}>
-      {isGraphPage
-        ? <div style={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', overflow: 'hidden' }}><LazyProjectedGraph projectId={projectId} /></div>
-        : <div style={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', overflow: 'auto' }}><Outlet /></div>}
-    </main>
+    {overview.error ? <Notice error={overview.error} onRetry={overview.reload} /> : <main className="workspace-content" key={projectId}>
+      {isGraphPage ? <Suspense fallback={<Loading text="正在載入圖譜工作區…" />}><LazyProjectedGraph projectId={projectId} /></Suspense> : <Outlet />}
+    </main>}
   </div>;
 }

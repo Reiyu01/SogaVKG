@@ -52,7 +52,7 @@ class GraphProjectionService:
 
     @staticmethod
     def _label(entity: str, mapping: dict[str, Any], row: dict[str, Any]) -> str:
-        for property_name in ("name", "asset_code", "title"):
+        for property_name in dict.fromkeys(("name", "title", *mapping.get("properties", {}))):
             column = mapping.get("properties", {}).get(property_name, {}).get("column")
             if column and row.get(column) not in (None, ""):
                 return str(row[column])
@@ -75,6 +75,8 @@ class GraphProjectionService:
 
     def editable_fields(self, entity: str) -> set[str]:
         """Mapped property columns that cannot alter identity or graph joins."""
+        if not self.source_for_entity(entity).supports_updates:
+            return set()
         mapping = self.mapper.get_entity(entity)
         protected = {self._primary_key(mapping)}
         for source_entity, source_mapping in self.mapper.mappings.items():
@@ -203,10 +205,12 @@ class GraphProjectionService:
         if not table:
             raise ValueError(f"{entity} has no source table")
         properties = mapping.get("properties", {})
-        searchable = next((item.get("column") for item in properties.values() if item.get("searchable") or item.get("fulltext")), None)
+        searchable = [item.get("column") for item in properties.values() if item.get("searchable") or item.get("fulltext")]
+        if not searchable:
+            searchable = [item.get("column") for item in properties.values() if item.get("column")]
         rows = self.source_for_entity(entity).read_rows(table)
         if keyword and searchable:
             normalized = keyword.lower()
-            rows = [row for row in rows if normalized in str(row.get(searchable, "")).lower()]
+            rows = [row for row in rows if any(normalized in str(row.get(column, "")).lower() for column in searchable)]
         rows = rows[:limit]
         return {"entity": entity, "primary_key": self._primary_key(mapping), "editable_fields": sorted(self.editable_fields(entity)), "data": rows, "count": len(rows)}

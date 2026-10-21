@@ -7,6 +7,7 @@ from typing import Any
 
 
 class SourceAdapter(ABC):
+    supports_updates = False
     source_type: str
 
     @abstractmethod
@@ -53,6 +54,7 @@ def quote_identifier(value: str) -> str:
 
 
 class SQLiteSourceAdapter(SourceAdapter):
+    supports_updates = True
     source_type = "sqlite"
 
     def __init__(self, path: Path):

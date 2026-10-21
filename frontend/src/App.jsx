@@ -1,15 +1,15 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 
 import Sidebar from './Sidebar';
 import ProjectsPage from './pages/ProjectsPage';
 import ProjectWorkspace from './pages/ProjectWorkspace';
-import ProjectBuildPage from './pages/ProjectBuildPage';
+import ModelWorkspace, { ModelRedirect } from './pages/ModelWorkspace';
 import ProjectAskPage from './pages/ProjectAskPage';
 import ProjectOverviewPage from './pages/ProjectOverviewPage';
-import MappingVersionsPage from './pages/MappingVersionsPage';
 import SourcesPage from './pages/SourcesPage';
-import IdentityMappingsPage from './pages/IdentityMappingsPage';
 import UserGuidePage from './pages/UserGuidePage';
+const DocumentPipelinesPage = lazy(() => import('./pages/DocumentPipelinesPage'));
 
 function App() {
   return (
@@ -31,13 +31,15 @@ function App() {
           <Route path="/build" element={<Navigate to="/projects" replace />} />
           <Route path="/projects/:projectId" element={<ProjectWorkspace />}>
             <Route index element={<ProjectOverviewPage />} />
-            <Route path="mappings" element={<MappingVersionsPage />} />
+            <Route path="mappings" element={<ModelRedirect tab="versions" />} />
             <Route path="sources" element={<SourcesPage />} />
-            <Route path="identity-mappings" element={<IdentityMappingsPage />} />
-            <Route path="build" element={<ProjectBuildPage />} />
+            <Route path="pipelines" element={<Suspense fallback={<div className="loading-state">載入文件流程…</div>}><DocumentPipelinesPage /></Suspense>} />
+            <Route path="identity-mappings" element={<ModelRedirect tab="identity" />} />
+            <Route path="build" element={<ModelWorkspace />} />
             <Route path="graph" element={null} />
             <Route path="ask" element={<ProjectAskPage />} />
           </Route>
+          <Route path="*" element={<Navigate to="/projects" replace />} />
         </Routes>
       </div>
     </BrowserRouter>

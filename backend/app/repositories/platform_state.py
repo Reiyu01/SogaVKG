@@ -130,6 +130,25 @@ class PlatformStateRepository:
                     changed_fields_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS document_pipelines (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    definition_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS document_pipeline_runs (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    pipeline_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    input_json TEXT NOT NULL,
+                    output_json TEXT NOT NULL,
+                    error TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             self._add_column_if_missing(connection, "source_profiles", "project_id", "TEXT")
@@ -217,6 +236,29 @@ class PlatformStateRepository:
             rows = connection.execute("SELECT * FROM entity_alignments WHERE project_id = ? ORDER BY created_at", (project_id,)).fetchall()
         return [dict(row) for row in rows]
 
+    def replace_entity_alignments(self, project_id: str, alignments: list[dict[str, Any]]) -> None:
+        """Restore concept definitions together in one metadata transaction."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connection() as connection:
+            existing = connection.execute("SELECT * FROM entity_alignments WHERE project_id = ?", (project_id,)).fetchall()
+            connection.execute("DELETE FROM entity_alignments WHERE project_id = ?", (project_id,))
+            for item in existing:
+                self._record_entity_alignment_audit(connection, dict(item), "deleted")
+            for item in alignments:
+                saved = {
+                    "id": str(uuid.uuid4()), "project_id": project_id,
+                    "source_entity": item["source_entity"], "target_entity": item["target_entity"],
+                    "source_column": item["source_column"], "target_column": item["target_column"],
+                    "relation_type": item.get("relation_type", "CONCEPT_EQUIVALENT_TO"),
+                    "label": item.get("label", "同一概念"), "normalization_rule": item.get("normalization_rule", "exact"),
+                    "created_at": now,
+                }
+                connection.execute(
+                    "INSERT INTO entity_alignments (id, project_id, source_entity, target_entity, source_column, target_column, relation_type, label, normalization_rule, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    tuple(saved.values()),
+                )
+                self._record_entity_alignment_audit(connection, saved, "created")
+
     def save_entity_alignment(self, alignment: dict[str, Any]) -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
         with self._connection() as connection:
@@ -269,6 +311,61 @@ class PlatformStateRepository:
                 "INSERT INTO graph_edit_audit_events VALUES (?, ?, ?, ?, ?, ?)",
                 (str(uuid.uuid4()), project_id, entity, str(source_id), _json_dumps(sorted(changed_fields)), datetime.now(timezone.utc).isoformat()),
             )
+
+    def save_document_pipeline(self, pipeline: dict[str, Any]) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connection() as connection:
+            existing = connection.execute("SELECT created_at FROM document_pipelines WHERE id = ? AND project_id = ?", (pipeline["id"], pipeline["project_id"])).fetchone()
+            created_at = existing["created_at"] if existing else now
+            connection.execute(
+                """INSERT INTO document_pipelines (id, project_id, name, definition_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+                name=excluded.name, definition_json=excluded.definition_json, updated_at=excluded.updated_at
+                WHERE document_pipelines.project_id = excluded.project_id""",
+                (pipeline["id"], pipeline["project_id"], pipeline["name"], _json_dumps(pipeline["definition"]), created_at, now),
+            )
+        return self.get_document_pipeline(pipeline["project_id"], pipeline["id"])
+
+    def get_document_pipeline(self, project_id: str, pipeline_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM document_pipelines WHERE project_id = ? AND id = ?", (project_id, pipeline_id)).fetchone()
+        return {**dict(row), "definition": json.loads(row["definition_json"])} if row else None
+
+    def list_document_pipelines(self, project_id: str) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute("SELECT * FROM document_pipelines WHERE project_id = ? ORDER BY updated_at DESC", (project_id,)).fetchall()
+        return [{**dict(row), "definition": json.loads(row["definition_json"])} for row in rows]
+
+    def delete_document_pipeline(self, project_id: str, pipeline_id: str) -> bool:
+        with self._connection() as connection:
+            cursor = connection.execute("DELETE FROM document_pipelines WHERE project_id = ? AND id = ?", (project_id, pipeline_id))
+        return cursor.rowcount > 0
+
+    def create_document_pipeline_run(self, run: dict[str, Any]) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connection() as connection:
+            connection.execute(
+                "INSERT INTO document_pipeline_runs (id, project_id, pipeline_id, status, input_json, output_json, error, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (run["id"], run["project_id"], run["pipeline_id"], run["status"], _json_dumps(run.get("input", {})), _json_dumps(run.get("output", {})), run.get("error"), now, now),
+            )
+        return self.get_document_pipeline_run(run["project_id"], run["id"])
+
+    def update_document_pipeline_run(self, project_id: str, run_id: str, *, status: str, output: dict[str, Any], error: str | None = None) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            connection.execute("UPDATE document_pipeline_runs SET status = ?, output_json = ?, error = ?, updated_at = ? WHERE project_id = ? AND id = ?", (status, _json_dumps(output), error, datetime.now(timezone.utc).isoformat(), project_id, run_id))
+        return self.get_document_pipeline_run(project_id, run_id)
+
+    def get_document_pipeline_run(self, project_id: str, run_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM document_pipeline_runs WHERE project_id = ? AND id = ?", (project_id, run_id)).fetchone()
+        if not row:
+            return None
+        return {**dict(row), "input": json.loads(row["input_json"]), "output": json.loads(row["output_json"])}
+
+    def list_document_pipeline_runs(self, project_id: str, pipeline_id: str) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute("SELECT * FROM document_pipeline_runs WHERE project_id = ? AND pipeline_id = ? ORDER BY created_at DESC LIMIT 50", (project_id, pipeline_id)).fetchall()
+        return [{**dict(row), "input": json.loads(row["input_json"]), "output": json.loads(row["output_json"])} for row in rows]
 
     @staticmethod
     def _record_entity_alignment_audit(connection, alignment: dict[str, Any], action: str) -> None:

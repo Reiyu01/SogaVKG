@@ -23,7 +23,7 @@ from typing import Any
 from app.services.mapping_service import MappingService
 from app.services.data_quality import preview_mappings_by_source
 from app.services.source_resolution import resolve_entity_source_adapters
-from app.services.runtime_credentials import remember_source_password
+from app.services.runtime_credentials import remember_source_password, forget_source_password, source_config_with_runtime_password
 from app.services.entity_alignment import preview_entity_alignment, preview_mapping_relation
 from app.adapters.source_adapter import create_source_adapter
 from app.repositories.platform_state import PlatformStateRepository
@@ -111,7 +111,7 @@ def get_mapper(project_id: str | None = None) -> SemanticMapper:
     就不會看到新的 mapping。
     """
     mapping_dir = project_mapping_dir(project_id) if project_id else MAPPING_DIR
-    mapper = SemanticMapper(mapping_dir)
+    mapper = SemanticMapper(mapping_dir, allow_empty=bool(project_id))
     if project_id:
         legacy = state_repository.list_relation_rules(project_id)
         changed = migrate_legacy_relations(mapper, legacy)
@@ -234,7 +234,17 @@ def project_overview(project_id: str):
     latest_version = state_repository.latest_mapping_version(project_id)
     latest_snapshot = state_repository.get_mapping_version(project_id, latest_version["version"]) if latest_version else None
     draft_mappings = list(entities.values()) if entity_count else []
-    draft_status = "no_draft" if not draft_mappings else "unpublished" if not latest_snapshot or json.dumps(draft_mappings, sort_keys=True) != json.dumps(latest_snapshot["mappings"], sort_keys=True) else "published"
+    def definitions(items, key):
+        return json.dumps(sorted(
+            [{name: value for name, value in item.items() if name not in {"id", "project_id", "created_at", "updated_at"}} for item in items],
+            key=lambda item: (str(item.get(key, "")), json.dumps(item, sort_keys=True)),
+        ), sort_keys=True)
+    synced = latest_snapshot and (
+        definitions(draft_mappings, "entity") == definitions(latest_snapshot["mappings"], "entity")
+        and definitions(state_repository.list_entity_alignments(project_id), "source_entity")
+        == definitions(latest_snapshot["entity_alignments"], "source_entity")
+    )
+    draft_status = "no_draft" if not draft_mappings else "published" if synced else "unpublished"
     return {"project": project, "source_count": len(state_repository.list_sources(project_id)), "entity_count": entity_count, "relation_count": relation_count, "latest_mapping_version": latest_version, "draft_status": draft_status, "latest_job": state_repository.latest_job(project_id), "builds": state_repository.list_jobs(project_id)}
 
 @router.get("/projects/{project_id}/mapping-versions")
@@ -252,6 +262,9 @@ def mapping_version(project_id: str, version: int):
 
 @router.post("/projects/{project_id}/validate-mappings")
 def validate_mappings(project_id: str, request: BuildRequest):
+    if request.project_id and request.project_id != project_id:
+        raise HTTPException(status_code=400, detail="Body project_id must match the URL project")
+    request = request.model_copy(update={"project_id": project_id})
     mapper = get_mapper(project_id)
     try:
         source_adapters = resolve_entity_source_adapters(mapper, sources_for_request(request))
@@ -259,6 +272,8 @@ def validate_mappings(project_id: str, request: BuildRequest):
         raise HTTPException(status_code=400, detail=str(error)) from error
     errors: list[str] = []
     warnings: list[str] = []
+    if not mapper.mappings:
+        errors.append("At least one mapped entity is required")
     for entity, mapping in mapper.mappings.items():
         adapter = source_adapters[entity]
         ingestion = mapping.get("ingestion", {}); table = ingestion.get("source_table")
@@ -305,10 +320,20 @@ def validate_mappings(project_id: str, request: BuildRequest):
             except Exception as error:
                 errors.append(f"{entity}.{name}: could not validate relation to {target}: {error}")
         if not mapping.get("properties"): warnings.append(f"{entity}: no properties are mapped")
+    for alignment in state_repository.list_entity_alignments(project_id):
+        try:
+            result = entity_alignment_preview(EntityAlignmentRequest(**alignment))
+            if not result["one_to_one_valid"]:
+                errors.append(f"{alignment['source_entity']} ↔ {alignment['target_entity']}: concept alignment keys must be unique")
+        except (HTTPException, ValueError) as error:
+            errors.append(f"Concept alignment: {getattr(error, 'detail', str(error))}")
     return {"valid": not errors, "errors": errors, "warnings": warnings}
 
 @router.post("/projects/{project_id}/build-preview")
 def build_preview(project_id: str, request: BuildRequest):
+    if request.project_id and request.project_id != project_id:
+        raise HTTPException(status_code=400, detail="Body project_id must match the URL project")
+    request = request.model_copy(update={"project_id": project_id})
     mapper = get_mapper(project_id)
     try:
         source_adapters = resolve_entity_source_adapters(mapper, sources_for_request(request))
@@ -321,7 +346,14 @@ def restore_mapping_version(project_id: str, version: int):
     snapshot = state_repository.get_mapping_version(project_id, version)
     if snapshot is None:
         raise HTTPException(status_code=404, detail="Mapping version not found")
-    get_mapping_service(project_id).replace_all(snapshot["mappings"])
+    service = get_mapping_service(project_id)
+    previous = service.list_mappings()
+    service.replace_all(snapshot["mappings"])
+    try:
+        state_repository.replace_entity_alignments(project_id, snapshot["entity_alignments"])
+    except Exception:
+        service.replace_all(previous)
+        raise
     return {"status": "restored_to_draft", "project_id": project_id, "version": version, "mapping_count": len(snapshot["mappings"])}
 
 @router.get("/sources")
@@ -355,6 +387,8 @@ def save_source(request: SourceProfileRequest):
             raise HTTPException(status_code=404, detail="Source profile not found")
         if existing.get("project_id") != request.project_id:
             raise HTTPException(status_code=400, detail="A source profile cannot be moved between projects")
+        if existing["source_type"] != request.source_type:
+            raise HTTPException(status_code=400, detail="Create a new source profile to change its source type")
         source_id = request.source_id
     else:
         source_id = str(uuid.uuid4())
@@ -377,22 +411,36 @@ def update_source(source_id: str, request: SourceProfileRequest):
         raise HTTPException(status_code=404, detail="Source profile not found")
     if request.project_id != existing["project_id"]:
         raise HTTPException(status_code=400, detail="A source profile cannot be moved between projects")
-    if request.source_type != "sqlite":
-        raise HTTPException(status_code=400, detail="Only sqlite sources are currently supported")
-    path = resolve_sqlite_path(request.config.get("path"))
-    return state_repository.save_source({
-        "id": source_id,
-        "project_id": existing["project_id"],
-        "name": request.name,
-        "source_type": request.source_type,
-        "config": {"path": str(path)},
-    })
+    if request.source_type != existing["source_type"]:
+        raise HTTPException(status_code=400, detail="Create a new source profile to change its source type")
+    config = {**existing["config"], **request.config}
+    switching_to_reference = bool(request.config.get("credential_ref")) and not request.config.get("password")
+    if request.source_type == "postgresql" and not config.get("password") and not switching_to_reference:
+        password = source_config_with_runtime_password(existing).get("password")
+        if password:
+            config["password"] = password
+    saved = save_source(request.model_copy(update={"source_id": source_id, "config": config}))
+    if switching_to_reference:
+        forget_source_password(source_id)
+    return saved
+
+
+@router.post("/sources/{source_id}/schema")
+def inspect_saved_source(source_id: str, project_id: str):
+    source = state_repository.get_source(source_id)
+    if not source or source.get("project_id") != project_id:
+        raise HTTPException(status_code=404, detail="Source profile not found")
+    try:
+        return create_source_adapter(source["source_type"], source_config_with_runtime_password(source)).inspect_schema()
+    except Exception as error:
+        raise HTTPException(status_code=400, detail=f"Could not inspect source: {error}") from error
 
 
 @router.delete("/sources/{source_id}")
 def delete_source(source_id: str):
     if not state_repository.delete_source(source_id):
         raise HTTPException(status_code=404, detail="Source profile not found")
+    forget_source_password(source_id)
     return {"status": "deleted", "id": source_id}
 
 @router.post("/sources/{source_id}/active")
@@ -614,6 +662,9 @@ def start_build(
     """
     if not request.project_id:
         raise HTTPException(status_code=400, detail="project_id is required")
+    validation = validate_mappings(request.project_id, request)
+    if not validation["valid"]:
+        raise HTTPException(status_code=400, detail={"message": "模型驗證失敗：" + "；".join(validation["errors"]), **validation})
     # A Mapping can be validated with an ad-hoc path in the builder. Persist that
     # path as a project source at publish time so the graph projection has an
     # explicit, enabled source to read afterwards.

@@ -22,10 +22,14 @@ class SemanticMapper:
         categories.name
     """
 
-    def __init__(self, mapping_dir: str | Path):
+    def __init__(self, mapping_dir: str | Path, allow_empty: bool = False):
         self.mapping_dir = Path(mapping_dir)
+        self.allow_empty = allow_empty
+        self.mappings: dict[str, dict[str, Any]] = {}
 
         if not self.mapping_dir.exists():
+            if allow_empty:
+                return
             raise FileNotFoundError(
                 f"Mapping directory not found: "
                 f"{self.mapping_dir}"
@@ -46,6 +50,8 @@ class SemanticMapper:
         )
 
         if not yaml_files:
+            if self.allow_empty:
+                return
             raise FileNotFoundError(
                 f"No YAML mapping found in: "
                 f"{self.mapping_dir}"

@@ -1,47 +1,12 @@
+import { useState } from 'react';
 import { NavLink } from 'react-router-dom';
 
-const linkStyle = ({ isActive }) => ({
-  display: 'block',
-  padding: '10px 16px',
-  borderRadius: 6,
-  textDecoration: 'none',
-  color: isActive ? '#185fa5' : '#444',
-  background: isActive ? '#e6f1fb' : 'transparent',
-  fontWeight: isActive ? 600 : 400,
-  fontSize: '14px',
-  marginBottom: '4px',
-});
-
 export default function Sidebar() {
-  return (
-    <div
-      style={{
-        width: '200px',
-        height: '100vh',
-        borderRight: '1px solid #eee',
-        padding: '20px 12px',
-        boxSizing: 'border-box',
-        flexShrink: 0,
-        background: '#fff',
-      }}
-    >
-      <div
-        style={{
-          fontWeight: 700,
-          fontSize: '15px',
-          padding: '0 4px 20px',
-        }}
-      >
-        Soga Knowledge
-      </div>
-
-      <NavLink to="/projects" end style={linkStyle}>
-        專案列表
-      </NavLink>
-
-      <NavLink to="/guide" style={linkStyle}>
-        使用教學
-      </NavLink>
-    </div>
-  );
+  const [collapsed, setCollapsed] = useState(false);
+  return <aside className={`sidebar ${collapsed ? 'collapsed' : ''}`} aria-label="全域導覽">
+    <div className="brand"><span className="brand-icon" aria-hidden="true">◇</span>{!collapsed && <span className="brand-name">Soga Knowledge</span>}</div>
+    <NavLink to="/projects" title="專案列表"><span aria-hidden="true">▦</span>{!collapsed && <span className="nav-label">專案列表</span>}</NavLink>
+    <NavLink to="/guide" title="使用教學"><span aria-hidden="true">?</span>{!collapsed && <span className="nav-label">使用教學</span>}</NavLink>
+    <div className="sidebar-footer"><button aria-label={collapsed ? '展開側欄' : '收合側欄'} onClick={() => setCollapsed(!collapsed)}>{collapsed ? '→' : '←'}</button>{!collapsed && <small style={{ display: 'block', marginTop: 16 }}>連接資料 · 理解關係</small>}</div>
+  </aside>;
 }

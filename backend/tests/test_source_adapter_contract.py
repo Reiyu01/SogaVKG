@@ -82,6 +82,8 @@ class SourceAdapterContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             mapper = self._mapper(Path(directory))
             adapter = MemoryPostgreSQLAdapter({"assets": [], "categories": []})
+            # This test exercises the field whitelist for an update-capable source.
+            adapter.supports_updates = True
             projection = GraphProjectionService(mapper, {"Asset": adapter, "Category": adapter})
             self.assertEqual(projection.editable_fields("Asset"), {"name", "quantity"})
             with self.assertRaises(ValueError):

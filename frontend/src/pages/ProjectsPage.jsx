@@ -1,52 +1,41 @@
-import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { apiUrl } from '../config';
+import { useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Empty, Loading, Notice, PageHeader } from '../ui';
+import { request, useResource } from '../api';
 
 export default function ProjectsPage() {
-  const [projects, setProjects] = useState([]);
+  const { data, loading, error, reload } = useResource('/builder/projects');
   const [name, setName] = useState('');
-  const [error, setError] = useState('');
-  const [isCreating, setIsCreating] = useState(false);
-  const [importLegacyMappings, setImportLegacyMappings] = useState(false);
-
-  const load = async () => {
-    const response = await fetch(apiUrl('/builder/projects'));
-    if (!response.ok) throw new Error('無法讀取專案列表');
-    const data = await response.json();
-    setProjects(data.projects || []);
-  };
-  useEffect(() => { load(); }, []);
-  const create = async () => {
-    if (!name.trim()) return;
-    setError('');
-    setIsCreating(true);
+  const [description, setDescription] = useState('');
+  const [search, setSearch] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [failure, setFailure] = useState('');
+  const pending = useRef(false);
+  const navigate = useNavigate();
+  async function create(event) {
+    event.preventDefault();
+    if (!name.trim() || pending.current) return;
+    pending.current = true; setCreating(true); setFailure('');
     try {
-      const res = await fetch(apiUrl('/builder/projects'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.trim(), import_legacy_mappings: importLegacyMappings }) });
-      if (!res.ok) {
-        const body = await res.json().catch(() => null);
-        throw new Error(body?.detail || '建立專案失敗');
-      }
-      const project = await res.json();
-      setProjects((items) => [project, ...items]);
-      setName('');
-      setImportLegacyMappings(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '建立專案失敗，請確認後端服務已啟動。');
-    } finally {
-      setIsCreating(false);
-    }
-  };
-
-  return <div style={{ flex: 1, minWidth: 0, overflowY: 'auto', padding: '32px 40px' }}>
-    <h2 style={{ marginTop: 0 }}>知識圖譜專案</h2>
-    <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
-      <input value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && create()} placeholder="新專案名稱" style={{ padding: '9px 11px', border: '1px solid #ddd', borderRadius: 7 }} />
-      <button type="button" onClick={create} disabled={isCreating} style={{ border: 0, borderRadius: 7, padding: '9px 14px', background: '#185fa5', color: '#fff', cursor: isCreating ? 'wait' : 'pointer', opacity: isCreating ? 0.7 : 1 }}>{isCreating ? '建立中…' : '建立專案'}</button>
-    </div>
-    <label style={{ display: 'block', marginBottom: 24, color: '#475467', fontSize: 14 }}><input type="checkbox" checked={importLegacyMappings} onChange={(e) => setImportLegacyMappings(e.target.checked)} /> 匯入既有的資產管理示範 Mapping</label>
-    {error && <p role="alert" style={{ marginTop: -16, marginBottom: 24, color: '#b42318' }}>{error}</p>}
-    {projects.length === 0 ? <p style={{ color: '#777' }}>尚無專案。建立第一個專案後即可加入資料來源與 Mapping。</p> : <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 16 }}>
-      {projects.map((project) => <div key={project.id} style={{ border: '1px solid #e5e7eb', borderRadius: 10, padding: 18 }}><h3 style={{ marginTop: 0 }}>{project.name}</h3><p style={{ minHeight: 20, color: '#777', fontSize: 13 }}>{project.description || '尚未設定描述'}</p><Link to={`/projects/${project.id}`}>進入專案</Link></div>)}
-    </div>}
-  </div>;
+      const project = await request('/builder/projects', { method: 'POST', body: JSON.stringify({ name: name.trim(), description: description.trim() || null }) });
+      navigate(`/projects/${project.id}`);
+    } catch (e) { setFailure(e.message); } finally { setCreating(false); pending.current = false; }
+  }
+  const projects = (data?.projects || []).filter((project) => `${project.name} ${project.description || ''}`.toLowerCase().includes(search.toLowerCase()));
+  return <main className="page">
+    <PageHeader eyebrow="WORKSPACE" title="知識專案" description="依你的資料與使用情境建立專案，連接來源、定義關係，再開始探索。" actions={<Link className="button" to="/guide">查看使用教學</Link>} />
+    <form className="card" onSubmit={create}>
+      <h3>建立專案</h3><div className="form-grid">
+        <label>專案名稱<input required maxLength={120} value={name} onChange={(event) => setName(event.target.value)} placeholder="輸入專案名稱" /></label>
+        <label>用途說明（選填）<input maxLength={500} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="這個專案要協助解答什麼問題？" /></label>
+      </div><div className="actions" style={{ marginTop: 16 }}><button className="primary" disabled={creating || !name.trim()}>{creating ? '建立中…' : '建立並進入專案'}</button><small>以空白模型開始，之後可套用範本。</small></div>
+      <Notice error={failure} />
+    </form>
+    <div className="row-between" style={{ marginTop: 28 }}><h2>我的專案 <small>({data?.projects?.length ?? 0})</small></h2><input aria-label="搜尋專案" placeholder="搜尋名稱或說明" value={search} onChange={(event) => setSearch(event.target.value)} /></div>
+    <Notice error={error} onRetry={reload} />
+    {loading ? <Loading /> : !error && (projects.length ? <div className="card-grid">{projects.map((project) => <article className="card" key={project.id}>
+      <div className="eyebrow">KNOWLEDGE PROJECT</div><h3>{project.name}</h3><p className="muted">{project.description || '尚未填寫用途說明'}</p>
+      <div className="row-between"><small>{new Date(project.created_at).toLocaleDateString()} 建立</small><Link to={`/projects/${project.id}`}>開啟專案 →</Link></div>
+    </article>)}</div> : <Empty title={search ? '沒有符合的專案' : '開始建立你的第一個專案'}>{search ? '試試其他搜尋字詞。' : '在上方填入名稱，即可建立獨立的資料工作空間。'}</Empty>)}
+  </main>;
 }

@@ -8,6 +8,7 @@ from app.adapters.source_adapter import SourceAdapter, quote_identifier
 
 
 class PostgreSQLSourceAdapter(SourceAdapter):
+    supports_updates = True
     source_type = "postgresql"
 
     def __init__(self, config: dict[str, Any]):

@@ -1,10 +1,44 @@
-import { useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { apiUrl } from '../config';
+import { Badge, Empty, Loading, Notice } from '../ui';
+import { invalidateProjectView, request, useResource } from '../api';
+import { modelDiff } from '../modelInsights';
+
 export default function MappingVersionsPage() {
-  const { projectId } = useParams(); const [versions, setVersions] = useState([]); const [selected, setSelected] = useState(null);
-  useEffect(() => { fetch(apiUrl(`/builder/projects/${projectId}/mapping-versions`)).then((r) => r.json()).then((d) => setVersions(d.versions || [])); }, [projectId]);
-  const open = async (version) => setSelected(await (await fetch(apiUrl(`/builder/projects/${projectId}/mapping-versions/${version}`))).json());
-  const restore = async () => { if (!window.confirm(`將 v${selected.version} 複製為目前草稿？目前未發布的草稿會被取代。`)) return; await fetch(apiUrl(`/builder/projects/${projectId}/mapping-versions/${selected.version}/restore`), { method: 'POST' }); window.alert(`已回復 v${selected.version} 為草稿。`); };
-  return <div style={{ padding: '32px 40px' }}><h2>Mapping 版本</h2>{versions.length === 0 ? <p style={{ color: '#777' }}>尚未發布版本。第一次成功建置時會建立 v1。</p> : <div>{versions.map((item) => <button key={item.id} onClick={() => open(item.version)} style={{ display: 'block', width: '100%', textAlign: 'left', margin: '8px 0', padding: 14, border: '1px solid #ddd', borderRadius: 8, background: '#fff' }}>v{item.version}　{item.created_at}</button>)}</div>}{selected && <><button onClick={restore} style={{ marginTop: 20, padding: '9px 14px', border: 0, borderRadius: 7, background: '#185fa5', color: '#fff' }}>回復 v{selected.version} 為草稿</button><pre style={{ marginTop: 12, padding: 16, background: '#f7f7f7', overflow: 'auto' }}>{JSON.stringify(selected.mappings, null, 2)}</pre></>}</div>;
+  const { projectId } = useParams();
+  const versions = useResource(`/builder/projects/${projectId}/mapping-versions`);
+  const current = useResource(`/builder/mappings?project_id=${projectId}`);
+  const alignments = useResource(`/builder/entity-alignments?project_id=${projectId}`);
+  const [selected, setSelected] = useState(null);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const requestNumber = useRef(0);
+  async function open(version) {
+    const number = ++requestNumber.current; setError(''); setSelected(null); setBusy(true);
+    try { const result = await request(`/builder/projects/${projectId}/mapping-versions/${version}`); if (number === requestNumber.current) setSelected(result); }
+    catch (e) { if (number === requestNumber.current) setError(e.message); }
+    finally { if (number === requestNumber.current) setBusy(false); }
+  }
+  const differences = selected ? modelDiff(current.data?.mappings, selected.mappings) : [];
+  async function restore() {
+    if (!window.confirm(`還原 v${selected.version} 的資料模型與概念對齊？目前已儲存設定與本機建置草稿將被取代，且會影響後續查詢。原始資料不會變更。`)) return;
+    setBusy(true); setError(''); setNotice('');
+    try {
+      await request(`/builder/projects/${projectId}/mapping-versions/${selected.version}/restore`, { method: 'POST' });
+      invalidateProjectView(projectId, { clearDraft: true }); current.reload(); alignments.reload();
+      setNotice(`已還原 v${selected.version}。請到「檢查與發布」檢查目前來源是否仍符合模型。`);
+    } catch (e) { setError(e.message); } finally { setBusy(false); }
+  }
+  return <section><h2>版本紀錄</h2><p className="muted">比較指定版本與目前設定，還原前確認資料類型、關係與概念對齊的影響。</p>
+    <Notice error={error || versions.error || current.error || alignments.error} onRetry={versions.error || current.error || alignments.error ? () => { versions.reload(); current.reload(); alignments.reload(); } : undefined} /><Notice>{notice}</Notice>
+    {versions.loading ? <Loading /> : versions.data?.versions?.length ? <div className="actions">{versions.data.versions.map((version) => <button disabled={busy} key={version.id} onClick={() => open(version.version)}>v{version.version} · {new Date(version.created_at).toLocaleString()}</button>)}</div> : <Empty title="尚無發布版本">在「檢查與發布」建立第一個模型版本。</Empty>}
+    {busy && <Loading text="正在處理版本…" />}
+    {selected && <section className="card" style={{ marginTop: 22 }}><div className="row-between"><h3>還原 v{selected.version} 的變更預覽</h3><Badge>{differences.length} 個資料類型異動</Badge></div>
+      {current.loading || alignments.loading ? <Loading /> : <><div className="table-scroll"><table><thead><tr><th>資料類型</th><th>異動</th><th>範圍</th></tr></thead><tbody>{differences.map((item) => <tr key={item.entity}><td>{item.entity}</td><td>{item.change}</td><td>{item.details || '整個資料類型'}</td></tr>)}</tbody></table></div>{!differences.length && <p className="muted">資料類型與欄位設定相同。</p>}
+        <p className="muted" style={{ marginTop: 16 }}>概念對齊將從目前 {alignments.data?.alignments?.length ?? 0} 筆，替換為此版本的 {selected.entity_alignments?.length ?? 0} 筆。</p>
+        <details><summary>檢視版本完整內容</summary><pre>{JSON.stringify({ mappings: selected.mappings, identity_mappings: selected.entity_alignments }, null, 2)}</pre></details>
+        <button style={{ marginTop: 18 }} className="primary" disabled={busy || !!current.error || !!alignments.error} onClick={restore}>還原此版本設定</button></>}
+    </section>}
+  </section>;
 }
