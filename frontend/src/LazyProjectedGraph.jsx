@@ -157,9 +157,7 @@ function LazyProjectedGraph({ projectId }) {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [projectId, tableEntity, tableOpen, keyword]);
 
-  async function click(_, node) {
-    if (tableOpen) { setTableEntity(node.data.entity); setKeyword(''); }
-    if (node.data.kind !== 'entity') setSelected(node);
+  async function expandNode(node) {
     if (expanding.current.has(node.id)) return;
     expanding.current.add(node.id); setError(''); setStatus(`正在展開 ${node.data.displayName}…`);
     const params = new URLSearchParams({ project_id: projectId, entity: node.data.entity });
@@ -179,6 +177,11 @@ function LazyProjectedGraph({ projectId }) {
     } catch (e) { if (e.name !== 'AbortError') setError(e.message); }
     finally { expanding.current.delete(node.id); }
   }
+  async function click(_, node) {
+    if (tableOpen) { setTableEntity(node.data.entity); setKeyword(''); }
+    if (node.data.kind !== 'entity') setSelected(node);
+    await expandNode(node);
+  }
   async function searchGraph(event) {
     event?.preventDefault();
     const query = graphSearch.trim();
@@ -193,18 +196,21 @@ function LazyProjectedGraph({ projectId }) {
     } catch (e) { setSearchResults([]); setSearchMessage(e.message); }
     finally { setSearchBusy(false); }
   }
-  function openSearchResult(result) {
+  async function openSearchResult(result) {
     const existing = nodes.find((node) => node.id === result.id);
     if (existing) {
       flow?.setCenter(existing.position.x + 105, existing.position.y + 45, { zoom: 1.2, duration: 500 });
       setNodes((current) => current.map((node) => node.id === result.id ? { ...node, style: { ...node.style, border: '3px solid #e17b16', boxShadow: '0 0 0 5px #fce6cb' } } : node));
+      setSelected(existing);
+      await expandNode(existing);
       return;
     }
     const position = { x: 90 + (nodes.length % 4) * 245, y: 80 + Math.floor(nodes.length / 4) * 150 };
     const item = displayNode({ id: result.id, position, data: { ...result, kind: 'record', displayName: result.label, sourceName: metadata[result.entity]?.name }, style: { width: 210, border: '3px solid #e17b16', boxShadow: '0 0 0 5px #fce6cb', borderRadius: 10, background: '#fff' } });
     setNodes((current) => current.some((node) => node.id === item.id) ? current : [...current, item]);
-    setStatus(`已將搜尋到的 ${result.entity} 實例加入圖譜；點擊節點可展開關聯。`);
+    setSelected(item);
     flow?.setCenter(position.x + 105, position.y + 45, { zoom: 1.2, duration: 500 });
+    await expandNode(item);
   }
   function arrange(kind) {
     setActiveLayout(kind);

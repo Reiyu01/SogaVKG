@@ -48,6 +48,12 @@ class GoogleSheetsSourceAdapterTests(unittest.TestCase):
     def test_finds_numeric_key_when_graph_url_passes_it_as_string(self):
         self.assertEqual(self.adapter.find_rows("Assets", "id", "1", 1)[0]["name"], "Camera")
 
+    def test_finds_integer_looking_float_key_when_graph_url_passes_it_as_string(self):
+        sheet = FakeWorksheet("Links", ["record_id"], [{"record_id": 184.0}])
+        adapter = GoogleSheetsSourceAdapter({"spreadsheet_id": "sheet-id", "credential_ref": "ref"}, FakeSpreadsheet([sheet]))
+
+        self.assertEqual(adapter.find_rows("Links", "record_id", "184", 1), [{"record_id": 184.0}])
+
     def test_ignores_trailing_blank_header_cells(self):
         sheet = FakeWorksheet("Links", ["name", "url", "", ""], [{"name": "Portal", "url": "https://example.test"}])
         adapter = GoogleSheetsSourceAdapter({"spreadsheet_id": "sheet-id", "credential_ref": "ref"}, FakeSpreadsheet([sheet]))

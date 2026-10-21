@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from decimal import Decimal, InvalidOperation
 from datetime import date, datetime, time as datetime_time
 from io import BytesIO
 from collections import Counter
@@ -301,11 +302,27 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
             # numeric sheet values into strings (e.g. 1 -> "1"). Compare
             # their textual forms as a fallback so the original row can still
             # be located when a node is expanded or edited.
-            rows = [
-                row for row in rows
-                if row.get(column) == value
-                or (row.get(column) is not None and value is not None and str(row.get(column)) == str(value))
-            ]
+            def same_key(candidate: Any) -> bool:
+                if candidate == value:
+                    return True
+                if candidate is None or value is None:
+                    return False
+                if str(candidate).strip() == str(value).strip():
+                    return True
+                # Sheets may return an integer-looking numeric cell as 184.0,
+                # while the graph URL carries its ID as the string "184".
+                numeric = (int, float, Decimal)
+                if isinstance(candidate, bool) or isinstance(value, bool):
+                    return False
+                if isinstance(candidate, numeric) != isinstance(value, numeric):
+                    try:
+                        left, right = Decimal(str(candidate).strip()), Decimal(str(value).strip())
+                        return left.is_finite() and right.is_finite() and left == right
+                    except (InvalidOperation, ValueError):
+                        return False
+                return False
+
+            rows = [row for row in rows if same_key(row.get(column))]
         return rows[:limit]
 
     def duplicate_keys(self, table: str, primary_key: str) -> dict[str, Any]:

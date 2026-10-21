@@ -140,37 +140,54 @@ class GraphProjectionService:
         return {"nodes": results, "count": len(results), "limit": limit}
 
     def neighbors(self, entity: str, source_id: str, limit: int = 20) -> dict[str, Any]:
-        """Expand the outgoing Mapping relations for one selected data node."""
+        """Expand both incoming and outgoing Mapping relations for a data node."""
         mapping = self.mapper.get_entity(entity)
         primary_key = self._primary_key(mapping)
         table = self._mapping_table(mapping)
         if not table:
             raise ValueError(f"{entity} has no source table")
-        nodes: list[dict[str, Any]] = []
-        edges: list[dict[str, Any]] = []
+        nodes: dict[str, dict[str, Any]] = {}
+        edges: dict[str, dict[str, Any]] = {}
         rows = self.source_for_entity(entity).find_rows(table, primary_key, source_id, limit=1)
         if not rows:
             raise ValueError(f"{entity} record {source_id!r} was not found")
         source = rows[0]
         source_node = self._node_id(entity, source[primary_key])
-        for relation_name, relation in self._relations(entity, mapping).items():
+
+        def add_relation(row: dict[str, Any], row_entity: str, relation_name: str, relation: dict[str, Any], *, outgoing: bool) -> None:
             target_entity = relation.get("target", {}).get("entity")
             if target_entity not in self.mapper.mappings:
-                continue
+                return
             foreign_key = relation.get("ingestion", {}).get("foreign_key")
+            if not foreign_key:
+                return
+            other_entity = target_entity if outgoing else row_entity
+            other_mapping = self.mapper.get_entity(other_entity)
             target_mapping = self.mapper.get_entity(target_entity)
             target_key = relation.get("ingestion", {}).get("target_key") or self._primary_key(target_mapping)
-            value = source.get(foreign_key)
-            if value is None:
-                continue
-            target_table = self._mapping_table(target_mapping)
-            target_rows = self.source_for_entity(target_entity).find_rows(target_table, target_key, value, max(1, min(limit, 300)))
-            for target_row in target_rows:
-                target_node = self._as_node(target_entity, target_mapping, target_row)
-                nodes.append(target_node)
-                edge_id = f"{source_node}:{relation_name}:{target_node['id']}"
-                edges.append({"id": edge_id, "source": source_node, "target": target_node["id"], "type": relation.get("label") or relation_name})
-        return {"nodes": nodes, "edges": edges}
+            match_value = row.get(foreign_key) if outgoing else source.get(target_key)
+            if match_value is None:
+                return
+            other_table = self._mapping_table(other_mapping)
+            matched_rows = self.source_for_entity(other_entity).find_rows(other_table, target_key if outgoing else foreign_key, match_value, max(1, min(limit, 300)))
+            for matched in matched_rows:
+                other_node = self._as_node(other_entity, other_mapping, matched)
+                nodes[other_node["id"]] = other_node
+                if outgoing:
+                    edge_source, edge_target = source_node, other_node["id"]
+                else:
+                    edge_source = self._node_id(row_entity, matched[self._primary_key(self.mapper.get_entity(row_entity))])
+                    edge_target = source_node
+                edge_id = f"{edge_source}:{relation_name}:{edge_target}"
+                edges[edge_id] = {"id": edge_id, "source": edge_source, "target": edge_target, "type": relation.get("label") or relation_name}
+
+        for relation_name, relation in self._relations(entity, mapping).items():
+            add_relation(source, entity, relation_name, relation, outgoing=True)
+        for upstream_entity, upstream_mapping in self.mapper.mappings.items():
+            for relation_name, relation in self._relations(upstream_entity, upstream_mapping).items():
+                if relation.get("target", {}).get("entity") == entity:
+                    add_relation(source, upstream_entity, relation_name, relation, outgoing=False)
+        return {"nodes": list(nodes.values()), "edges": list(edges.values())}
 
     def project(self, limit: int = 120) -> dict[str, Any]:
         limit = max(1, min(limit, 300))

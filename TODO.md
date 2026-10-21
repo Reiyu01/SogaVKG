@@ -103,6 +103,11 @@
   - [ ] Search by mapped searchable fields and show the Entity, source, and identifying values in results.
   - [ ] Focus/highlight an already loaded node or fetch and add it to the graph when it is not loaded.
   - [ ] Let users expand the selected instance's mapped relationships on demand, with bounded results to preserve graph responsiveness.
+- [ ] Unify searchable-field behavior across graph instance search and AI query filters.
+  - [ ] Treat missing `searchable` in existing mappings as enabled by default; persist explicit `searchable: true/false` when a Mapping is saved, and generate new properties as searchable by default.
+  - [ ] Reject AI-proposed filters on fields with `searchable: false`; keep mapped relation-key handoffs available internally without exposing them as general AI filters.
+  - [ ] Apply the same searchable-field allowlist to graph and instance-list search; do not fall back to searching every property when no searchable fields are configured.
+  - [ ] Start with type-aware matching (text contains; numeric/date/identifier exact matching) and revisit explicit per-field modes if range or richer search behavior is needed.
 
 
 ## Project model
