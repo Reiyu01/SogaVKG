@@ -68,6 +68,17 @@ class PostgreSQLSourceAdapter(SourceAdapter):
         with self._connection() as connection, connection.cursor() as cursor:
             cursor.execute(sql, params); return cursor.fetchall()
 
+    def search_rows(self, table: str, columns: set[str], keyword: str, limit: int = 20) -> list[dict[str, Any]]:
+        available = self.table_columns(table)
+        if not columns or not columns <= available or limit < 1 or limit > 100:
+            raise ValueError("Invalid graph search columns or limit")
+        terms = " OR ".join(f"CAST({quote_identifier(column)} AS TEXT) ILIKE %s" for column in sorted(columns))
+        params = [f"%{keyword}%" for _ in columns]
+        params.append(limit)
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute(f"SELECT * FROM {quote_identifier(table)} WHERE {terms} LIMIT %s", params)
+            return cursor.fetchall()
+
     def values(self, table: str, column: str) -> set[Any]:
         with self._connection() as connection, connection.cursor() as cursor:
             cursor.execute(f"SELECT {quote_identifier(column)} AS value FROM {quote_identifier(table)}"); return {item["value"] for item in cursor.fetchall()}

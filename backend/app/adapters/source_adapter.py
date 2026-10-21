@@ -44,6 +44,14 @@ class SourceAdapter(ABC):
             rows = [{column: row.get(column) for column in columns} for row in rows]
         return rows[:limit]
 
+    def search_rows(self, table: str, columns: set[str], keyword: str, limit: int = 20) -> list[dict[str, Any]]:
+        """Bounded case-insensitive search over explicitly mapped columns."""
+        if not columns or limit < 1 or limit > 100:
+            return []
+        needle = keyword.casefold()
+        rows = self.read_rows(table)
+        return [row for row in rows if any(needle in str(row.get(column, "")).casefold() for column in columns)][:limit]
+
     def update_row(self, table: str, primary_key: str, key_value: Any, changes: dict[str, Any], expected: dict[str, Any] | None = None) -> dict[str, Any]:
         """Update one mapped source row; unsupported sources remain read-only."""
         raise NotImplementedError(f"{self.source_type} source does not support graph editing")
@@ -104,6 +112,16 @@ class SQLiteSourceAdapter(SourceAdapter):
         sql += " LIMIT ?"; params.append(limit)
         with self._connection() as connection:
             return [dict(row) for row in connection.execute(sql, params)]
+
+    def search_rows(self, table: str, columns: set[str], keyword: str, limit: int = 20) -> list[dict[str, Any]]:
+        available = self.table_columns(table)
+        if not columns or not columns <= available or limit < 1 or limit > 100:
+            raise ValueError("Invalid graph search columns or limit")
+        terms = " OR ".join(f"CAST({quote_identifier(column)} AS TEXT) LIKE ?" for column in sorted(columns))
+        params = [f"%{keyword}%" for _ in columns]
+        params.append(limit)
+        with self._connection() as connection:
+            return [dict(row) for row in connection.execute(f"SELECT * FROM {quote_identifier(table)} WHERE {terms} LIMIT ?", params)]
 
     def values(self, table: str, column: str) -> set[Any]:
         with self._connection() as connection:

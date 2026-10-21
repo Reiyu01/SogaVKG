@@ -12,13 +12,21 @@ properties:
   編號:
     column: 編號
     type: string
+    searchable: true
+    fulltext: true
   project_id:
     column: project_id
     type: number
+    searchable: true
+    fulltext: true
   模型:
     column: 模型
     type: string
+    searchable: true
+    fulltext: true
   路由:
     column: 路由
     type: string
+    searchable: true
+    fulltext: true
 relations: {}

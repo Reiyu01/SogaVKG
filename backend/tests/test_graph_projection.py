@@ -8,6 +8,21 @@ from app.services.graph_projection import GraphProjectionService
 
 
 class GraphProjectionTests(unittest.TestCase):
+    def test_search_finds_searchable_instances_not_in_initial_projection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); database = root / "source.db"; mappings = root / "mappings"; mappings.mkdir()
+            (mappings / "asset.yaml").write_text("entity: Asset\ningestion: {source_table: assets, primary_key: id}\nproperties: {name: {column: name, searchable: true}}\n", encoding="utf-8")
+            with sqlite3.connect(database) as connection:
+                connection.execute("CREATE TABLE assets (id INTEGER PRIMARY KEY, name TEXT)")
+                connection.executemany("INSERT INTO assets VALUES (?, ?)", [(index, f"Asset {index}") for index in range(1, 31)])
+                connection.execute("UPDATE assets SET name = 'ESP32-CAM' WHERE id = 30")
+            projection = GraphProjectionService(SemanticMapper(mappings), database)
+
+            result = projection.search("ESP32")
+
+            self.assertEqual(result["count"], 1)
+            self.assertEqual(result["nodes"][0]["id"], "Asset:30")
+
     def test_projects_relation_defined_in_mapping_yaml(self):
         with tempfile.TemporaryDirectory() as directory:
             root, mappings = Path(directory), Path(directory) / "mappings"

@@ -12,24 +12,38 @@ properties:
   新路徑(分類邏輯，可任意深度):
     column: 新路徑(分類邏輯，可任意深度)
     type: string
+    searchable: true
+    fulltext: true
   原始項目名稱:
     column: 原始項目名稱
     type: string
+    searchable: true
+    fulltext: true
   常用:
     column: 常用
     type: string
+    searchable: true
+    fulltext: true
   資料夾網址:
     column: 資料夾網址
     type: string
+    searchable: true
+    fulltext: true
   備註／需確認事項:
     column: 備註／需確認事項
     type: string
+    searchable: true
+    fulltext: true
   原始路徑(本機G槽):
     column: 原始路徑(本機G槽)
     type: string
+    searchable: true
+    fulltext: true
   原始所在硬碟:
     column: 原始所在硬碟
     type: string
+    searchable: true
+    fulltext: true
 relations:
   related_to:
     label: 相關詳細資料

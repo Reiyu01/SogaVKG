@@ -95,6 +95,11 @@ function LazyProjectedGraph({ projectId }) {
   const [reload, setReload] = useState(0);
   const [revision, setRevision] = useState('');
   const [metadata, setMetadata] = useState({});
+  const [graphSearch, setGraphSearch] = useState('');
+  const [searchEntity, setSearchEntity] = useState('');
+  const [searchResults, setSearchResults] = useState([]);
+  const [searchBusy, setSearchBusy] = useState(false);
+  const [searchMessage, setSearchMessage] = useState('');
   const snapshot = useRef(null);
   const expanding = useRef(new Set());
   const lifecycle = useRef(null);
@@ -174,6 +179,33 @@ function LazyProjectedGraph({ projectId }) {
     } catch (e) { if (e.name !== 'AbortError') setError(e.message); }
     finally { expanding.current.delete(node.id); }
   }
+  async function searchGraph(event) {
+    event?.preventDefault();
+    const query = graphSearch.trim();
+    if (query.length < 2) { setSearchMessage('請輸入至少 2 個字元。'); setSearchResults([]); return; }
+    setSearchBusy(true); setSearchMessage('');
+    try {
+      const params = new URLSearchParams({ project_id: projectId, keyword: query, limit: '30' });
+      if (searchEntity) params.set('entity', searchEntity);
+      const result = await request(`/query/graph/projection/search?${params}`);
+      setSearchResults(result.nodes || []);
+      setSearchMessage(result.nodes?.length ? `找到 ${result.nodes.length} 筆；選取結果可載入並定位到圖譜。` : '沒有符合的實例；確認欄位已勾選「允許搜尋」，或試試其他關鍵字。');
+    } catch (e) { setSearchResults([]); setSearchMessage(e.message); }
+    finally { setSearchBusy(false); }
+  }
+  function openSearchResult(result) {
+    const existing = nodes.find((node) => node.id === result.id);
+    if (existing) {
+      flow?.setCenter(existing.position.x + 105, existing.position.y + 45, { zoom: 1.2, duration: 500 });
+      setNodes((current) => current.map((node) => node.id === result.id ? { ...node, style: { ...node.style, border: '3px solid #e17b16', boxShadow: '0 0 0 5px #fce6cb' } } : node));
+      return;
+    }
+    const position = { x: 90 + (nodes.length % 4) * 245, y: 80 + Math.floor(nodes.length / 4) * 150 };
+    const item = displayNode({ id: result.id, position, data: { ...result, kind: 'record', displayName: result.label, sourceName: metadata[result.entity]?.name }, style: { width: 210, border: '3px solid #e17b16', boxShadow: '0 0 0 5px #fce6cb', borderRadius: 10, background: '#fff' } });
+    setNodes((current) => current.some((node) => node.id === item.id) ? current : [...current, item]);
+    setStatus(`已將搜尋到的 ${result.entity} 實例加入圖譜；點擊節點可展開關聯。`);
+    flow?.setCenter(position.x + 105, position.y + 45, { zoom: 1.2, duration: 500 });
+  }
   function arrange(kind) {
     setActiveLayout(kind);
     setNodes((current) => current.map((node, index) => {
@@ -202,6 +234,13 @@ function LazyProjectedGraph({ projectId }) {
         <button onClick={() => { setTableOpen(!tableOpen); if (!tableEntity) setTableEntity(nodes[0]?.data.entity || ''); }}>實例列表</button><button onClick={() => flow?.fitView({ padding: .25 })}>適合視窗</button><button onClick={reset}>重新載入</button>
       </div></div>
       <div className="row-between" style={{ marginTop: 8 }}><small role="status">{status}</small><div className="actions"><select aria-label="定位節點" value={locate} onChange={(event) => { setLocate(event.target.value); const node = nodes.find((item) => item.id === event.target.value); if (node) flow?.fitView({ nodes: [node], maxZoom: 1.3, padding: .5 }); }}><option value="">定位節點…</option>{nodes.map((node) => <option key={node.id} value={node.id}>{node.data.displayName} · {node.data.entity}</option>)}</select></div></div>
+      <form onSubmit={searchGraph} className="actions" style={{ marginTop: 10, alignItems: 'center' }} aria-label="搜尋圖譜實例">
+        <input aria-label="搜尋圖譜實例" placeholder="搜尋未載入的實例…" value={graphSearch} onChange={(event) => setGraphSearch(event.target.value)} />
+        <select aria-label="搜尋資料類型" value={searchEntity} onChange={(event) => setSearchEntity(event.target.value)}><option value="">所有資料類型</option>{Object.keys(metadata).map((entity) => <option key={entity} value={entity}>{entity}</option>)}</select>
+        <button type="submit" disabled={searchBusy}>{searchBusy ? '搜尋中…' : '搜尋圖譜'}</button>
+        {searchMessage && <small role="status">{searchMessage}</small>}
+      </form>
+      {!!searchResults.length && <div className="actions" style={{ marginTop: 8, flexWrap: 'wrap' }} aria-label="圖譜搜尋結果">{searchResults.map((item) => <button type="button" key={item.id} onClick={() => openSearchResult(item)} title={`${item.entity} · ${item.source_id}`}>{item.label} <small>· {item.entity}</small></button>)}</div>}
       <div className="actions" aria-label="來源圖例" style={{ marginTop: 7 }}>{[...new Map(Object.values(metadata).map((item) => [item.name, item])).values()].map((item) => <small key={item.name}><span style={{ color: item.color }}>●</span> {item.name}</small>)}</div>
       {error && <Notice error={error} onRetry={reset} />}
     </div>

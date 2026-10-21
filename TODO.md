@@ -22,6 +22,7 @@
 ## Phase 2 — Reliable ingestion for daily use
 
 - [x] Validate Mapping fields, keys, and relationship targets before a build starts.
+- [ ] Add source-scoped Mapping validation while editing, so adding a source does not require revalidating unrelated sources at every wizard step; retain full-project validation before publish.
 - [x] Preview entities, relationships, and expected row counts before a build.
 - [x] Support full rebuild and safe incremental ingestion.
 - [x] Report incremental created, updated, unchanged, and skipped node counts.
@@ -95,6 +96,13 @@
 ## Project isolation before production
 
 - [ ] Enforce per-project source access controls and archival policies.
+
+## Graph exploration
+
+- [ ] Add instance search to the graph page so users can find nodes beyond the initial preview limit and open the selected instance in the graph.
+  - [ ] Search by mapped searchable fields and show the Entity, source, and identifying values in results.
+  - [ ] Focus/highlight an already loaded node or fetch and add it to the graph when it is not loaded.
+  - [ ] Let users expand the selected instance's mapped relationships on demand, with bounded results to preserve graph responsiveness.
 
 
 ## Project model

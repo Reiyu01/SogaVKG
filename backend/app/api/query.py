@@ -253,6 +253,14 @@ def get_projection_records(project_id: str, entity: str, limit: int = 50, keywor
         raise HTTPException(status_code=400, detail=f"Could not read mapped records: {error}") from error
 
 
+@router.get("/graph/projection/search")
+def search_projection_nodes(project_id: str, keyword: str, entity: str | None = None, limit: int = 30):
+    try:
+        return get_projection_service(project_id).search(keyword, entity, limit)
+    except (sqlite3.Error, ValueError, KeyError) as error:
+        raise HTTPException(status_code=400, detail=f"Could not search graph instances: {error}") from error
+
+
 @router.patch("/graph/projection/records/{entity}")
 def update_projection_record(entity: str, request: GraphRecordUpdateRequest, project_id: str):
     if not request.changes or set(request.expected) != set(request.changes):

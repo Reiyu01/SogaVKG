@@ -112,6 +112,33 @@ class GraphProjectionService:
         rows = self._rows(self.source_for_entity(entity), mapping, max(1, min(limit, 30)))
         return {"nodes": [self._as_node(entity, mapping, row) for row in rows], "edges": []}
 
+    def search(self, keyword: str, entity: str | None = None, limit: int = 30) -> dict[str, Any]:
+        """Find mapped instances outside the initially projected graph window."""
+        keyword = keyword.strip()
+        if len(keyword) < 2:
+            raise ValueError("Search keyword must contain at least 2 characters")
+        if not 1 <= limit <= 100:
+            raise ValueError("Search limit must be between 1 and 100")
+        entities = [entity] if entity else list(self.mapper.mappings)
+        results = []
+        per_entity = min(10, limit)
+        for name in entities:
+            mapping = self.mapper.get_entity(name)
+            properties = mapping.get("properties", {})
+            searchable = {
+                definition.get("column") for definition in properties.values()
+                if (definition.get("searchable") or definition.get("fulltext")) and definition.get("column")
+            }
+            if not searchable:
+                continue
+            rows = self.source_for_entity(name).search_rows(self._mapping_table(mapping), searchable, keyword, per_entity)
+            for row in rows:
+                if row.get(self._primary_key(mapping)) is not None:
+                    results.append(self._as_node(name, mapping, row))
+                    if len(results) >= limit:
+                        return {"nodes": results, "count": len(results), "limit": limit}
+        return {"nodes": results, "count": len(results), "limit": limit}
+
     def neighbors(self, entity: str, source_id: str, limit: int = 20) -> dict[str, Any]:
         """Expand the outgoing Mapping relations for one selected data node."""
         mapping = self.mapper.get_entity(entity)

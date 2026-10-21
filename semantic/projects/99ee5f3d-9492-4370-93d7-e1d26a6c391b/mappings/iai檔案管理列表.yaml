@@ -12,25 +12,41 @@ properties:
   project_id:
     column: prorject_id
     type: number
+    searchable: true
+    fulltext: true
   名稱:
     column: 名稱
     type: string
+    searchable: true
+    fulltext: true
   連結網址:
     column: 連結網址
     type: string
+    searchable: true
+    fulltext: true
   分類:
     column: 分類
     type: string
+    searchable: true
+    fulltext: true
   更新日期:
     column: 更新日期
     type: string
+    searchable: true
+    fulltext: true
   人員:
     column: 人員
     type: string
+    searchable: true
+    fulltext: true
   狀態:
     column: 狀態
     type: string
+    searchable: true
+    fulltext: true
   說明:
     column: 說明
     type: string
+    searchable: true
+    fulltext: true
 relations: {}
