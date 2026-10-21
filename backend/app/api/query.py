@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 import logging
 import os
@@ -23,12 +23,14 @@ from app.services.source_resolution import resolve_entity_source_adapters
 from app.services.mapping_relations import mapping_relations, migrate_legacy_relations, represented_legacy_relation_ids
 from app.services.mapping_service import MappingService
 from app.repositories.platform_state import PlatformStateRepository
+from app.api.auth import authenticate_project_api_key
 
 
 router = APIRouter(
     prefix="/query",
     tags=["Semantic Query"],
 )
+external_router = APIRouter(prefix="/api/v1", tags=["External API"])
 
 
 print(f"[API] Mapping Dir = {MAPPING_DIR}")
@@ -135,6 +137,11 @@ class NLQueryRequest(BaseModel):
     expand_identity_mappings: bool = False
 
 
+class ExternalNLQueryRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    expand_identity_mappings: bool = False
+
+
 class GraphRecordUpdateRequest(BaseModel):
     source_id: Any
     changes: dict[str, Any]
@@ -148,6 +155,15 @@ def ask(
     started = monotonic()
     response = get_nl_graph(request.project_id).run(request.question, request.expand_identity_mappings)
     audit_query(request.project_id, "ai", started, response)
+    return response
+
+
+@external_router.post("/projects/{project_id}/query")
+def external_ai_query(project_id: str, body: ExternalNLQueryRequest, request: Request):
+    authenticate_project_api_key(request, project_id, "query:ai")
+    started = monotonic()
+    response = get_nl_graph(project_id).run(body.question, body.expand_identity_mappings)
+    audit_query(project_id, "external_ai", started, response)
     return response
 
 

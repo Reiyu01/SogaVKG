@@ -52,6 +52,14 @@ class SourceAdapter(ABC):
         rows = self.read_rows(table)
         return [row for row in rows if any(needle in str(row.get(column, "")).casefold() for column in columns)][:limit]
 
+    def count_rows(self, table: str, *, primary_key: str, filters: list[dict[str, Any]] | None = None, key_column: str | None = None, keys: set[Any] | None = None) -> int:
+        """Count valid mapped records; SQL adapters should push this down."""
+        rows = self.read_rows(table)
+        if key_column is not None and keys is not None:
+            rows = [row for row in rows if row.get(key_column) in keys]
+        rows = [row for row in rows if row.get(primary_key) is not None and str(row[primary_key]).strip()]
+        return sum(1 for row in rows if all(_matches_source_filter(row.get(item["column"]), item["operator"], item.get("value")) for item in (filters or [])))
+
     def update_row(self, table: str, primary_key: str, key_value: Any, changes: dict[str, Any], expected: dict[str, Any] | None = None) -> dict[str, Any]:
         """Update one mapped source row; unsupported sources remain read-only."""
         raise NotImplementedError(f"{self.source_type} source does not support graph editing")
@@ -59,6 +67,39 @@ class SourceAdapter(ABC):
 
 def quote_identifier(value: str) -> str:
     return '"' + value.replace('"', '""') + '"'
+
+
+def _matches_source_filter(value: Any, operator: str, expected: Any) -> bool:
+    if operator == "=":
+        return value == expected
+    if operator == "!=":
+        return value != expected
+    if operator == "IN":
+        return isinstance(expected, list) and value in expected
+    if operator == "LIKE":
+        return str(expected).replace("%", "").casefold() in str(value or "").casefold()
+    if value is None: return False
+    if operator == ">": return value > expected
+    if operator == ">=": return value >= expected
+    if operator == "<": return value < expected
+    if operator == "<=": return value <= expected
+    raise ValueError(f"Unsupported count filter operator: {operator}")
+
+
+def sql_filter_clause(column: str, operator: str, expected: Any, placeholder: str) -> tuple[str, list[Any]]:
+    """Compile one already-validated Mapping filter to parameterized SQL."""
+    identifier = quote_identifier(column)
+    if operator == "IN":
+        if not isinstance(expected, list) or not expected:
+            return "1 = 0", []
+        return f"{identifier} IN ({', '.join(placeholder for _ in expected)})", expected
+    if operator == "LIKE":
+        needle = str(expected).replace("%", "")
+        needle = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return f"LOWER(CAST({identifier} AS TEXT)) LIKE LOWER({placeholder}) ESCAPE '\\'", [f"%{needle}%"]
+    if operator not in {"=", "!=", ">", ">=", "<", "<="}:
+        raise ValueError(f"Unsupported count filter operator: {operator}")
+    return f"{identifier} {operator} {placeholder}", [expected]
 
 
 class SQLiteSourceAdapter(SourceAdapter):
@@ -112,6 +153,26 @@ class SQLiteSourceAdapter(SourceAdapter):
         sql += " LIMIT ?"; params.append(limit)
         with self._connection() as connection:
             return [dict(row) for row in connection.execute(sql, params)]
+
+    def count_rows(self, table: str, *, primary_key: str, filters: list[dict[str, Any]] | None = None, key_column: str | None = None, keys: set[Any] | None = None) -> int:
+        available = self.table_columns(table)
+        if primary_key not in available or any(item["column"] not in available for item in (filters or [])):
+            raise ValueError("Invalid count table or Mapping column")
+        if key_column is not None and key_column not in available:
+            raise ValueError("Invalid count handoff key column")
+        if key_column is not None and keys is not None and not keys:
+            return 0
+        clauses = [f"{quote_identifier(primary_key)} IS NOT NULL", f"TRIM(CAST({quote_identifier(primary_key)} AS TEXT)) <> ''"]
+        params: list[Any] = []
+        if key_column is not None and keys is not None:
+            clauses.append(f"{quote_identifier(key_column)} IN ({', '.join('?' for _ in keys)})")
+            params.extend(keys)
+        for item in filters or []:
+            clause, values = sql_filter_clause(item["column"], item["operator"], item.get("value"), "?")
+            clauses.append(clause); params.extend(values)
+        sql = f"SELECT COUNT(*) FROM {quote_identifier(table)} WHERE {' AND '.join(clauses)}"
+        with self._connection() as connection:
+            return int(connection.execute(sql, params).fetchone()[0])
 
     def search_rows(self, table: str, columns: set[str], keyword: str, limit: int = 20) -> list[dict[str, Any]]:
         available = self.table_columns(table)

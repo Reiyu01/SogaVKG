@@ -30,6 +30,10 @@ def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def api_key_digest(token: str) -> str:
+    return _token_hash(token)
+
+
 def _password_hash(password: str, salt: bytes | None = None) -> str:
     salt = salt or secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 310_000)
@@ -89,6 +93,11 @@ class ProjectMemberRequest(BaseModel):
 
 class PasswordReset(BaseModel):
     password: str = Field(min_length=12, max_length=256)
+
+
+class APIKeyRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    expires_in_days: int = Field(default=90, ge=1, le=365)
 
 
 def _issue_session(user: dict) -> JSONResponse:
@@ -190,9 +199,76 @@ def reset_password(user_id: str, body: PasswordReset, request: Request):
     return {"status": "password_reset", "sessions_revoked": True}
 
 
+def _require_project_user(request: Request, project_id: str) -> dict:
+    user = current_user(request)
+    if not user:
+        raise HTTPException(401, "請先登入")
+    if not state.get_project(project_id):
+        raise HTTPException(404, "專案不存在")
+    if user["role"] != "admin" and not state.project_access(project_id, user["id"]):
+        raise HTTPException(403, "只有專案成員可以管理此專案的 API Key")
+    return user
+
+
+@router.post("/projects/{project_id}/api-keys")
+def create_project_api_key(project_id: str, body: APIKeyRequest, request: Request):
+    user = _require_project_user(request, project_id)
+    token = "svkg_" + secrets.token_urlsafe(32)
+    now = _now()
+    key = {
+        "id": str(uuid.uuid4()), "token_hash": _token_hash(token), "token_prefix": token[:12],
+        "user_id": user["id"], "project_id": project_id, "name": body.name.strip(),
+        "scopes": ["query:ai"], "created_at": now.isoformat(),
+        "expires_at": (now + timedelta(days=body.expires_in_days)).isoformat(),
+    }
+    if not key["name"]:
+        raise HTTPException(400, "API Key 名稱不可空白")
+    state.create_api_key(key)
+    return {"api_key": token, "key": {key_name: key[key_name] for key_name in ("id", "token_prefix", "project_id", "name", "scopes", "created_at", "expires_at")}}
+
+
+@router.get("/projects/{project_id}/api-keys")
+def list_project_api_keys(project_id: str, request: Request):
+    user = _require_project_user(request, project_id)
+    return {"api_keys": state.list_api_keys(project_id, user["id"])}
+
+
+@router.delete("/projects/{project_id}/api-keys/{key_id}")
+def revoke_project_api_key(project_id: str, key_id: str, request: Request):
+    user = _require_project_user(request, project_id)
+    if not state.revoke_api_key(key_id, project_id, user["id"], _now().isoformat()):
+        raise HTTPException(404, "API Key 不存在或已撤銷")
+    return {"status": "revoked", "id": key_id}
+
+
+def authenticate_project_api_key(request: Request, project_id: str, scope: str) -> dict:
+    authorization = request.headers.get("authorization", "")
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.startswith("svkg_"):
+        raise HTTPException(401, "需要有效的 Bearer API Key")
+    key = state.get_api_key_by_hash(_token_hash(token))
+    now = _now()
+    if not key or key["revoked_at"] or key["expires_at"] <= now.isoformat():
+        raise HTTPException(401, "API Key 無效、已撤銷或已過期")
+    if key["project_id"] != project_id:
+        raise HTTPException(403, "此 API Key 未授權存取指定專案")
+    user = state.get_user_by_id(key["user_id"])
+    if not user or not user["active"]:
+        raise HTTPException(401, "API Key 所屬帳號已停用")
+    if user["role"] != "admin" and not state.project_access(project_id, user["id"]):
+        raise HTTPException(403, "API Key 所屬帳號已不再是此專案成員")
+    if scope not in key["scopes"]:
+        raise HTTPException(403, "API Key 缺少此操作所需權限")
+    if not state.consume_api_key_request(key["id"], int(now.timestamp() // 60), limit=30):
+        raise HTTPException(429, "API Key 已達每分鐘 30 次呼叫限制，請稍後重試", headers={"Retry-After": str(60 - int(now.timestamp()) % 60)})
+    state.touch_api_key(key["id"], now.isoformat())
+    return user
+
+
 async def auth_scope_middleware(request: Request, call_next):
     path = request.url.path
-    if request.method == "OPTIONS" or path in {"/health", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"} or path.startswith("/auth/"):
+    external_query_route = re.fullmatch(r"/api/v1/projects/[^/]+/query", path) is not None
+    if request.method == "OPTIONS" or path in {"/health", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"} or path.startswith("/auth/") or external_query_route:
         return await call_next(request)
     user = current_user(request)
     if not user:

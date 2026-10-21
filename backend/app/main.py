@@ -8,7 +8,7 @@ load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 from fastapi import FastAPI
 from app.api.builder import router as builder_router
-from app.api.query import router as query_router
+from app.api.query import router as query_router, external_router as external_api_router
 from app.api.pipelines import router as pipelines_router
 from app.api.auth import router as auth_router, auth_scope_middleware, bootstrap_admin
 app = FastAPI(
@@ -36,6 +36,7 @@ app.add_middleware(
 )
 
 app.include_router(query_router)
+app.include_router(external_api_router)
 app.include_router(builder_router)
 app.include_router(pipelines_router)
 app.include_router(auth_router)

@@ -9,6 +9,7 @@ import ProjectAskPage from './pages/ProjectAskPage';
 import ProjectOverviewPage from './pages/ProjectOverviewPage';
 import SourcesPage from './pages/SourcesPage';
 import UserGuidePage from './pages/UserGuidePage';
+import ProjectApiKeysPage from './pages/ProjectApiKeysPage';
 import { AuthProvider, useAuth } from './auth';
 import { AdminPage, LoginPage } from './pages/AccountPages';
 const DocumentPipelinesPage = lazy(() => import('./pages/DocumentPipelinesPage'));
@@ -43,6 +44,7 @@ function RoutedApp() {
             <Route path="build" element={<ModelWorkspace />} />
             <Route path="graph" element={null} />
             <Route path="ask" element={<ProjectAskPage />} />
+            <Route path="api" element={<ProjectApiKeysPage />} />
           </Route>
           <Route path="*" element={<Navigate to="/projects" replace />} />
         </Routes>

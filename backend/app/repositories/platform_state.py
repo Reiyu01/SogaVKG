@@ -89,6 +89,25 @@ class PlatformStateRepository:
                     created_at TEXT NOT NULL,
                     PRIMARY KEY(project_id, user_id)
                 );
+                CREATE TABLE IF NOT EXISTS api_keys (
+                    id TEXT PRIMARY KEY,
+                    token_hash TEXT NOT NULL UNIQUE,
+                    token_prefix TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    project_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    scopes_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    revoked_at TEXT,
+                    last_used_at TEXT
+                );
+                CREATE TABLE IF NOT EXISTS api_key_rate_limits (
+                    api_key_id TEXT NOT NULL,
+                    minute_bucket INTEGER NOT NULL,
+                    request_count INTEGER NOT NULL,
+                    PRIMARY KEY(api_key_id, minute_bucket)
+                );
                 CREATE TABLE IF NOT EXISTS mapping_versions (
                     id TEXT PRIMARY KEY,
                     project_id TEXT NOT NULL,
@@ -244,6 +263,52 @@ class PlatformStateRepository:
         with self._connection() as connection:
             row = connection.execute("SELECT 1 FROM projects LEFT JOIN project_members ON project_members.project_id=projects.id WHERE projects.id=? AND (projects.owner_user_id=? OR project_members.user_id=?)", (project_id, user_id, user_id)).fetchone()
         return row is not None
+
+    def create_api_key(self, key: dict[str, Any]) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                "INSERT INTO api_keys (id,token_hash,token_prefix,user_id,project_id,name,scopes_json,created_at,expires_at,revoked_at,last_used_at) VALUES (?,?,?,?,?,?,?,?,?,?,NULL)",
+                (key["id"], key["token_hash"], key["token_prefix"], key["user_id"], key["project_id"], key["name"], json.dumps(key["scopes"]), key["created_at"], key["expires_at"], None),
+            )
+
+    def get_api_key_by_hash(self, token_hash: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM api_keys WHERE token_hash=?", (token_hash,)).fetchone()
+        if not row:
+            return None
+        item = dict(row)
+        item["scopes"] = json.loads(item.pop("scopes_json"))
+        return item
+
+    def list_api_keys(self, project_id: str, user_id: str) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute("SELECT id,token_prefix,user_id,project_id,name,scopes_json,created_at,expires_at,revoked_at,last_used_at FROM api_keys WHERE project_id=? AND user_id=? ORDER BY created_at DESC", (project_id, user_id)).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["scopes"] = json.loads(item.pop("scopes_json"))
+            result.append(item)
+        return result
+
+    def revoke_api_key(self, key_id: str, project_id: str, user_id: str, revoked_at: str) -> bool:
+        with self._connection() as connection:
+            cursor = connection.execute("UPDATE api_keys SET revoked_at=? WHERE id=? AND project_id=? AND user_id=? AND revoked_at IS NULL", (revoked_at, key_id, project_id, user_id))
+        return cursor.rowcount > 0
+
+    def touch_api_key(self, key_id: str, used_at: str) -> None:
+        with self._connection() as connection:
+            connection.execute("UPDATE api_keys SET last_used_at=? WHERE id=? AND revoked_at IS NULL", (used_at, key_id))
+
+    def consume_api_key_request(self, key_id: str, minute_bucket: int, limit: int = 30) -> bool:
+        with self._connection() as connection:
+            connection.execute(
+                "INSERT INTO api_key_rate_limits(api_key_id,minute_bucket,request_count) VALUES (?,?,1) "
+                "ON CONFLICT(api_key_id,minute_bucket) DO UPDATE SET request_count=request_count+1",
+                (key_id, minute_bucket),
+            )
+            row = connection.execute("SELECT request_count FROM api_key_rate_limits WHERE api_key_id=? AND minute_bucket=?", (key_id, minute_bucket)).fetchone()
+            connection.execute("DELETE FROM api_key_rate_limits WHERE minute_bucket < ?", (minute_bucket - 120,))
+        return bool(row and row["request_count"] <= limit)
 
     def add_project_member(self, project_id: str, user_id: str, role: str = "member") -> None:
         with self._connection() as connection:

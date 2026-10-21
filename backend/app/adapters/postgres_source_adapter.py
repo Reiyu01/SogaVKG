@@ -4,7 +4,7 @@ import os
 import uuid
 from typing import Any
 
-from app.adapters.source_adapter import SourceAdapter, quote_identifier
+from app.adapters.source_adapter import SourceAdapter, quote_identifier, sql_filter_clause
 
 
 class PostgreSQLSourceAdapter(SourceAdapter):
@@ -67,6 +67,26 @@ class PostgreSQLSourceAdapter(SourceAdapter):
         sql += " LIMIT %s"; params.append(limit)
         with self._connection() as connection, connection.cursor() as cursor:
             cursor.execute(sql, params); return cursor.fetchall()
+
+    def count_rows(self, table: str, *, primary_key: str, filters: list[dict[str, Any]] | None = None, key_column: str | None = None, keys: set[Any] | None = None) -> int:
+        available = self.table_columns(table)
+        if primary_key not in available or any(item["column"] not in available for item in (filters or [])):
+            raise ValueError("Invalid count table or Mapping column")
+        if key_column is not None and key_column not in available:
+            raise ValueError("Invalid count handoff key column")
+        if key_column is not None and keys is not None and not keys:
+            return 0
+        clauses = [f"{quote_identifier(primary_key)} IS NOT NULL", f"BTRIM(CAST({quote_identifier(primary_key)} AS TEXT)) <> ''"]
+        params: list[Any] = []
+        if key_column is not None and keys is not None:
+            clauses.append(f"{quote_identifier(key_column)} = ANY(%s)"); params.append(list(keys))
+        for item in filters or []:
+            clause, values = sql_filter_clause(item["column"], item["operator"], item.get("value"), "%s")
+            clauses.append(clause); params.extend(values)
+        sql = f"SELECT COUNT(*) AS count FROM {quote_identifier(table)} WHERE {' AND '.join(clauses)}"
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute(sql, params)
+            return int(cursor.fetchone()["count"])
 
     def search_rows(self, table: str, columns: set[str], keyword: str, limit: int = 20) -> list[dict[str, Any]]:
         available = self.table_columns(table)

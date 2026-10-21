@@ -64,6 +64,13 @@ class SemanticQueryPlanner:
             if not isinstance(step_id, str) or not step_id or step_id in ids:
                 raise ValueError("Every plan step needs a unique id")
             mapping = self.mapper.get_entity(entity)
+            operation = step.get("operation", "records")
+            if not isinstance(operation, str) or operation not in {"records", "count"}:
+                raise ValueError(f"Plan step {step_id} uses unsupported operation {operation!r}; use records or count")
+            if index and validated[-1]["operation"] == "count":
+                raise ValueError("A count operation must be the final plan step")
+            if operation == "count" and index != len(steps) - 1:
+                raise ValueError("A count operation must be the final plan step")
             fields = step.get("fields") or list(mapping.get("properties", {}))
             if not isinstance(fields, list) or not set(fields) <= set(mapping.get("properties", {})):
                 raise ValueError(f"Plan step {step_id} projects an unknown Mapping property")
@@ -89,7 +96,7 @@ class SemanticQueryPlanner:
                 normalized_filters.append({**item, "operator": operator})
             filters = normalized_filters
             limit = step.get("limit", self.policy.max_rows_per_step)
-            if not isinstance(limit, int) or not 0 < limit <= self.policy.max_rows_per_step:
+            if operation == "records" and (not isinstance(limit, int) or not 0 < limit <= self.policy.max_rows_per_step):
                 raise ValueError(f"Plan step {step_id} has an invalid limit")
             input_spec = step.get("input")
             rule = None
@@ -115,7 +122,7 @@ class SemanticQueryPlanner:
                 else:
                     raise ValueError("Relation rule does not connect the handoff entities")
             ids.add(step_id)
-            validated.append({"id": step_id, "entity": entity, "fields": fields, "filters": filters, "limit": limit, "input": input_spec, "rule": rule})
+            validated.append({"id": step_id, "entity": entity, "operation": operation, "fields": fields, "filters": filters, "limit": limit, "input": input_spec, "rule": rule})
         return validated
 
     def execute_adaptive_step(self, session: AdaptiveQuerySession, proposed: dict[str, Any]) -> dict[str, Any]:
@@ -131,9 +138,23 @@ class SemanticQueryPlanner:
             rule = step["rule"]
             key_column = rule["source_column"]; columns.add(key_column)
             keys = session.handoff_keys(step["input"]["from_step"], rule["target_column"])
+        primary = mapping.get("ingestion", {}).get("primary_key", "id")
+        if step["operation"] == "count":
+            count_filters = [{**item, "column": columns_by_field[item["field"]]} for item in step["filters"]]
+            count = self.sources[step["entity"]].count_rows(
+                self._table(mapping), primary_key=primary, filters=count_filters,
+                key_column=key_column, keys=keys,
+            )
+            session.store_aggregate_step(step, count)
+            next_relations = [relation["id"] for relation in self.mapping_relations if relation["target_entity"] == step["entity"]]
+            return {
+                "data": [], "count": count,
+                "aggregation": {"operation": "row_count", "value": count, "exact": True},
+                "lineage": {"planner": "adaptive", "session": session.summary(step["id"], step["entity"], next_relations)},
+            }
         # Preserve approved handoff keys even when omitted from displayed fields.
         columns.update(rule["target_column"] for rule in self.mapping_relations if rule["target_entity"] == step["entity"])
-        primary = mapping.get("ingestion", {}).get("primary_key", "id"); columns.add(primary)
+        columns.add(primary)
         rows = self.sources[step["entity"]].fetch_rows(self._table(mapping), columns=columns, key_column=key_column, keys=keys, limit=step["limit"])
         rows = [row for row in rows if all(self._matches(row.get(columns_by_field[item["field"]]), item.get("operator", "="), item.get("value")) for item in step["filters"])]
         session.store_step(step, rows)

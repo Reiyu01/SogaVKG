@@ -15,12 +15,13 @@ ADAPTIVE_STEP_TOOL = {
     "type": "function",
     "function": {
         "name": "propose_next_query_step",
-        "description": "Propose exactly one bounded next query step. Never write SQL. Filter field must use a semantic property name listed under the selected Entity's properties, never a database column name. Filter operators: =, !=, IN, LIKE, >, >=, <, <=. Use an input handoff only with a relation_id listed from Mapping relations in the schema.",
+        "description": "Propose exactly one bounded next query step. Use operation=count for questions asking how many/total records; use operation=records when the user needs the actual records or fields. Count steps are terminal and return an exact aggregate without loading record rows. Never write SQL. Filter fields must be semantic Mapping property names. Operators: =, !=, IN, LIKE, >, >=, <, <=. Use only Mapping relation IDs for handoffs.",
         "parameters": {
             "type": "object",
             "properties": {
                 "id": {"type": "string"},
                 "entity": {"type": "string"},
+                "operation": {"type": "string", "enum": ["records", "count"], "description": "Use count for total-number questions; count is exact and terminal."},
                 "fields": {"type": "array", "items": {"type": "string"}},
                 "filters": {
                     "type": "array",
@@ -37,7 +38,7 @@ ADAPTIVE_STEP_TOOL = {
                 },
                 "input": {"type": "object"},
             },
-            "required": ["id", "entity"],
+            "required": ["id", "entity", "operation"],
         },
     },
 }
@@ -97,6 +98,7 @@ class NLQueryGraph:
                 "You are an assistant that answers questions using the mapped data. Reply normally to non-data chat. ",
                 "For a data question, propose exactly one bounded query step at a time. After each result, decide whether another relation handoff is required. The executor assigns step IDs; the id you provide is ignored. ",
                 "When a question names an object from one Entity but asks for records in a related Entity, first query the Entity that owns that name/identifier, then use its Mapping relation handoff to query the requested records. The schema lists the exact direction and keys for every handoff. ",
+                "For questions asking how many, the total, or the number of records, propose operation=count with the relevant Entity and filters; do not fetch every row or select a display field just to count. A count is exact over mapped records with non-empty primary keys, and it is the final query step. For requests to list or describe records, use operation=records. ",
                 "A zero-row result is not conclusive if another plausible Entity or Mapping relation route can answer the question. In that case propose a different starting route (no input on its first step); never repeat an already attempted identical step. ",
                 "For filters, use the exact property names under the chosen Entity in the schema, not physical database column names. Use only operators =, !=, IN, LIKE, >, >=, <, <=. If a filter is rejected, read the executor's specific reason and correct that field or operator on the next attempt. ",
                 "When the last result is enough, call finish_adaptive_query immediately. Do not keep querying after the question is answered. ",
@@ -190,11 +192,12 @@ class NLQueryGraph:
             mapping = self.mapper.get_entity(payload["entity"])
             source_id = mapping.get("ingestion", {}).get("source_id")
             source = self.source_profiles.get(source_id, {})
-            summaries.append({"step_id": payload["id"], "entity": payload["entity"], "source": source.get("name") or source.get("source_type") or source_id or "未標示來源", "result_count": last_result["count"], "handoff": {"allowed": bool(next_relations), "next_relations": next_relations}})
+            aggregation = last_result.get("aggregation")
+            summaries.append({"step_id": payload["id"], "entity": payload["entity"], "source": source.get("name") or source.get("source_type") or source_id or "未標示來源", "operation": aggregation.get("operation", "records") if aggregation else "records", "result_count": last_result["count"], "exact": aggregation.get("exact") if aggregation else None, "handoff": {"allowed": bool(next_relations), "next_relations": next_relations}})
             consecutive_rejections = 0
             attempted_steps.add(fingerprint)
             executed_steps += 1
-            if last_result["count"] == 0:
+            if last_result["count"] == 0 and not aggregation:
                 if empty_route_replans < MAX_EMPTY_ROUTE_REPLANS and executed_steps < MAX_ADAPTIVE_STEPS:
                     empty_route_replans += 1
                     summaries[-1]["route_status"] = "zero_rows_replan"
@@ -209,7 +212,7 @@ class NLQueryGraph:
                 return {
                     "success": True,
                     "type": "query",
-                    "reply": f"查詢完成，找到 {last_result['count']} 筆結果。",
+                    "reply": f"共有 {last_result['aggregation']['value']} 筆符合的資料。" if aggregation else f"查詢完成，找到 {last_result['count']} 筆結果。",
                     "notice": "此資料類型沒有可用的後續 Mapping 關係，因此已停止擴展並保留目前結果。",
                     "result": last_result,
                     "translated_query": {"steps": steps},

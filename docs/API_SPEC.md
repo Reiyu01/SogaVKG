@@ -1,6 +1,6 @@
 # SogaVKG Backend API 規格書
 
-> 更新日期：2026-10-21。本文件描述目前程式實作（as-is），不是未來設計承諾。前端 API Base URL 由 `VITE_API_BASE_URL` 設定，預設為同源；Vite 開發代理指向 `http://127.0.0.1:8000`。回應為 JSON。此版本沒有登入／授權機制。API router 共有 45 個路由（Builder 37、Query 8），另有根層級 `GET /health`。
+> 更新日期：2026-10-21。本文件描述目前程式實作（as-is），不是未來設計承諾。前端 API Base URL 由 `VITE_API_BASE_URL` 設定，預設為同源；Vite 開發代理指向 `http://127.0.0.1:8000`。回應為 JSON。網站 API 使用登入 Cookie；外部 AI 查詢 API 使用專案限定的 Bearer API Key。API router 數量可能隨版本變更。
 
 ## 共通規則
 
@@ -21,6 +21,30 @@
 |---|---|---|
 | `GET /health` | 服務存活檢查 | `{status: "ok", service: "knowledge-graph-platform"}` |
 | `GET /builder/health` | Builder 設定檢查 | `{status, mapping_dir, sqlite_db}` |
+
+## 外部系統整合
+
+外部系統使用既有 HTTPS API，不需另開服務 port。API Key 必須由已登入且有專案存取權的使用者建立，固定綁定單一專案及 `query:ai` 權限；預設 90 天到期，最長 365 天。Key 原文只在建立時回傳一次，平台只保存 SHA-256 雜湊。每次呼叫都會重新確認 Key 狀態、所屬帳號啟用狀態及專案存取權。使用者停用、專案權限移除或 Key 撤銷後，呼叫即失效。
+
+| Method / Path | 認證／Body | 行為 |
+|---|---|---|
+| `POST /auth/projects/{project_id}/api-keys` | 網站登入 Cookie；`{name, expires_in_days?}` | 建立專案限定的 AI 查詢 Key。回 `{api_key, key}`；`api_key` 僅此次提供。 |
+| `GET /auth/projects/{project_id}/api-keys` | 網站登入 Cookie | 列出目前使用者在此專案建立的 Key metadata，不回傳 Key 原文或雜湊。 |
+| `DELETE /auth/projects/{project_id}/api-keys/{key_id}` | 網站登入 Cookie | 撤銷目前使用者建立的 Key。 |
+| `POST /api/v1/projects/{project_id}/query` | `Authorization: Bearer <API_KEY>`；`{question, expand_identity_mappings?}` | 以指定專案的 Mapping 執行 AI 自適應查詢，回應格式與 `/query/ask` 相同，並寫入查詢稽核紀錄。問題長度限制 1–2,000 字元。 |
+
+外部 API Key 限制為每分鐘 30 次呼叫；超過時回 HTTP 429，並附 `Retry-After`。
+
+範例：
+
+```bash
+curl -X POST "https://your-host/api/v1/projects/PROJECT_ID/query" \
+  -H "Authorization: Bearer svkg_YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"question":"有哪些尚未完成的維護工單？"}'
+```
+
+請將 Key 存在呼叫端的 Secret Manager／環境變數，不要放入瀏覽器程式碼、版本庫或 URL。正式對外服務仍應使用 HTTPS 並限制網路入口；系統同時限制每 Key 呼叫頻率及 AI 查詢步數／結果預算。
 
 ## Builder API
 
@@ -146,6 +170,8 @@ IdentityMappingRequest：`{project_id, source_entity, target_entity, source_colu
 }
 ```
 
+計數問題（例如「共有幾筆」）會由自適應計畫提出 `operation: "count"`；此操作是終止步驟，來源端以 `COUNT(*)`（SQLite／PostgreSQL）或完整來源資料計數（Google Sheets 等 fallback）計算 Mapping 主鍵非空的紀錄，不受一般列資料回傳上限影響。回應的 `result` 會包含 `aggregation: {"operation":"row_count","value":N,"exact":true}`、`count: N`，且 `data` 為空陣列；查詢過程會標為精確計數。此處的「總筆數」指符合 Mapping 主鍵與篩選條件的有效紀錄數，不是來源表中主鍵空白的列數。
+
 一般聊天回應為 `{success:true, type:"chat", reply}`。部分失敗可同時帶 `success:false`, `error`, `result`（最後成功結果，可能為 null）、`translated_query` 及 `adaptive_summaries`。診斷摘要提供已執行步驟、Entity、來源、筆數與可用 Mapping handoff，不應包含 executor 保留的 raw handoff keys。
 
 ## 常見 HTTP 狀態碼
@@ -154,8 +180,11 @@ IdentityMappingRequest：`{project_id, source_entity, target_entity, source_colu
 |---|---|
 | 200 | 成功（含部分 query 失敗時可能仍以 200 回傳 `success:false`） |
 | 400 | 請求欄位／來源設定／Mapping 驗證或來源讀寫錯誤 |
+| 401 | 網站未登入，或外部 API Key 無效、已撤銷／過期 |
+| 403 | 使用者／API Key 無指定專案權限，或 Key 不具所需 scope |
 | 404 | 專案、來源、Mapping version 或 job 不存在 |
 | 409 | Identity Mapping 一對一驗證未通過 |
+| 429 | 外部 API Key 超過每分鐘 30 次呼叫限制 |
 | 503 | AI 查詢所需模型環境變數未設定 |
 
 ## 實作注意事項與目前落差
@@ -164,4 +193,5 @@ IdentityMappingRequest：`{project_id, source_entity, target_entity, source_colu
 - 資料來源頁依 SQLite、PostgreSQL 或 Google Sheets 顯示對應編輯欄位，並可用已儲存設定檢查連線。
 - `POST /builder/sources` 的開發用 PostgreSQL `password` 只供建立連線使用，不寫入回傳 Profile 的 config；正式部署建議使用環境變數名稱作為 `credential_ref`。
 - 舊 relation-rule 表格仍可能為歷史資料遷移保留；新的正式關係來源是 Mapping YAML。
-- 沒有 API 認證／授權；勿直接暴露到不可信任網路。
+- 外部 API Key 目前僅開放 AI 查詢 scope，不代表可呼叫 Builder API，也不支援跨專案使用。
+- API Key 管理目前提供 API，尚未提供前端管理頁；正式對外服務仍需 HTTPS 與網路控管。

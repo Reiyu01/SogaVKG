@@ -66,6 +66,43 @@ class SemanticQueryPlannerTests(unittest.TestCase):
 
             self.assertEqual({row["item_name"] for row in result["data"]}, {"Dashboard", "Portal"})
 
+    def test_count_is_exact_without_fetching_or_loading_record_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, mappings = Path(directory), Path(directory) / "mappings"
+            mappings.mkdir()
+            database = root / "assets.db"
+            (mappings / "asset.yaml").write_text(
+                "entity: Asset\ningestion: {source_table: assets, primary_key: id, source_id: assets}\n"
+                "properties: {status: {column: status}}\n", encoding="utf-8")
+            with sqlite3.connect(database) as connection:
+                connection.execute("CREATE TABLE assets (id INTEGER, status TEXT)")
+                connection.executemany("INSERT INTO assets VALUES (?, ?)", [(i, "active" if i % 2 else "closed") for i in range(1, 2202)])
+                connection.execute("INSERT INTO assets VALUES ('', 'active')")
+            mapper = SemanticMapper(mappings)
+            sources = resolve_entity_source_adapters(mapper, [{"id": "assets", "active": True, "source_type": "sqlite", "config": {"path": str(database)}}])
+            planner = SemanticQueryPlanner(mapper, sources, mapping_relations(mapper))
+            session = AdaptiveQuerySession(project_id="demo")
+            source = sources["Asset"]
+            with patch.object(source, "read_rows", side_effect=AssertionError("count must not load source rows")), patch.object(source, "fetch_rows", side_effect=AssertionError("count must not fetch output rows")):
+                result = planner.execute_adaptive_step(session, {
+                    "id": "count", "entity": "Asset", "operation": "count", "fields": [],
+                    "filters": [{"field": "status", "operator": "=", "value": "active"}],
+                })
+            self.assertEqual(result["count"], 1101)
+            self.assertEqual(result["aggregation"], {"operation": "row_count", "value": 1101, "exact": True})
+            self.assertEqual(result["data"], [])
+            self.assertEqual(result["lineage"]["session"]["operation"], "count")
+
+    def test_count_must_be_terminal_and_operation_must_be_a_string(self):
+        planner = self._validator()
+        with self.assertRaisesRegex(ValueError, "final plan step"):
+            planner.validate({"steps": [
+                {"id": "count", "entity": "Asset", "operation": "count"},
+                {"id": "records", "entity": "Asset"},
+            ]})
+        with self.assertRaisesRegex(ValueError, "unsupported operation"):
+            planner.validate({"steps": [{"id": "bad", "entity": "Asset", "operation": ["count"]}]})
+
     def test_rejects_handoff_not_defined_in_mapping(self):
         planner = SemanticQueryPlanner.__new__(SemanticQueryPlanner)
         planner.policy = QueryPlanPolicy()
