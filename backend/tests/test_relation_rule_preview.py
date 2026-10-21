@@ -24,7 +24,7 @@ class RelationRulePreviewTests(unittest.TestCase):
         self.assertEqual(preview["matched_source_row_count"], 3)
         self.assertEqual(preview["match_rate"], 1)
 
-    def test_duplicate_target_keys_blocks_publish(self):
+    def test_duplicate_target_keys_are_valid_one_to_many_relations(self):
         preview = preview_mapping_relation(
             {"ingestion": {"table": "tickets"}},
             {"ingestion": {"table": "assets"}},
@@ -32,5 +32,6 @@ class RelationRulePreviewTests(unittest.TestCase):
             FakeAdapter([{"asset_code": "A-1"}, {"asset_code": "A-1"}]),
             "asset_code", "asset_code",
         )
-        self.assertFalse(preview["publishable"])
-        self.assertTrue(preview["blocking_errors"])
+        self.assertTrue(preview["publishable"])
+        self.assertEqual(preview["cardinality"], "one_to_many")
+        self.assertEqual(preview["blocking_errors"], [])

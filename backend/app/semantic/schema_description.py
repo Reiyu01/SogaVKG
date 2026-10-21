@@ -53,15 +53,14 @@ def build_schema_description(mapper: SemanticMapper, entity_alignments: list[dic
 
     if mapping_relations:
         lines.append("## Mapping 關係（自適應 handoff）")
-        lines.append("多步查詢時，先查詢持有使用者指定名稱或識別資訊的 Entity；後續步驟沿下列 Mapping 關係把前一步結果交給關聯 Entity。")
+        lines.append("多步查詢時，先查詢持有使用者指定名稱或識別資訊的 Entity；後續步驟可沿下列 Mapping 關係正向或反向 handoff。關聯鍵可重複；若有多筆符合，應保留所有符合的目標資料。")
         for rule in mapping_relations:
             target_column = rule.get("target_column", "未設定")
             source_column = rule.get("source_column", "未設定")
             lines.append(
-                f"  - relation_id={rule.get('id')}: 若前一步是 {rule['target_entity']}，"
-                f"下一步查 {rule['source_entity']} 時可使用此規則；"
-                f"以前一步 {rule['target_entity']}.{target_column} "
-                f"比對本步 {rule['source_entity']}.{source_column}。"
+                f"  - relation_id={rule.get('id')}: 可雙向 handoff；"
+                f"{rule['target_entity']}.{target_column} 可連到 {rule['source_entity']}.{source_column}，"
+                f"反向亦可。關聯鍵若重複，保留所有符合的資料列。"
             )
         lines.append("")
     return "\n".join(lines)

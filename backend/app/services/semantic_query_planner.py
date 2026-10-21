@@ -103,10 +103,16 @@ class SemanticQueryPlanner:
                 if from_step not in ids:
                     raise ValueError("Plan inputs must refer to an earlier step")
                 rule = next((candidate for candidate in self.mapping_relations if candidate["id"] == relation_id), None)
-                if not rule or rule["source_entity"] != entity:
+                if not rule:
                     raise ValueError("Plan input must use a Mapping relation for its destination entity")
                 previous = next(candidate for candidate in validated if candidate["id"] == from_step)
-                if rule["target_entity"] != previous["entity"]:
+                if rule["source_entity"] == entity and rule["target_entity"] == previous["entity"]:
+                    pass
+                elif rule["target_entity"] == entity and rule["source_entity"] == previous["entity"]:
+                    # Allow reverse traversal so one result can hand off to
+                    # every related record sharing the opposite-side key.
+                    rule = {**rule, "source_column": rule["target_column"], "target_column": rule["source_column"]}
+                else:
                     raise ValueError("Relation rule does not connect the handoff entities")
             ids.add(step_id)
             validated.append({"id": step_id, "entity": entity, "fields": fields, "filters": filters, "limit": limit, "input": input_spec, "rule": rule})

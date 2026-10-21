@@ -39,3 +39,19 @@ relations:
       foreign_key: record_id
       target_key: prorject_id
     display: {}
+  have_model:
+    label: 模型列表
+    target:
+      entity: H2001
+    ingestion:
+      foreign_key: record_id
+      target_key: project_id
+    display: {}
+  have_model_2:
+    label: 模型列表
+    target:
+      entity: H2002
+    ingestion:
+      foreign_key: record_id
+      target_key: project_id
+    display: {}

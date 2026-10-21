@@ -46,6 +46,26 @@ class SemanticQueryPlannerTests(unittest.TestCase):
             self.assertEqual(result["data"], [{"name": "Camera one"}])
             self.assertEqual(result["lineage"]["planner"], "adaptive")
 
+    def test_adaptive_handoff_can_expand_one_source_record_to_many_targets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, mappings = Path(directory), Path(directory) / "mappings"
+            mappings.mkdir(); ucl_db, iai_db = root / "ucl.db", root / "iai.db"
+            (mappings / "ucl.yaml").write_text("entity: UCL\ningestion: {source_table: ucl, primary_key: record_id, source_id: ucl}\nproperties: {record_id: {column: record_id}}\nrelations:\n  iai_items:\n    ingestion: {foreign_key: record_id, target_key: project_id}\n    target: {entity: IAI}\n", encoding="utf-8")
+            (mappings / "iai.yaml").write_text("entity: IAI\ningestion: {source_table: iai, primary_key: item_name, source_id: iai}\nproperties: {item_name: {column: item_name}, project_id: {column: project_id}}\n", encoding="utf-8")
+            with sqlite3.connect(ucl_db) as connection:
+                connection.executescript("CREATE TABLE ucl (record_id INTEGER PRIMARY KEY); INSERT INTO ucl VALUES (184);")
+            with sqlite3.connect(iai_db) as connection:
+                connection.executescript("CREATE TABLE iai (item_name TEXT PRIMARY KEY, project_id INTEGER); INSERT INTO iai VALUES ('Dashboard', 184), ('Portal', 184);")
+            mapper = SemanticMapper(mappings)
+            sources = resolve_entity_source_adapters(mapper, [{"id": "ucl", "active": True, "source_type": "sqlite", "config": {"path": str(ucl_db)}}, {"id": "iai", "active": True, "source_type": "sqlite", "config": {"path": str(iai_db)}}])
+            planner = SemanticQueryPlanner(mapper, sources, mapping_relations(mapper))
+            session = AdaptiveQuerySession(project_id="demo")
+
+            planner.execute_adaptive_step(session, {"id": "step1", "entity": "UCL", "fields": ["record_id"], "filters": [{"field": "record_id", "operator": "=", "value": 184}]})
+            result = planner.execute_adaptive_step(session, {"id": "step2", "entity": "IAI", "fields": ["item_name"], "input": {"from_step": "step1", "relation_id": "mapping:UCL:iai_items"}})
+
+            self.assertEqual({row["item_name"] for row in result["data"]}, {"Dashboard", "Portal"})
+
     def test_rejects_handoff_not_defined_in_mapping(self):
         planner = SemanticQueryPlanner.__new__(SemanticQueryPlanner)
         planner.policy = QueryPlanPolicy()

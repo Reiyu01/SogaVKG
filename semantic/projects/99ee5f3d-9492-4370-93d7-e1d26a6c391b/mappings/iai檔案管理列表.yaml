@@ -9,7 +9,7 @@ ingestion:
   primary_key: 名稱
   source_id: 506bd8cd-86cf-4869-a416-1d354d1b8e18
 properties:
-  prorject_id:
+  project_id:
     column: prorject_id
     type: number
   名稱:

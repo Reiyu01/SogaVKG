@@ -137,7 +137,7 @@ class GraphProjectionService:
             if value is None:
                 continue
             target_table = self._mapping_table(target_mapping)
-            target_rows = self.source_for_entity(target_entity).find_rows(target_table, target_key, value, max(1, min(limit, 30)))
+            target_rows = self.source_for_entity(target_entity).find_rows(target_table, target_key, value, max(1, min(limit, 300)))
             for target_row in target_rows:
                 target_node = self._as_node(target_entity, target_mapping, target_row)
                 nodes.append(target_node)
@@ -176,21 +176,24 @@ class GraphProjectionService:
                 target_key = relation.get("ingestion", {}).get("target_key") or self._primary_key(target_mapping)
                 if not foreign_key:
                     continue
-                target_rows = {row.get(target_key): row for row in rows_by_entity.get(target_entity, [])}
+                target_rows: dict[Any, list[dict[str, Any]]] = {}
+                for target_row in rows_by_entity.get(target_entity, []):
+                    target_rows.setdefault(target_row.get(target_key), []).append(target_row)
                 for row in rows_by_entity[entity]:
                     target_value = row.get(foreign_key)
-                    target_row = target_rows.get(target_value)
-                    if target_value is None or target_row is None:
+                    matches = target_rows.get(target_value, [])
+                    if target_value is None or not matches:
                         continue
                     source = self._node_id(entity, row[source_key])
-                    target = self._node_id(target_entity, target_row[self._primary_key(target_mapping)])
-                    edge_id = f"{source}:{relation_name}:{target}"
-                    edges[edge_id] = {
-                        "id": edge_id,
-                        "source": source,
-                        "target": target,
-                        "type": relation.get("label") or relation_name,
-                    }
+                    for target_row in matches:
+                        target = self._node_id(target_entity, target_row[self._primary_key(target_mapping)])
+                        edge_id = f"{source}:{relation_name}:{target}"
+                        edges[edge_id] = {
+                            "id": edge_id,
+                            "source": source,
+                            "target": target,
+                            "type": relation.get("label") or relation_name,
+                        }
 
         return {
             "nodes": list(nodes.values()),

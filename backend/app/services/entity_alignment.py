@@ -87,11 +87,10 @@ def preview_mapping_relation(
     target_column: str,
     normalization_rule: str = "exact",
 ) -> dict[str, Any]:
-    """Preview a directed Mapping relation (source many-to-one target) safely.
+    """Preview a Mapping relation whose equal keys may connect any cardinality.
 
-    This differs from an identity mapping: repeated foreign keys in the source
-    are normal (for example, many maintenance tickets can reference one asset).
-    Only duplicated target keys make an automatic many-to-one handoff ambiguous.
+    Repeated target keys are valid one-to-many/many-to-many matches: every
+    target record with a matching key is connected, identified by its own PK.
     """
     source_rows = source_adapter.fetch_rows(mapping_table(source_mapping) or "", limit=5_000)
     target_rows = target_adapter.fetch_rows(mapping_table(target_mapping) or "", limit=5_000)
@@ -105,10 +104,14 @@ def preview_mapping_relation(
         for row in source_rows
         if normalize_identity_key(row.get(source_column), normalization_rule) in matched_keys
     )
+    source_keys_unique = source["duplicate_key_count"] == 0
     target_keys_unique = target["duplicate_key_count"] == 0
-    blocking_errors = [] if target_keys_unique else [
-        "目標 Entity 的關聯鍵有重複值，無法安全判定每筆來源資料應連到哪一筆目標資料。"
-    ]
+    cardinality = (
+        "one_to_many" if source_keys_unique and not target_keys_unique
+        else "many_to_one" if not source_keys_unique and target_keys_unique
+        else "many_to_many" if not source_keys_unique and not target_keys_unique
+        else "one_to_one"
+    )
     return {
         "source": {key: value for key, value in source.items() if key != "keys"},
         "target": {key: value for key, value in target.items() if key != "keys"},
@@ -119,7 +122,9 @@ def preview_mapping_relation(
         "source_unmatched_samples": [{"key": value} for value in sorted(source_unmatched, key=str)[:20]],
         "match_rate": (matched_source_rows / source_non_empty_rows) if source_non_empty_rows else None,
         "target_key_unique": target_keys_unique,
-        "publishable": target_keys_unique,
+        "source_key_unique": source_keys_unique,
+        "cardinality": cardinality,
+        "publishable": True,
         "normalization_rule": normalization_rule,
-        "blocking_errors": blocking_errors,
+        "blocking_errors": [],
     }

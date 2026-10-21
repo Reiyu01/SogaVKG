@@ -280,7 +280,7 @@ def get_projection_entity(project_id: str, entity: str, limit: int = 12):
 
 
 @router.get("/graph/projection/neighbors")
-def get_projection_neighbors(project_id: str, entity: str, source_id: str, limit: int = 20):
+def get_projection_neighbors(project_id: str, entity: str, source_id: str, limit: int = 300):
     try:
         return get_projection_service(project_id).neighbors(entity, source_id, limit)
     except (sqlite3.Error, ValueError) as error:

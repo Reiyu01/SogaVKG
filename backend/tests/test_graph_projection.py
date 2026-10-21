@@ -40,6 +40,21 @@ class GraphProjectionTests(unittest.TestCase):
             self.assertEqual(projection["edges"][0]["source"], "Asset:7")
             self.assertEqual(projection["edges"][0]["target"], "Category:1")
 
+    def test_projects_all_instances_for_a_repeated_target_relation_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, mappings = Path(directory), Path(directory) / "mappings"
+            mappings.mkdir()
+            database = root / "source.db"
+            (mappings / "ucl.yaml").write_text("""entity: UCL\ningestion: {source_table: ucl, primary_key: record_id}\nproperties: {record_id: {column: record_id}}\nrelations:\n  iai_items:\n    ingestion: {foreign_key: record_id, target_key: project_id}\n    target: {entity: IAI}\n""", encoding="utf-8")
+            (mappings / "iai.yaml").write_text("""entity: IAI\ningestion: {source_table: iai, primary_key: item_name}\nproperties: {item_name: {column: item_name}, project_id: {column: project_id}}\n""", encoding="utf-8")
+            with sqlite3.connect(database) as connection:
+                connection.executescript("""CREATE TABLE ucl (record_id INTEGER PRIMARY KEY);\nCREATE TABLE iai (item_name TEXT PRIMARY KEY, project_id INTEGER);\nINSERT INTO ucl VALUES (184);\nINSERT INTO iai VALUES ('Dashboard', 184), ('Portal', 184);""")
+
+            projection = GraphProjectionService(SemanticMapper(mappings), database).project()
+
+            self.assertEqual(projection["count"], {"nodes": 3, "edges": 2})
+            self.assertEqual({edge["target"] for edge in projection["edges"]}, {"IAI:Dashboard", "IAI:Portal"})
+
 
 if __name__ == "__main__":
     unittest.main()

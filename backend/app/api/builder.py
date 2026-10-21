@@ -353,7 +353,10 @@ def validate_mappings(project_id: str, request: BuildRequest):
                     continue
                 duplicate_target_keys = target_adapter.duplicate_keys(target_table, target_key)
                 if duplicate_target_keys["duplicate_key_count"]:
-                    errors.append(f"{entity}.{name}: target key {target}.{target_key} is not unique ({duplicate_target_keys['duplicate_key_count']} duplicate value(s)); this relation cannot be used safely for AI handoff")
+                    warnings.append(
+                        f"{entity}.{name}: {target}.{target_key} 有 {duplicate_target_keys['duplicate_key_count']} 組重複關聯值；"
+                        "此關係會連到所有符合的目標實例（一對多／多對多）。"
+                    )
                 if relation.get("display", {}).get("property") and relation["display"]["property"] not in target_mapping.get("properties", {}):
                     errors.append(f"{entity}.{name}: display property '{relation['display']['property']}' is not mapped on {target}")
                 preview = preview_mapping_relation(mapping, target_mapping, adapter, target_adapter, foreign_key, target_key)

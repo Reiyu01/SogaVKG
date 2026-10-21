@@ -1,0 +1,33 @@
+project_id: 99ee5f3d-9492-4370-93d7-e1d26a6c391b
+entity: H2001
+label: h200-1
+source:
+  node_label: H2001
+ingestion:
+  source_type: google_sheets
+  source_table: h200-1
+  primary_key: 編號
+  source_id: 6664abd0-fee3-48aa-8f1c-6b5980140f90
+properties:
+  編號:
+    column: 編號
+    type: string
+  project_id:
+    column: project_id
+    type: number
+  模型:
+    column: 模型
+    type: string
+  路由:
+    column: 路由
+    type: string
+  別名:
+    column: 別名
+    type: string
+  註記:
+    column: 註記
+    type: string
+  參數紀錄:
+    column: 參數紀錄
+    type: string
+relations: {}
