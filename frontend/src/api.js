@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiUrl } from './config';
 
+export function authenticatedFetch(input, options = {}) {
+  return fetch(input, { ...options, credentials: 'include' });
+}
+
 export async function request(path, options = {}) {
-  const response = await fetch(apiUrl(path), {
+  const response = await authenticatedFetch(apiUrl(path), {
     ...options,
+    credentials: 'include',
     headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers },
   });
   const body = await response.json().catch(() => null);

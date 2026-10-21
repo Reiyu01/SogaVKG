@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiUrl } from '../config';
-import { invalidateProjectView } from '../api';
+import { authenticatedFetch, invalidateProjectView } from '../api';
 
 function toPascalCase(value) {
   return value
@@ -238,14 +238,14 @@ export default function BuildPage({ projectId: fixedProjectId }) {
   const publishLock = useRef(false);
 
   useEffect(() => {
-    fetch(apiUrl('/builder/projects'))
+    authenticatedFetch(apiUrl('/builder/projects'))
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((data) => setProjects(data.projects))
       .catch(() => setProjects([]));
   }, []);
 
   useEffect(() => {
-    fetch(apiUrl('/builder/templates'))
+    authenticatedFetch(apiUrl('/builder/templates'))
       .then((response) => response.ok ? response.json() : Promise.reject(new Error('無法載入 Mapping 範本')))
       .then((data) => setMappingTemplates(data.templates || []))
       .catch(() => setMappingTemplates([]));
@@ -256,7 +256,7 @@ export default function BuildPage({ projectId: fixedProjectId }) {
       setSources([]);
       return;
     }
-    fetch(apiUrl(`/builder/sources?project_id=${encodeURIComponent(projectId)}`))
+    authenticatedFetch(apiUrl(`/builder/sources?project_id=${encodeURIComponent(projectId)}`))
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((data) => setSources(data.sources))
       .catch(() => setSources([]));
@@ -267,7 +267,7 @@ export default function BuildPage({ projectId: fixedProjectId }) {
       setExistingMappings([]);
       return;
     }
-    fetch(apiUrl(`/builder/mappings?project_id=${encodeURIComponent(projectId)}`))
+    authenticatedFetch(apiUrl(`/builder/mappings?project_id=${encodeURIComponent(projectId)}`))
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((data) => setExistingMappings(data.mappings || []))
       .catch(() => setExistingMappings([]));
@@ -281,7 +281,7 @@ export default function BuildPage({ projectId: fixedProjectId }) {
     setSourceSaving(true);
     setSchemaError(null);
     try {
-      const res = await fetch(apiUrl('/builder/sources'), {
+      const res = await authenticatedFetch(apiUrl('/builder/sources'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -329,7 +329,7 @@ export default function BuildPage({ projectId: fixedProjectId }) {
     setSchemaError(null);
 
     try {
-        const res = await fetch(
+        const res = await authenticatedFetch(
         apiUrl(sourceId ? `/builder/sources/${encodeURIComponent(sourceId)}/schema?project_id=${encodeURIComponent(projectId)}` : '/builder/source/schema'),
         {
             method: 'POST',
@@ -338,6 +338,7 @@ export default function BuildPage({ projectId: fixedProjectId }) {
             },
             body: JSON.stringify({
             source_type: sourceType,
+            project_id: projectId,
             path: sourceType === 'sqlite' ? sourcePath : null,
             config: sourceType === 'postgresql' ? { ...postgresConfig, port: Number(postgresConfig.port) } : sourceType === 'google_sheets' ? { ...googleSheetsConfig } : {},
             }),
@@ -444,7 +445,7 @@ export default function BuildPage({ projectId: fixedProjectId }) {
 
     const timer = setInterval(async () => {
         try {
-        const res = await fetch(
+        const res = await authenticatedFetch(
             apiUrl(`/builder/build/${jobId}`)
         );
 
@@ -554,17 +555,17 @@ async function startBuild() {
         ])),
       }));
 
-    const mappingRes = await fetch(apiUrl('/builder/mappings'), {
+    const mappingRes = await authenticatedFetch(apiUrl('/builder/mappings'), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: projectId, mappings }),
+        body: JSON.stringify({ project_id: projectId, mappings, ...(activeSourceId ? { replace_source_id: activeSourceId } : {}) }),
     });
 
     if (!mappingRes.ok) {
       throw new Error(`儲存 Mapping 失敗：${await mappingRes.text() || `HTTP ${mappingRes.status}`}`);
     }
 
-    const validationRes = await fetch(apiUrl(`/builder/projects/${projectId}/validate-mappings`), {
+    const validationRes = await authenticatedFetch(apiUrl(`/builder/projects/${projectId}/validate-mappings`), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ source_path: sourcePath || null, source_id: activeSourceId, project_id: projectId }),
     });
@@ -576,7 +577,7 @@ async function startBuild() {
     if (!validationRes.ok || !validationResult.valid) {
       throw new Error('Mapping 驗證失敗，請先修正錯誤。');
     }
-    const previewRes = await fetch(apiUrl(`/builder/projects/${projectId}/build-preview`), {
+    const previewRes = await authenticatedFetch(apiUrl(`/builder/projects/${projectId}/build-preview`), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ source_path: sourcePath || null, source_id: activeSourceId, project_id: projectId }),
     });
@@ -588,7 +589,7 @@ async function startBuild() {
     // 2. Start Build
     // ==========================================
 
-    const buildRes = await fetch(
+    const buildRes = await authenticatedFetch(
       apiUrl('/builder/build'),
       {
         method: 'POST',
@@ -767,9 +768,9 @@ async function startBuild() {
             </>}
 
             {sourceType === 'google_sheets' && <>
-            <Input label="Spreadsheet ID" value={googleSheetsConfig.spreadsheet_id} onChange={(value) => setGoogleSheetsConfig({ ...googleSheetsConfig, spreadsheet_id: value })} />
+            <Input label="Google 試算表／Drive Excel 檔案 ID" value={googleSheetsConfig.spreadsheet_id} onChange={(value) => setGoogleSheetsConfig({ ...googleSheetsConfig, spreadsheet_id: value })} />
             <Input label="Credential reference" value={googleSheetsConfig.credential_ref} onChange={(value) => setGoogleSheetsConfig({ ...googleSheetsConfig, credential_ref: value })} />
-            <p style={{ marginTop: -6, color: '#667085', fontSize: 12 }}>填入含 service-account JSON 的伺服器環境變數名稱，例如 <code>VKG_GOOGLE_SERVICE_ACCOUNT_JSON</code>。請將試算表分享給該 service account 的 email。</p>
+            <p style={{ marginTop: -6, color: '#667085', fontSize: 12 }}>支援原生 Google 試算表與 Google Drive 上的 .xlsx（唯讀，單檔上限 50 MB；不支援舊版 .xls）。填入含 service-account JSON 的伺服器環境變數名稱，例如 <code>VKG_GOOGLE_SERVICE_ACCOUNT_JSON</code>。請將檔案分享給該 service account 的 email；讀取 .xlsx 需在 Google Cloud 啟用 Drive API。</p>
             <button onClick={saveSourceProfile} disabled={sourceSaving || !googleSheetsConfig.spreadsheet_id || !googleSheetsConfig.credential_ref} style={{ marginTop: -4, marginBottom: 16, border: '1px solid #185fa5', borderRadius: 8, padding: '8px 12px', color: '#185fa5', background: '#fff', cursor: 'pointer' }}>{sourceSaving ? '儲存中...' : '儲存為資料來源'}</button>
             </>}
 

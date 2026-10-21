@@ -57,8 +57,9 @@ export default function SourcesPage() {
           action(source.id, () => mutate(`/builder/sources/${source.id}/active?active=${!source.active}`, { method: 'POST' }, source.active ? '來源已停用。' : '來源已啟用。'));
         }}>{source.active ? '停用' : '啟用'}</button>
         <button className="danger" disabled={!!busy || mappings.loading || !!mappings.error} onClick={() => {
-          if (!window.confirm(`刪除「${source.name}」的連線設定？使用它的 ${usedBy(source.id).length} 個資料類型可能無法查詢。原始資料不會刪除。`)) return;
-          action(source.id, () => mutate(`/builder/sources/${source.id}`, { method: 'DELETE' }, '來源設定已移除，原始資料未刪除。'));
+          const entities = usedBy(source.id);
+          if (!window.confirm(`移除「${source.name}」？將一併移除綁定此來源的 ${entities.length} 個資料類型 Mapping 及其相關關係／概念對齊。原始資料不會刪除。`)) return;
+          action(source.id, () => mutate(`/builder/sources/${source.id}`, { method: 'DELETE' }, `來源已移除，並清理 ${entities.length} 個資料類型 Mapping；原始資料未刪除。`));
         }}>移除</button>
       </div>
     </article>)}</div> : !sources.error && <Empty title="尚未連接資料來源" action={<Link className="button primary" to={`/projects/${projectId}/build?tab=configure`}>設定第一個來源</Link>}>支援 SQLite、PostgreSQL 與 Google Sheets。</Empty>}

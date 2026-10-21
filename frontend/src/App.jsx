@@ -9,11 +9,15 @@ import ProjectAskPage from './pages/ProjectAskPage';
 import ProjectOverviewPage from './pages/ProjectOverviewPage';
 import SourcesPage from './pages/SourcesPage';
 import UserGuidePage from './pages/UserGuidePage';
+import { AuthProvider, useAuth } from './auth';
+import { AdminPage, LoginPage } from './pages/AccountPages';
 const DocumentPipelinesPage = lazy(() => import('./pages/DocumentPipelinesPage'));
 
-function App() {
+function RoutedApp() {
+  const { user, loading } = useAuth();
+  if (loading) return <div className="loading-state">正在確認登入狀態…</div>;
+  if (!user) return <LoginPage />;
   return (
-    <BrowserRouter>
       <div
         style={{
           display: 'flex',
@@ -27,6 +31,7 @@ function App() {
           <Route path="/" element={<Navigate to="/projects" replace />} />
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/guide" element={<UserGuidePage />} />
+          <Route path="/admin" element={<AdminPage />} />
           <Route path="/ask" element={<Navigate to="/projects" replace />} />
           <Route path="/build" element={<Navigate to="/projects" replace />} />
           <Route path="/projects/:projectId" element={<ProjectWorkspace />}>
@@ -42,8 +47,9 @@ function App() {
           <Route path="*" element={<Navigate to="/projects" replace />} />
         </Routes>
       </div>
-    </BrowserRouter>
   );
 }
+
+function App() { return <BrowserRouter><AuthProvider><RoutedApp /></AuthProvider></BrowserRouter>; }
 
 export default App;

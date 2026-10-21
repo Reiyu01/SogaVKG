@@ -9,6 +9,7 @@ export default defineConfig({
   // VITE_API_BASE_URL or serve both apps behind the same reverse proxy.
   server: {
     proxy: {
+      '/auth': 'http://127.0.0.1:8000',
       '/builder': 'http://127.0.0.1:8000',
       '/query': 'http://127.0.0.1:8000',
       '/health': 'http://127.0.0.1:8000',

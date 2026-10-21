@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { apiUrl } from '../config';
-import { invalidateProjectView } from '../api';
+import { authenticatedFetch, invalidateProjectView } from '../api';
 
 const inputStyle = { display: 'block', boxSizing: 'border-box', width: '100%', marginTop: 6, padding: '9px 10px', border: '1px solid #d0d5dd', borderRadius: 7, background: '#fff' };
 const primaryButton = { border: 0, borderRadius: 7, padding: '9px 14px', background: '#185fa5', color: '#fff', cursor: 'pointer' };
@@ -28,9 +28,9 @@ export default function IdentityMappingsPage() {
   const load = useCallback(async () => {
     try {
       const [mappingsResponse, alignmentsResponse, auditResponse] = await Promise.all([
-        fetch(apiUrl(`/builder/mappings?project_id=${encodeURIComponent(projectId)}`)),
-        fetch(apiUrl(`/builder/entity-alignments?project_id=${encodeURIComponent(projectId)}`)),
-        fetch(apiUrl(`/builder/entity-alignments/audit-events?project_id=${encodeURIComponent(projectId)}`)),
+        authenticatedFetch(apiUrl(`/builder/mappings?project_id=${encodeURIComponent(projectId)}`)),
+        authenticatedFetch(apiUrl(`/builder/entity-alignments?project_id=${encodeURIComponent(projectId)}`)),
+        authenticatedFetch(apiUrl(`/builder/entity-alignments/audit-events?project_id=${encodeURIComponent(projectId)}`)),
       ]);
       const mappingsBody = await mappingsResponse.json();
       const alignmentsBody = await alignmentsResponse.json();
@@ -64,7 +64,7 @@ export default function IdentityMappingsPage() {
     if (form.source_entity === form.target_entity) { setError('請選擇兩個不同的 Entity。'); return null; }
     setPreviewing(true);
     try {
-      const response = await fetch(apiUrl('/builder/entity-alignments/preview'), {
+      const response = await authenticatedFetch(apiUrl('/builder/entity-alignments/preview'), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ project_id: projectId, ...form }),
       });
@@ -83,7 +83,7 @@ export default function IdentityMappingsPage() {
     if (form.source_entity === form.target_entity) { setError('請選擇兩個不同的 Entity。'); return; }
     setSaving(true);
     try {
-      const response = await fetch(apiUrl('/builder/entity-alignments'), {
+      const response = await authenticatedFetch(apiUrl('/builder/entity-alignments'), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ project_id: projectId, ...form }),
       });
@@ -108,7 +108,7 @@ export default function IdentityMappingsPage() {
     if (!window.confirm(`移除 ${alignment.source_entity} 與 ${alignment.target_entity} 的 Identity Mapping？`)) return;
     setError('');
     try {
-      const response = await fetch(apiUrl(`/builder/entity-alignments/${encodeURIComponent(alignment.id)}?project_id=${encodeURIComponent(projectId)}`), { method: 'DELETE' });
+      const response = await authenticatedFetch(apiUrl(`/builder/entity-alignments/${encodeURIComponent(alignment.id)}?project_id=${encodeURIComponent(projectId)}`), { method: 'DELETE' });
       const body = await response.json();
       if (!response.ok) throw new Error(body.detail || '刪除失敗');
       setAlignments((current) => current.filter((item) => item.id !== alignment.id));

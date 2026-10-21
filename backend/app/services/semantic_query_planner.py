@@ -42,6 +42,17 @@ class SemanticQueryPlanner:
         if value is None: return False
         return {">": value > expected, ">=": value >= expected, "<": value < expected, "<=": value <= expected}[operator]
 
+    def _canonical_entity(self, entity: Any) -> Any:
+        """Accept the exact decorated entity heading shown in the LLM schema."""
+        mappings = getattr(self.mapper, "mappings", {})
+        if not isinstance(entity, str) or entity in mappings:
+            return entity
+        for name, mapping in mappings.items():
+            label = mapping.get("label", name)
+            if entity in {f"{name}（{label}）", f"{name} ({label})"}:
+                return name
+        return entity
+
     def validate(self, plan: dict[str, Any]) -> list[dict[str, Any]]:
         steps = plan.get("steps")
         if not isinstance(steps, list) or not steps or len(steps) > self.policy.max_steps:
@@ -49,7 +60,7 @@ class SemanticQueryPlanner:
         ids: set[str] = set()
         validated = []
         for index, step in enumerate(steps):
-            step_id, entity = step.get("id"), step.get("entity")
+            step_id, entity = step.get("id"), self._canonical_entity(step.get("entity"))
             if not isinstance(step_id, str) or not step_id or step_id in ids:
                 raise ValueError("Every plan step needs a unique id")
             mapping = self.mapper.get_entity(entity)
@@ -119,7 +130,7 @@ class SemanticQueryPlanner:
         primary = mapping.get("ingestion", {}).get("primary_key", "id"); columns.add(primary)
         rows = self.sources[step["entity"]].fetch_rows(self._table(mapping), columns=columns, key_column=key_column, keys=keys, limit=step["limit"])
         rows = [row for row in rows if all(self._matches(row.get(columns_by_field[item["field"]]), item.get("operator", "="), item.get("value")) for item in step["filters"])]
-        session.store_step(proposed, rows)
+        session.store_step(step, rows)
         data = [{field: row.get(columns_by_field[field]) for field in step["fields"]} for row in rows]
         next_relations = [relation["id"] for relation in self.mapping_relations if relation["target_entity"] == step["entity"]]
         return {"data": data, "count": len(data), "lineage": {"planner": "adaptive", "session": session.summary(step["id"], step["entity"], next_relations)}}

@@ -63,8 +63,31 @@ class PlatformStateRepository:
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
                     description TEXT,
+                    owner_user_id TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS users (
+                    id TEXT PRIMARY KEY,
+                    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    display_name TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'user',
+                    active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS user_sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS project_members (
+                    project_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'member',
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY(project_id, user_id)
                 );
                 CREATE TABLE IF NOT EXISTS mapping_versions (
                     id TEXT PRIMARY KEY,
@@ -159,6 +182,77 @@ class PlatformStateRepository:
             self._add_column_if_missing(connection, "mapping_versions", "entity_alignments_json", "TEXT NOT NULL DEFAULT '[]'")
             self._add_column_if_missing(connection, "mapping_versions", "relation_rules_json", "TEXT NOT NULL DEFAULT '[]'")
             self._add_column_if_missing(connection, "entity_alignments", "normalization_rule", "TEXT NOT NULL DEFAULT 'exact'")
+            self._add_column_if_missing(connection, "projects", "owner_user_id", "TEXT")
+
+    def create_user(self, user: dict[str, Any]) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            try:
+                connection.execute("INSERT INTO users (id,email,display_name,password_hash,role,active,created_at) VALUES (?,?,?,?,?,?,?)", (user["id"], user["email"], user["display_name"], user["password_hash"], user.get("role", "user"), 1, user["created_at"]))
+            except sqlite3.IntegrityError:
+                return None
+        return self.get_user_by_id(user["id"])
+
+    def get_user_by_email(self, email: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM users WHERE email = ? COLLATE NOCASE", (email,)).fetchone()
+        return dict(row) if row else None
+
+    def get_user_by_id(self, user_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_users(self) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute("SELECT id,email,display_name,role,active,created_at FROM users ORDER BY created_at").fetchall()
+        return [dict(row) for row in rows]
+
+    def active_admin_count(self) -> int:
+        with self._connection() as connection:
+            return connection.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1").fetchone()[0]
+
+    def update_user(self, user_id: str, *, active: bool | None = None, role: str | None = None) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            if active is not None:
+                connection.execute("UPDATE users SET active=? WHERE id=?", (int(active), user_id))
+                if not active:
+                    connection.execute("DELETE FROM user_sessions WHERE user_id=?", (user_id,))
+            if role is not None:
+                connection.execute("UPDATE users SET role=? WHERE id=?", (role, user_id))
+        return self.get_user_by_id(user_id)
+
+    def reset_user_password(self, user_id: str, password_hash: str) -> bool:
+        with self._connection() as connection:
+            cursor = connection.execute("UPDATE users SET password_hash=? WHERE id=?", (password_hash, user_id))
+            connection.execute("DELETE FROM user_sessions WHERE user_id=?", (user_id,))
+        return cursor.rowcount > 0
+
+    def create_session(self, token_hash: str, user_id: str, expires_at: str, created_at: str) -> None:
+        with self._connection() as connection:
+            connection.execute("INSERT INTO user_sessions VALUES (?,?,?,?)", (token_hash, user_id, expires_at, created_at))
+
+    def get_session_user(self, token_hash: str, now: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT users.* FROM user_sessions JOIN users ON users.id=user_sessions.user_id WHERE token_hash=? AND expires_at>? AND users.active=1", (token_hash, now)).fetchone()
+        return dict(row) if row else None
+
+    def delete_session(self, token_hash: str) -> None:
+        with self._connection() as connection:
+            connection.execute("DELETE FROM user_sessions WHERE token_hash=?", (token_hash,))
+
+    def project_access(self, project_id: str, user_id: str) -> bool:
+        with self._connection() as connection:
+            row = connection.execute("SELECT 1 FROM projects LEFT JOIN project_members ON project_members.project_id=projects.id WHERE projects.id=? AND (projects.owner_user_id=? OR project_members.user_id=?)", (project_id, user_id, user_id)).fetchone()
+        return row is not None
+
+    def add_project_member(self, project_id: str, user_id: str, role: str = "member") -> None:
+        with self._connection() as connection:
+            connection.execute("INSERT INTO project_members(project_id,user_id,role,created_at) VALUES (?,?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET role=excluded.role", (project_id, user_id, role, datetime.now(timezone.utc).isoformat()))
+
+    def list_user_projects(self, user_id: str) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute("SELECT DISTINCT projects.* FROM projects LEFT JOIN project_members ON project_members.project_id=projects.id WHERE projects.owner_user_id=? OR project_members.user_id=? ORDER BY projects.updated_at DESC", (user_id, user_id)).fetchall()
+        return [dict(row) for row in rows]
 
     @staticmethod
     def _add_column_if_missing(connection, table: str, column: str, definition: str):
@@ -169,7 +263,7 @@ class PlatformStateRepository:
     def create_project(self, project: dict[str, Any]) -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
         with self._connection() as connection:
-            connection.execute("INSERT INTO projects VALUES (?, ?, ?, ?, ?)", (project["id"], project["name"], project.get("description"), now, now))
+            connection.execute("INSERT INTO projects (id,name,description,owner_user_id,created_at,updated_at) VALUES (?,?,?,?,?,?)", (project["id"], project["name"], project.get("description"), project.get("owner_user_id"), now, now))
         return self.get_project(project["id"])
 
     def list_projects(self) -> list[dict[str, Any]]:

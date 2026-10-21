@@ -34,7 +34,9 @@ export default function ModelWorkspace() {
     window.addEventListener('project-updated', refresh);
     return () => window.removeEventListener('project-updated', refresh);
   }, [reloadModel, reloadSources]);
-  const sourceName = (mapping) => sources.data?.sources?.find((source) => source.id === mapping?.ingestion?.source_id)?.name || '自動解析來源';
+  const sourceName = (mapping) => mapping?.ingestion?.source_id
+    ? sources.data?.sources?.find((source) => source.id === mapping.ingestion.source_id)?.name || '來源已移除'
+    : '自動解析來源';
   async function saveMapping(mapping) {
     await request('/builder/mapping', { method: 'POST', body: JSON.stringify({ ...mapping, project_id: projectId }) });
     invalidateProjectView(projectId, { clearDraft: true }); resource.reload(); setValidation(null);
@@ -64,7 +66,14 @@ export default function ModelWorkspace() {
           <div className="row-between"><Badge>{sourceName(mapping)}</Badge><small>{Object.keys(mapping.properties || {}).length} 個欄位</small></div>
           <h3 style={{ marginTop: 14 }}>{mapping.label || mapping.entity}</h3><p className="muted">{mapping.entity} · {mapping.ingestion?.source_table}</p>
           <div className="actions">{Object.keys(mapping.properties || {}).slice(0, 6).map((field) => <Badge key={field}>{field}</Badge>)}</div>
-          <div className="actions" style={{ marginTop: 20 }}><button disabled={busy} onClick={() => setEditing(structuredClone(mapping))}>編輯欄位設定</button><Link to="?tab=relations">管理關係</Link></div>
+          <div className="actions" style={{ marginTop: 20 }}><button disabled={busy} onClick={() => setEditing(structuredClone(mapping))}>編輯欄位設定</button><Link to="?tab=relations">管理關係</Link><button className="danger" disabled={busy} onClick={() => {
+            if (!window.confirm(`移除資料類型「${mapping.label || mapping.entity}」？系統會移除其 Mapping、相關關係與概念對齊；原始來源資料不會刪除。`)) return;
+            perform(async () => {
+              await request(`/builder/mapping/${encodeURIComponent(mapping.entity)}?project_id=${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+              invalidateProjectView(projectId, { clearDraft: true }); resource.reload(); setValidation(null);
+              setNotice(`已移除「${mapping.label || mapping.entity}」資料類型 Mapping；原始資料未刪除。`);
+            });
+          }}>移除資料類型</button></div>
         </article>)}</div>}
         {editing && <section className="card"><h3>編輯 {editing.entity}</h3><form onSubmit={(event) => { event.preventDefault(); perform(async () => { await saveMapping(editing); setEditing(null); }); }}>
           <div className="form-grid"><label>資料類型顯示名稱<input required value={editing.label || editing.entity} onChange={(event) => setEditing({ ...editing, label: event.target.value })} /></label></div>

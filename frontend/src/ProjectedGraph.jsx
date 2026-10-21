@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Background, Controls, MiniMap, ReactFlow, useEdgesState, useNodesState } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { apiUrl } from './config';
+import { authenticatedFetch } from './api';
 
 const colors = ['#185fa5', '#0f6e56', '#854f0b', '#993c1d', '#5f3dc4'];
 
@@ -40,7 +41,7 @@ export default function ProjectedGraph({ projectId }) {
 
   const load = useCallback(() => {
     setStatus('載入 Mapping 投影圖譜…'); setError(null);
-    fetch(apiUrl(`/query/graph/projection?project_id=${encodeURIComponent(projectId)}&limit=120`))
+    authenticatedFetch(apiUrl(`/query/graph/projection?project_id=${encodeURIComponent(projectId)}&limit=120`))
       .then(async (response) => { const body = await response.json(); if (!response.ok) throw new Error(body.detail || `HTTP ${response.status}`); return body; })
       .then((graph) => {
         setRawNodes(graph.nodes);

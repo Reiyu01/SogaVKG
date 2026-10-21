@@ -1,12 +1,15 @@
 import { useState } from 'react';
 import { NavLink } from 'react-router-dom';
+import { useAuth } from './auth';
 
 export default function Sidebar() {
   const [collapsed, setCollapsed] = useState(false);
+  const { user, logout } = useAuth();
   return <aside className={`sidebar ${collapsed ? 'collapsed' : ''}`} aria-label="全域導覽">
     <div className="brand"><span className="brand-icon" aria-hidden="true">◇</span>{!collapsed && <span className="brand-name">Soga Knowledge</span>}</div>
     <NavLink to="/projects" title="專案列表"><span aria-hidden="true">▦</span>{!collapsed && <span className="nav-label">專案列表</span>}</NavLink>
     <NavLink to="/guide" title="使用教學"><span aria-hidden="true">?</span>{!collapsed && <span className="nav-label">使用教學</span>}</NavLink>
-    <div className="sidebar-footer"><button aria-label={collapsed ? '展開側欄' : '收合側欄'} onClick={() => setCollapsed(!collapsed)}>{collapsed ? '→' : '←'}</button>{!collapsed && <small style={{ display: 'block', marginTop: 16 }}>連接資料 · 理解關係</small>}</div>
+    {user?.role === 'admin' && <NavLink to="/admin" title="管理者控制台"><span aria-hidden="true">⚙</span>{!collapsed && <span className="nav-label">管理者</span>}</NavLink>}
+    <div className="sidebar-footer"><button aria-label={collapsed ? '展開側欄' : '收合側欄'} onClick={() => setCollapsed(!collapsed)}>{collapsed ? '→' : '←'}</button>{!collapsed && <><small style={{ display: 'block', marginTop: 16 }}>{user?.display_name} · {user?.role === 'admin' ? '管理者' : '使用者'}</small><button style={{ marginTop: 8 }} onClick={logout}>登出</button></>}</div>
   </aside>;
 }

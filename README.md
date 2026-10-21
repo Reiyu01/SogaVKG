@@ -20,6 +20,7 @@ SogaVKG 讓資料具有一致且可查詢的語意：
 
 | 能力 | 說明 |
 | --- | --- |
+| 帳號與權限 | 登入後依專案擁有者／成員隔離資料；管理者可管理帳號與指派專案。 |
 | 專案工作區 | 將來源、Mapping、建置紀錄與查詢限制在同一個專案。 |
 | 資料來源 | 探勘 SQLite、PostgreSQL 與 Google Sheets 的表格／工作表、欄位與樣本資料。 |
 | 視覺化 Mapping | 在網頁建立實體、屬性、主鍵與關係對應，並儲存為專案內 YAML。 |
@@ -28,7 +29,7 @@ SogaVKG 讓資料具有一致且可查詢的語意：
 | 圖譜探索 | 顯示概念圖、資料節點、節點屬性與關係展開。 |
 | 查詢 | 使用 Mapping 驅動的唯讀查詢；設定相容模型服務後可使用自然語言查詢。 |
 
-目前尚未提供 MySQL adapter、使用者／角色權限、持久化背景工作佇列，以及正式環境的每專案 Neo4j 隔離。詳見 [TODO.md](TODO.md)。
+目前尚未提供 MySQL adapter、持久化背景工作佇列，以及正式環境的每專案 Neo4j 隔離。詳見 [TODO.md](TODO.md)。
 
 ## 核心流程
 
@@ -63,6 +64,8 @@ uvicorn app.main:app --reload --port 8000
 
 `.env` 中的 `MY_MODEL_*` 只在使用自然語言查詢時需要設定。`SQLITE_DB_PATH` 是舊有單一來源流程的可選預設值；新版專案流程請直接在介面建立資料來源。
 
+首次啟動前，請在 `backend/.env` 設定 `SOGAVKG_ADMIN_EMAIL` 和 `SOGAVKG_ADMIN_PASSWORD`（至少 12 字元）。若該 Email 尚未註冊，系統會建立管理者；若已存在，會將該帳號提升為管理者。忘記密碼目前需由管理者／伺服器維運流程重設，請妥善保存初始憑證。`SOGAVKG_ALLOW_REGISTRATION=true` 才會開放自行註冊；預設關閉。管理者登入後可在「管理者」頁停用帳號、調整角色，並把既有專案指派給使用者。
+
 ### 2. 啟動前端
 
 另開一個終端機：
@@ -84,6 +87,18 @@ VITE_API_BASE_URL=http://127.0.0.1:8000
 
 ## 操作方式
 
+### 正式部署與搬移資料
+
+正式環境請使用 HTTPS，設定 `SOGAVKG_COOKIE_SECURE=true`，並將 `CORS_ALLOW_ORIGINS` 設為實際前端網址。不要把 `.env`、模型 API Key 或資料庫密碼放進 Git 或前端。
+
+請把以下資料放在持久化磁碟／Docker Volume，而不是容器可丟棄的檔案系統：
+
+- `SOGAVKG_DATA_DIR`：平台狀態 SQLite 與文件流程發布資料庫。
+- `SOGAVKG_PROJECT_MAPPING_DIR`：各專案 Mapping YAML。
+- 原始 SQLite 檔案（如果來源不是外部 PostgreSQL／Google Sheets）。
+
+搬機時需同時停寫並備份以上目錄，以及 `backend/.env` 中需要的非程式設定；在新機掛載到相同路徑，或更新來源設定中的 SQLite 路徑。PostgreSQL／Google Sheets 憑證參照的環境變數也要在新機重新設定。搬移前後應確認專案數、Mapping、文件流程紀錄與圖譜查詢都正常，再切換使用者流量。SQLite 備份建議使用 SQLite backup API 或在停機後複製，避免只複製正在寫入中的資料庫檔案。
+
 ### 1. 建立專案
 
 從首頁建立專案。專案是資料來源、Mapping、發布版本與圖譜查詢的隔離單位；不同資料主題應建立不同專案。
@@ -94,7 +109,7 @@ VITE_API_BASE_URL=http://127.0.0.1:8000
 
 - **SQLite**：提供後端主機可讀取的資料庫檔案路徑。
 - **PostgreSQL**：提供 host、port、database、username 與存放密碼的環境變數名稱（`credential_ref`）。
-- **Google Sheets**：提供 Spreadsheet ID，以及存放 service account JSON 的環境變數名稱（`credential_ref`）。將 service account 的 email 加入試算表共用名單，至少給予檢視者權限。
+- **Google Sheets／Drive Excel**：提供 Google 試算表或 Drive `.xlsx` 檔案 ID，以及存放 service account JSON 的環境變數名稱（`credential_ref`）。將 service account 的 email 加入檔案共用名單，至少給予檢視者權限；讀取 `.xlsx` 另需啟用 Google Drive API。`.xls` 舊格式不支援，請另存為 `.xlsx`。
 
 憑證只應存在後端環境變數或秘密管理服務，絕不可放進 Mapping、Git 或前端程式。
 

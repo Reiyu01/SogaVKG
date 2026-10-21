@@ -6,7 +6,7 @@ import os
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 
 # backend/data/
-DATA_DIR = BACKEND_ROOT / "data"
+DATA_DIR = Path(os.getenv("SOGAVKG_DATA_DIR", str(BACKEND_ROOT / "data"))).expanduser()
 
 # An optional deployment-level default. Product flows should supply a source
 # explicitly; the bundled sample database is not a platform assumption.
@@ -27,4 +27,4 @@ MAPPING_DIR = (
     / "semantic"
     / "mappings"
 )
-PROJECT_MAPPING_ROOT = PROJECT_ROOT / "semantic" / "projects"
+PROJECT_MAPPING_ROOT = Path(os.getenv("SOGAVKG_PROJECT_MAPPING_DIR", str(PROJECT_ROOT / "semantic" / "projects"))).expanduser()

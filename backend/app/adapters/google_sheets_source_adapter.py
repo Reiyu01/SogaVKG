@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 import os
 import time
+from datetime import date, datetime, time as datetime_time
+from io import BytesIO
 from collections import Counter
 from threading import Lock
 from typing import Any
+from urllib.parse import quote
 
 from app.adapters.source_adapter import SourceAdapter
 
@@ -20,11 +23,14 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
     # per-minute read quota.
     _snapshot_ttl_seconds = 120
     _snapshot_cache: dict[tuple[str, str], tuple[float, dict[str, tuple[list[str], list[dict[str, Any]]]]]] = {}
+    _excel_cache: dict[tuple[str, str], tuple[float, dict[str, tuple[list[str], list[dict[str, Any]]]]]] = {}
     _snapshot_lock = Lock()
 
     def __init__(self, config: dict[str, Any], spreadsheet: Any | None = None):
         self.config = config
         self._injected_spreadsheet = spreadsheet is not None
+        self._excel_file = False
+        self._excel_tables: dict[str, tuple[list[str], list[dict[str, Any]]]] = {}
         self.spreadsheet = spreadsheet or self._open_spreadsheet()
         self._schema: dict[str, Any] | None = None
         self._tables: dict[str, tuple[list[str], list[dict[str, Any]]]] = {}
@@ -48,11 +54,115 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
             raise ValueError("Google Sheets credential_ref does not contain valid JSON") from error
         credentials = Credentials.from_service_account_info(
             service_account,
-            scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"],
+            scopes=[
+                "https://www.googleapis.com/auth/spreadsheets.readonly",
+                "https://www.googleapis.com/auth/drive.readonly",
+            ],
         )
-        return gspread.authorize(credentials).open_by_key(self.config["spreadsheet_id"])
+        cache_key = self._cache_key()
+        with self._snapshot_lock:
+            excel_snapshot = self._excel_cache.get(cache_key)
+            if excel_snapshot and excel_snapshot[0] > time.monotonic():
+                self._excel_file = True
+                self._excel_tables = excel_snapshot[1]
+                return None
+        try:
+            return gspread.authorize(credentials).open_by_key(self.config["spreadsheet_id"])
+        except Exception as error:
+            message = str(error).lower()
+            if "must not be an office file" not in message and "operation is not supported for this document" not in message:
+                raise
+            self._excel_tables = self._download_excel(credentials)
+            self._excel_file = True
+            with self._snapshot_lock:
+                self._excel_cache[cache_key] = (time.monotonic() + self._snapshot_ttl_seconds, self._excel_tables)
+            return None
+
+    def _download_excel(self, credentials: Any) -> dict[str, tuple[list[str], list[dict[str, Any]]]]:
+        try:
+            from google.auth.transport.requests import AuthorizedSession
+        except ImportError as error:
+            raise RuntimeError("Drive Excel support requires google-auth; install backend requirements first") from error
+        file_id = quote(str(self.config["spreadsheet_id"]), safe="")
+        url = f"https://www.googleapis.com/drive/v3/files/{file_id}"
+        response = AuthorizedSession(credentials).get(url, params={"alt": "media", "supportsAllDrives": "true"}, timeout=(10, 60), stream=True)
+        if response.status_code in {403, 404}:
+            try:
+                api_error = response.json().get("error", {})
+                reasons = [item.get("reason", "") for item in api_error.get("errors", [])]
+                reasons.extend(item.get("reason", "") for item in api_error.get("details", []))
+                api_message = api_error.get("message", "")
+            except (ValueError, TypeError):
+                reasons, api_message = [], ""
+            reason = ", ".join(dict.fromkeys(filter(None, reasons)))
+            if "SERVICE_DISABLED" in reason or "accessNotConfigured" in reason:
+                raise ValueError("Drive API 尚未在 Service Account JSON 的 project_id 所屬 Cloud 專案啟用。請在該專案啟用 Google Drive API 後稍候重試。")
+            if response.status_code == 404 or "notFound" in reason or "insufficientFilePermissions" in reason:
+                raise ValueError("Drive 找不到此檔案或 Service Account 無權讀取。請確認檔案 ID 正確，並將檔案分享給 Service Account 的 client_email；若檔案在共用雲端硬碟，請把 Service Account 加入該雲端硬碟並確認下載權限。")
+            if "ACCESS_TOKEN_SCOPE_INSUFFICIENT" in reason:
+                raise ValueError("Google 憑證權限範圍不足；請重啟後端以重新載入 Drive 唯讀 scope，並確認 credential_ref 指向正確的 Service Account JSON。")
+            raise ValueError(f"Google Drive API 回傳 HTTP {response.status_code}{f' ({reason})' if reason else ''}: {api_message or '請確認 API、檔案分享權限與檔案 ID。'}")
+        response.raise_for_status()
+        chunks = []
+        size = 0
+        for chunk in response.iter_content(chunk_size=1024 * 1024):
+            size += len(chunk)
+            if size > 50 * 1024 * 1024:
+                response.close()
+                raise ValueError("Google Drive Excel 檔案超過 50 MB 讀取上限；請縮小檔案後重試。")
+            chunks.append(chunk)
+        response.close()
+        return self._parse_excel(b"".join(chunks))
+
+    @classmethod
+    def _parse_excel(cls, content: bytes) -> dict[str, tuple[list[str], list[dict[str, Any]]]]:
+        try:
+            from openpyxl import load_workbook
+        except ImportError as error:
+            raise RuntimeError("Drive Excel support requires openpyxl; install backend requirements first") from error
+        if content.startswith(bytes.fromhex("d0cf11e0a1b11ae1")):
+            raise ValueError("目前不支援舊版 Excel .xls；請另存為 .xlsx 後再連線。")
+        if not content.startswith(b"PK"):
+            raise ValueError("Google Drive 檔案不是可讀取的 .xlsx；請確認檔案格式並另存為 .xlsx。")
+        try:
+            workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
+            tables = {}
+            for worksheet in workbook.worksheets:
+                iterator = worksheet.iter_rows(values_only=True)
+                raw_headers = next(iterator, ())
+                headers = [str(value).strip() if value is not None else "" for value in raw_headers]
+                while headers and not headers[-1]:
+                    headers.pop()
+                if not headers:
+                    continue
+                if any(not header for header in headers) or len(set(headers)) != len(headers):
+                    raise ValueError(f"工作表「{worksheet.title}」的第一列欄名不可空白或重複。")
+                rows = []
+                for values in iterator:
+                    row_values = list(values[:len(headers)])
+                    row_values.extend([None] * (len(headers) - len(row_values)))
+                    if not any(value not in (None, "") for value in row_values):
+                        continue
+                    rows.append({header: cls._excel_value(value) for header, value in zip(headers, row_values)})
+                tables[worksheet.title] = (headers, rows)
+            workbook.close()
+            if not tables:
+                raise ValueError("Excel 檔案沒有包含可讀取欄名的工作表。")
+            return tables
+        except ValueError:
+            raise
+        except Exception as error:
+            raise ValueError(f"無法解析 Excel .xlsx 檔案：{error}") from error
+
+    @staticmethod
+    def _excel_value(value: Any) -> Any:
+        if isinstance(value, (datetime, date, datetime_time)):
+            return value.isoformat()
+        return value
 
     def _worksheet(self, table: str):
+        if self._excel_file:
+            raise KeyError(table)
         return self.spreadsheet.worksheet(table)
 
     @staticmethod
@@ -76,11 +186,29 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
     def _load_table(self, table: str) -> tuple[list[str], list[dict[str, Any]]]:
         if table in self._tables:
             return self._tables[table]
+        if self._excel_file:
+            if table not in self._excel_tables:
+                raise KeyError(table)
+            return self._excel_tables[table]
         worksheet = self._worksheet(table)
-        rows = [dict(row) for row in self._read_with_retry(worksheet.get_all_records)]
-        # get_all_records already reads the header row. Only fetch it separately
-        # for an empty worksheet, where there is no record from which to infer it.
-        headers = list(rows[0]) if rows else list(self._read_with_retry(lambda: worksheet.row_values(1)))
+        headers = [str(value) if value is not None else "" for value in self._read_with_retry(lambda: worksheet.row_values(1))]
+        # Google Sheets may report unused columns to the right of the actual
+        # header as empty strings. They are not fields and should not be passed
+        # to gspread as duplicate record keys.
+        while headers and not headers[-1].strip():
+            headers.pop()
+        if any(not header.strip() for header in headers):
+            raise ValueError(f"工作表「{table}」的第一列有未命名欄位；請補上欄名或刪除該空白欄。")
+        duplicates = sorted({header for header in headers if headers.count(header) > 1})
+        if duplicates:
+            raise ValueError(f"工作表「{table}」的第一列有重複欄名：{duplicates}")
+        if headers:
+            try:
+                rows = [dict(row) for row in self._read_with_retry(lambda: worksheet.get_all_records(expected_headers=headers))]
+            except Exception as error:
+                raise ValueError(f"工作表「{table}」讀取失敗：{error}") from error
+        else:
+            rows = []
         self._tables[table] = (headers, rows)
         return self._tables[table]
 
@@ -118,6 +246,19 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         # adapter to avoid rapidly exhausting the Sheets read quota.
         if self._schema is not None:
             return self._schema
+        if self._excel_file:
+            tables = []
+            for name, (headers, rows) in self._excel_tables.items():
+                columns = [{
+                    "name": header,
+                    "type": self._column_type([row.get(header) for row in rows]),
+                    "nullable": any(row.get(header) in (None, "") for row in rows),
+                    "default": None,
+                    "primary_key": False,
+                } for header in headers]
+                tables.append({"name": name, "row_count": len(rows), "columns": columns, "foreign_keys": [], "sample_rows": rows[:5]})
+            self._schema = {"source_type": self.source_type, "spreadsheet_id": self.config["spreadsheet_id"], "file_format": "xlsx", "tables": tables}
+            return self._schema
         self._restore_snapshot()
         tables = []
         for worksheet in self.spreadsheet.worksheets():
@@ -137,9 +278,17 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         return self._schema
 
     def table_columns(self, table: str) -> set[str]:
+        if self._excel_file:
+            if table not in self._excel_tables:
+                raise KeyError(table)
+            return set(self._excel_tables[table][0])
         return set(self._load_table(table)[0])
 
     def read_rows(self, table: str) -> list[dict[str, Any]]:
+        if self._excel_file:
+            if table not in self._excel_tables:
+                raise KeyError(table)
+            return self._excel_tables[table][1]
         return self._rows(table)
 
     def values(self, table: str, column: str) -> set[Any]:
@@ -148,7 +297,15 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
     def find_rows(self, table: str, column: str | None = None, value: Any = None, limit: int = 300) -> list[dict[str, Any]]:
         rows = self._rows(table)
         if column is not None:
-            rows = [row for row in rows if row.get(column) == value]
+            # Graph node IDs travel through URL query parameters, which turn
+            # numeric sheet values into strings (e.g. 1 -> "1"). Compare
+            # their textual forms as a fallback so the original row can still
+            # be located when a node is expanded or edited.
+            rows = [
+                row for row in rows
+                if row.get(column) == value
+                or (row.get(column) is not None and value is not None and str(row.get(column)) == str(value))
+            ]
         return rows[:limit]
 
     def duplicate_keys(self, table: str, primary_key: str) -> dict[str, Any]:

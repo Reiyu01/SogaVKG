@@ -76,6 +76,20 @@ class SemanticQueryPlannerTests(unittest.TestCase):
         validated = planner.validate({"steps": [{"id": "step1", "entity": "Asset", "filters": [{"field": "asset_name", "operator": "like", "value": "Camera"}]}]})
         self.assertEqual(validated[0]["filters"][0]["operator"], "LIKE")
 
+    def test_accepts_entity_heading_with_its_display_label(self):
+        planner = SemanticQueryPlanner.__new__(SemanticQueryPlanner)
+        planner.policy = QueryPlanPolicy()
+        planner.mapping_relations = []
+        mapping = {"label": "UCL入口指引", "properties": {"title": {"column": "title"}}}
+        planner.mapper = type("Mapper", (), {
+            "mappings": {"UCL入口指引": mapping},
+            "get_entity": lambda _, entity: mapping if entity == "UCL入口指引" else None,
+        })()
+
+        validated = planner.validate({"steps": [{"id": "s1", "entity": "UCL入口指引（UCL入口指引）", "fields": ["title"]}]})
+
+        self.assertEqual(validated[0]["entity"], "UCL入口指引")
+
 
 if __name__ == "__main__":
     unittest.main()

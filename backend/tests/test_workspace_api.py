@@ -56,6 +56,29 @@ class WorkspaceAPITests(unittest.TestCase):
             builder.inspect_saved_source("s", "q")
         self.assertEqual(error.exception.status_code, 404)
 
+    def test_deleting_source_removes_its_mappings_and_dangling_references(self):
+        self.state.save_source({"id": "s2", "project_id": "p", "name": "Other", "source_type": "sqlite", "config": {"path": str(self.db)}})
+        other = {"entity": "Other", "source": {}, "ingestion": {"source_id": "s2", "source_table": "records", "primary_key": "id"}, "properties": {"title": {"column": "title"}}, "relations": {"record": {"target": {"entity": "Record"}, "ingestion": {"foreign_key": "record_id"}}}}
+        MappingService(self.root / "p" / "mappings").save_mapping(other)
+        alignment = self.state.save_entity_alignment({"id": "alignment", "project_id": "p", "source_entity": "Record", "target_entity": "Other", "source_column": "id", "target_column": "id"})
+
+        result = builder.delete_source("s")
+
+        self.assertEqual(result["removed_entities"], 1)
+        self.assertIsNone(self.state.get_source("s"))
+        remaining = builder.get_mapping_service("p").list_mappings()
+        self.assertEqual([item["entity"] for item in remaining], ["Other"])
+        self.assertEqual(remaining[0]["relations"], {})
+        self.assertEqual(self.state.list_entity_alignments("p"), [])
+
+    def test_can_remove_an_orphaned_mapping_from_a_project(self):
+        self.state.delete_source("s")
+
+        result = builder.delete_mapping("Record", "p")
+
+        self.assertEqual(result["entity"], "Record")
+        self.assertEqual(builder.get_mapping_service("p").list_mappings(), [])
+
     def test_restore_includes_concept_alignments_and_preserves_other_project(self):
         alignment = {"source_entity": "Record", "target_entity": "Other", "source_column": "id", "target_column": "id"}
         saved = self.state.save_entity_alignment({"id": "p-alignment", "project_id": "p", **alignment})

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from pathlib import Path
 import os
@@ -47,6 +47,7 @@ class SourceSchemaRequest(BaseModel):
     source_type: str = "sqlite"
     path: str | None = None
     config: dict[str, Any] = Field(default_factory=dict)
+    project_id: str | None = None
 
 class BuildRequest(BaseModel):
     reset: bool = True
@@ -79,6 +80,7 @@ class MappingRequest(BaseModel):
 class MappingReplaceRequest(BaseModel):
     project_id: str
     mappings: list[MappingRequest] = Field(min_length=1)
+    replace_source_id: str | None = None
 
 class EntityAlignmentRequest(BaseModel):
     project_id: str
@@ -126,6 +128,31 @@ def get_mapper(project_id: str | None = None) -> SemanticMapper:
 
 def get_mapping_service(project_id: str) -> MappingService:
     return MappingService(project_mapping_dir(project_id))
+
+
+def remove_project_entities(project_id: str, entities: set[str]) -> int:
+    """Remove entity mappings and metadata that can no longer resolve to them."""
+    if not entities:
+        return 0
+    service = get_mapping_service(project_id)
+    remaining = []
+    for mapping in service.list_mappings():
+        if mapping.get("entity") in entities:
+            continue
+        mapping = dict(mapping)
+        mapping["relations"] = {
+            name: relation for name, relation in mapping.get("relations", {}).items()
+            if relation.get("target", {}).get("entity") not in entities
+        }
+        remaining.append(mapping)
+    service.replace_all(remaining)
+    for rule in state_repository.list_relation_rules(project_id):
+        if rule.get("source_entity") in entities or rule.get("target_entity") in entities:
+            state_repository.delete_relation_rule(project_id, rule["id"])
+    for alignment in state_repository.list_entity_alignments(project_id):
+        if alignment.get("source_entity") in entities or alignment.get("target_entity") in entities:
+            state_repository.delete_entity_alignment(project_id, alignment["id"])
+    return len(entities)
 
 
 def resolve_sqlite_path(
@@ -201,12 +228,17 @@ def get_source_schema(request: SourceSchemaRequest):
 # ======================================================
 
 @router.get("/projects")
-def list_projects():
-    return {"projects": state_repository.list_projects()}
+def list_projects(request: Request):
+    user = getattr(request.state, "user", None)
+    projects = state_repository.list_projects() if not user or user["role"] == "admin" else state_repository.list_user_projects(user["id"])
+    return {"projects": projects}
 
 @router.post("/projects")
-def create_project(request: ProjectRequest):
-    project = state_repository.create_project({"id": str(uuid.uuid4()), "name": request.name, "description": request.description})
+def create_project(request: ProjectRequest, http_request: Request):
+    user = getattr(http_request.state, "user", None)
+    project = state_repository.create_project({"id": str(uuid.uuid4()), "name": request.name, "description": request.description, "owner_user_id": user["id"] if user else None})
+    if user:
+        state_repository.add_project_member(project["id"], user["id"], "owner")
     if request.import_legacy_mappings:
         get_mapping_service(project["id"]).replace_all(mapping_service.list_mappings())
     return project
@@ -289,7 +321,17 @@ def validate_mappings(project_id: str, request: BuildRequest):
         else:
             duplicates = adapter.duplicate_keys(table, primary_key)
             if duplicates["duplicate_key_count"]:
-                warnings.append(f"{entity}: {duplicates['duplicate_key_count']} duplicate primary key value(s), affecting {duplicates['duplicate_row_count']} extra row(s)")
+                samples = ", ".join(
+                    f"{sample['primary_key']!r} ({sample['occurrences']} rows)"
+                    for sample in duplicates.get("samples", [])[:5]
+                )
+                warning = (
+                    f"{entity}: 欄位 '{primary_key}' 有 {duplicates['duplicate_key_count']} 組重複值，"
+                    f"多出 {duplicates['duplicate_row_count']} 筆"
+                )
+                if samples:
+                    warning += f"；樣本：{samples}"
+                warnings.append(warning)
         for name, definition in mapping.get("properties", {}).items():
             if definition.get("column") not in columns: errors.append(f"{entity}.{name}: column '{definition.get('column')}' does not exist")
         for name, relation in mapping.get("relations", {}).items():
@@ -438,10 +480,22 @@ def inspect_saved_source(source_id: str, project_id: str):
 
 @router.delete("/sources/{source_id}")
 def delete_source(source_id: str):
+    source = state_repository.get_source(source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Source profile not found")
+    removed_entities = 0
+    project_id = source.get("project_id")
+    if project_id:
+        bound = {
+            mapping.get("entity")
+            for mapping in get_mapping_service(project_id).list_mappings()
+            if mapping.get("ingestion", {}).get("source_id") == source_id
+        }
+        removed_entities = remove_project_entities(project_id, bound)
     if not state_repository.delete_source(source_id):
         raise HTTPException(status_code=404, detail="Source profile not found")
     forget_source_password(source_id)
-    return {"status": "deleted", "id": source_id}
+    return {"status": "deleted", "id": source_id, "removed_entities": removed_entities}
 
 @router.post("/sources/{source_id}/active")
 def set_source_active(source_id: str, active: bool):
@@ -498,10 +552,14 @@ def replace_mappings(request: MappingReplaceRequest):
         raise HTTPException(status_code=400, detail="Every mapping must belong to project_id")
 
     mappings = [mapping.model_dump() for mapping in request.mappings]
-    # A Builder run describes one source-backed model. Keep previously created
-    # entity types in the project so a second source can add GoogleSheetAsset
-    # beside the existing Asset model.
     existing = {item["entity"]: item for item in get_mapping_service(request.project_id).list_mappings()}
+    if request.replace_source_id:
+        # A Builder save replaces the selected entities for this source, while
+        # retaining mappings owned by other source profiles in the project.
+        existing = {
+            entity: item for entity, item in existing.items()
+            if item.get("ingestion", {}).get("source_id") != request.replace_source_id
+        }
     existing.update({item["entity"]: item for item in mappings})
     get_mapping_service(request.project_id).replace_all(list(existing.values()))
     return {"status": "saved", "project_id": request.project_id, "count": len(mappings), "project_entity_count": len(existing)}
@@ -779,18 +837,17 @@ def save_mapping(
 @router.delete("/mapping/{entity}")
 def delete_mapping(
     entity: str,
+    project_id: str,
 ):
-    deleted = mapping_service.delete_mapping(
-        entity
-    )
-
-    if not deleted:
+    service = get_mapping_service(project_id)
+    if not any(item.get("entity") == entity for item in service.list_mappings()):
         raise HTTPException(
             status_code=404,
             detail=f"Mapping not found: {entity}",
         )
-
+    remove_project_entities(project_id, {entity})
     return {
         "status": "deleted",
+        "project_id": project_id,
         "entity": entity,
     }

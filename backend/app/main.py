@@ -10,10 +10,12 @@ from fastapi import FastAPI
 from app.api.builder import router as builder_router
 from app.api.query import router as query_router
 from app.api.pipelines import router as pipelines_router
+from app.api.auth import router as auth_router, auth_scope_middleware, bootstrap_admin
 app = FastAPI(
     title="Laboratory Data Platform",
     version="0.1.0",
 )
+app.middleware("http")(auth_scope_middleware)
 import os
 
 from fastapi.middleware.cors import CORSMiddleware
@@ -30,11 +32,17 @@ app.add_middleware(
     allow_origins=configured_origins(),
     allow_methods=["*"],
     allow_headers=["*"],
+    allow_credentials=True,
 )
 
 app.include_router(query_router)
 app.include_router(builder_router)
 app.include_router(pipelines_router)
+app.include_router(auth_router)
+
+@app.on_event("startup")
+def ensure_bootstrap_admin():
+    bootstrap_admin()
 
 
 @app.get("/health")

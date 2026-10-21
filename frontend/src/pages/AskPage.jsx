@@ -42,8 +42,12 @@ export default function AskPage({ projectId }) {
     const text = question.trim();
     if (!text || controller.current) return;
     const current = new AbortController();
+    // crypto.randomUUID() is only exposed in secure contexts in some browsers.
+    // The app may be opened over plain HTTP on a LAN during demos, so retain a
+    // fallback or the submit lock would be set before the chat message exists.
+    const id = globalThis.crypto?.randomUUID?.()
+      || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     controller.current = current; setBusy(true); setQuestion('');
-    const id = crypto.randomUUID();
     setMessages((items) => [...items, { id: `${id}-user`, user: text }, { id, loading: true }]);
     const update = (values) => setMessages((items) => items.map((item) => item.id === id ? { ...item, ...values, loading: false } : item));
     try {
