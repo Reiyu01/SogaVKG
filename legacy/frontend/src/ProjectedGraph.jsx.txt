@@ -8,7 +8,7 @@ const colors = ['#185fa5', '#0f6e56', '#854f0b', '#993c1d', '#5f3dc4'];
 
 function positionNodes(items) {
   const groups = [...new Set(items.map((item) => item.entity))];
-  return items.map((item, index) => {
+  return items.map((item) => {
     const groupIndex = groups.indexOf(item.entity);
     const groupItems = items.filter((candidate) => candidate.entity === item.entity);
     const withinGroup = groupItems.indexOf(item);

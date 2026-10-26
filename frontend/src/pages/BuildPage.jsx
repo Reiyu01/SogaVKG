@@ -150,10 +150,6 @@ function HelpTip({ children }) {
   );
 }
 
-function StepIntro({ title, children }) {
-  return <div style={{ margin: '-2px 0 18px', padding: '12px 14px', borderLeft: '3px solid #185fa5', borderRadius: 6, background: '#eef6ff', color: '#344054', fontSize: 13, lineHeight: 1.55 }}><strong>{title}</strong><div style={{ marginTop: 3 }}>{children}</div></div>;
-}
-
 function Input({ label, help, value, onChange, disabled = false, containerStyle, type = 'text' }) {
   return (
     <label style={{ display: 'block', marginBottom: 14, ...containerStyle }}>
@@ -645,9 +641,6 @@ async function startBuild() {
     return (
         <>
         <Card title="基本設定">
-            <StepIntro title="先決定資料從哪裡來">
-              資料來源是「可重複使用的連線設定」。選取後，這次建立的資料類型、關係與之後的圖譜查詢都會使用同一份資料。
-            </StepIntro>
             <Input
             label="這份資料模型的名稱"
             help="用來辨識這次建模工作；不會修改原始資料。"
@@ -871,10 +864,7 @@ async function startBuild() {
 
     if (step === 1) {
     return (
-        <Card title="Source Schema">
-        <StepIntro title="選擇要放進知識圖譜的資料">
-          系統已預設選取全部資料表。勾選的資料表會成為後續可命名、可連結與可查詢的資料類型；只要取消不想納入的表即可。
-        </StepIntro>
+        <Card title="選擇資料表">
         {!schema && (
             <div
             style={{
@@ -1187,9 +1177,6 @@ async function startBuild() {
     if (selectedEntities.length === 0) {
         return (
         <Card title="資料類型與欄位">
-        <StepIntro title="替資料表取一個容易理解的名稱">
-          為資料表設定符合你領域的名稱，確認每筆資料的唯一編號，並決定哪些欄位要顯示在圖譜中。
-        </StepIntro>
             <div
             style={{
                 padding: 14,
@@ -1206,9 +1193,6 @@ async function startBuild() {
 
     return (
         <Card title="資料類型與欄位">
-        <StepIntro title="替資料表取一個容易理解的名稱">
-          為資料表設定符合你領域的名稱，確認每筆資料的唯一編號，並決定哪些欄位要顯示在圖譜中。
-        </StepIntro>
         <div style={{ margin: '-4px 0 18px', padding: '10px 12px', borderRadius: 7, background: '#f7f7f7', color: '#475467', fontSize: 13 }}>
           本次資料模型固定使用：<strong>{sourceId ? (sources.find((source) => source.id === sourceId)?.name || sourceType) : `${sourceType}（本次使用）`}</strong>。
           若要使用另一個來源，請回到第一步重新開始一份資料模型。
@@ -1506,18 +1490,6 @@ async function startBuild() {
 
     return (
         <Card title="資料之間的關係">
-        <StepIntro title="確認「哪個欄位連到哪一筆資料」">
-          系統已依資料庫關聯預填。你主要只需要確認來源欄位、目標資料類型與目標的唯一編號；其他命名設定可保留預設值。
-        </StepIntro>
-        <div
-            style={{
-            marginBottom: 16,
-            fontSize: 13,
-            color: '#666',
-            }}
-        >
-            系統會根據資料庫關聯自動預填。若沒有偵測到關係（例如 Google Sheets），請按「新增關係」後選擇兩側要比對的欄位。
-        </div>
 
         {entitiesWithRelations.map((entity) => {
             const entityIndex = entities.findIndex(
@@ -1846,9 +1818,6 @@ async function startBuild() {
 
     return (
         <>
-        <StepIntro title="最後確認模型會如何讀取資料">
-          這裡會顯示資料類型、欄位與關係的摘要。發布前仍會檢查唯一編號、欄位與關係是否能在來源資料中找到。
-        </StepIntro>
         {/* ==========================================
             Graph Structure Preview
         ========================================== */}
@@ -2087,9 +2056,6 @@ async function startBuild() {
             YAML Preview
         ========================================== */}
         <Card title="進階設定預覽">
-        <StepIntro title="這是系統使用的 Mapping 設定">
-          一般不需要直接修改；它用來讓平台日後以相同方式讀取資料。上方的可讀摘要才是主要確認內容。
-        </StepIntro>
             {selectedEntities.map((entity) => {
             const preview = {
                 entity: entity.entity,
@@ -2207,9 +2173,6 @@ async function startBuild() {
 
     return (
         <Card title="確認並發布資料模型">
-        <StepIntro title="發布不會修改原始資料">
-          系統只會儲存這份模型設定，並從來源即時投影圖譜。發布前會檢查欄位、唯一編號、重複資料與關係是否可對應。
-        </StepIntro>
         <div
             style={{
             marginBottom: 16,

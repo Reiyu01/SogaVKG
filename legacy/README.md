@@ -15,6 +15,7 @@
 | `backend/app/repositories/asset_repository_nouse.md.txt` | 已停用的資產 repository 草稿。 |
 | `backend/tests/`、`backend/scripts/test_*.txt`、`backend/scripts/demo情境範本.md.txt` | 舊 Cypher／匯入測試及直接查詢示範。正式測試改驗證逐步執行與跨來源 handoff。 |
 | `frontend/src/SemanticGraph.jsx.txt`、`frontend/src/pages/` | 已無路由引用的舊概念圖元件、GraphPage 包裝及 Neo4j 匯入頁。現用 ProjectGraphPage 與來源投影。 |
+| `frontend/src/ProjectedGraph.jsx.txt` | 舊版一次載入節點的來源投影圖譜元件。現行專案使用 `LazyProjectedGraph.jsx`，提供按需展開、實例搜尋與保存展開狀態；舊元件沒有路由引用。對應投影 API 暫時保留以維持 API 相容。 |
 | `TODO.md.txt` | 整理前路線圖，包含已撤回的靜態／混合規劃及每專案 Neo4j 部署方向。 |
 
 已移除的路由：`POST /query/`、`POST /query/plan/static`、`POST /query/graph/deactivate`、`GET /query/graph/stats`、`GET /query/graph/data`、`POST /query/ingest`、`GET /query/ingest/{job_id}`。

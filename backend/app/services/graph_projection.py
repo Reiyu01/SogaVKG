@@ -253,10 +253,10 @@ class GraphProjectionService:
             raise ValueError(f"{entity} has no source table")
         properties = mapping.get("properties", {})
         searchable = [item.get("column") for item in properties.values() if item.get("searchable") or item.get("fulltext")]
-        if not searchable:
-            searchable = [item.get("column") for item in properties.values() if item.get("column")]
         rows = self.source_for_entity(entity).read_rows(table)
-        if keyword and searchable:
+        if keyword and not searchable:
+            rows = []
+        elif keyword:
             normalized = keyword.lower()
             rows = [row for row in rows if any(normalized in str(row.get(column, "")).lower() for column in searchable)]
         rows = rows[:limit]

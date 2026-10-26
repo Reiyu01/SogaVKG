@@ -246,7 +246,7 @@ function LazyProjectedGraph({ projectId }) {
         <button type="submit" disabled={searchBusy}>{searchBusy ? '搜尋中…' : '搜尋圖譜'}</button>
         {searchMessage && <small role="status">{searchMessage}</small>}
       </form>
-      {!!searchResults.length && <div className="actions" style={{ marginTop: 8, flexWrap: 'wrap' }} aria-label="圖譜搜尋結果">{searchResults.map((item) => <button type="button" key={item.id} onClick={() => openSearchResult(item)} title={`${item.entity} · ${item.source_id}`}>{item.label} <small>· {item.entity}</small></button>)}</div>}
+      {!!searchResults.length && <div className="actions" style={{ marginTop: 8, flexWrap: 'wrap' }} aria-label="圖譜搜尋結果">{searchResults.map((item) => <button type="button" key={item.id} onClick={() => openSearchResult(item)} title={`${metadata[item.entity]?.name || '來源未標示'} · ${item.source_id}`}>{item.label} <small>· {item.entity} · {metadata[item.entity]?.name || '來源未標示'}</small></button>)}</div>}
       <div className="actions" aria-label="來源圖例" style={{ marginTop: 7 }}>{[...new Map(Object.values(metadata).map((item) => [item.name, item])).values()].map((item) => <small key={item.name}><span style={{ color: item.color }}>●</span> {item.name}</small>)}</div>
       {error && <Notice error={error} onRetry={reset} />}
     </div>
