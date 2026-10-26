@@ -669,19 +669,23 @@ async function startBuild() {
                 <select value={sourceId || ''} onChange={(event) => {
                   const source = sources.find((item) => item.id === event.target.value);
                   setSourceId(source?.id || null);
-                  if (!source) return;
+                  setSchema(null);
+                  setSelectedTables([]);
+                  setEntities([]);
+                  if (!source) { setSourceType('sqlite'); return; }
                   setSourceType(source.source_type);
                   setSourcePath(source.config.path || '');
                   if (source.source_type === 'postgresql') setPostgresConfig({ host: source.config.host || '', port: String(source.config.port || 5432), database: source.config.database || '', username: source.config.username || '', credential_ref: source.config.credential_ref || '', password: '' });
                   if (source.source_type === 'google_sheets') setGoogleSheetsConfig({ spreadsheet_id: source.config.spreadsheet_id || '', credential_ref: source.config.credential_ref || '' });
                 }} style={{ display: 'block', width: '100%', marginTop: 6, padding: '9px 11px', border: '1px solid #d8d8d8', borderRadius: 7 }}>
                   <option value="">新增或本次臨時使用資料來源</option>
-                  {sources.filter((source) => source.active).map((source) => <option key={source.id} value={source.id}>{source.name}（{source.source_type}）</option>)}
+                  {sources.filter((source) => source.active).map((source) => <option key={source.id} value={source.id}>{source.name}（{source.source_type === 'uploaded_file' ? '系統上傳檔' : source.source_type === 'prepared_dataset' ? '已整理資料集' : source.source_type}）</option>)}
                 </select>
                 <div style={{ marginTop: 5, color: '#667085', fontSize: 12 }}>選擇後按「連線並讀取結構」，再選擇要建模的資料表。</div>
               </label>
             )}
 
+            {sourceType !== 'uploaded_file' && sourceType !== 'prepared_dataset' && <>
             <div
             style={{
                 fontSize: 13,
@@ -732,7 +736,10 @@ async function startBuild() {
                 {type}
                 </button>
             ))}
-            </div>
+            </div></>}
+
+            {sourceType === 'uploaded_file' && <div className="notice" style={{ marginBottom: 18 }}>此來源是已確認的系統上傳檔。建置時會從專案暫存區讀取原始檔，並套用資料導入時確認的整理規則。</div>}
+            {sourceType === 'prepared_dataset' && <div className="notice" style={{ marginBottom: 18 }}>此來源是資料導入時保存的整理資料集。建置會讀取已保存的資料與正式主鍵 <code>platform_id</code>；原始來源不會被修改。</div>}
 
             {/* SQLite 設定 */}
             {sourceType === 'sqlite' && (
@@ -775,7 +782,7 @@ async function startBuild() {
             </>}
 
             {/* 尚未支援的資料來源 */}
-            {sourceType !== 'sqlite' && sourceType !== 'postgresql' && sourceType !== 'google_sheets' && (
+            {sourceType !== 'sqlite' && sourceType !== 'postgresql' && sourceType !== 'google_sheets' && sourceType !== 'uploaded_file' && sourceType !== 'prepared_dataset' && (
             <div
                 style={{
                 padding: 12,
@@ -813,11 +820,11 @@ async function startBuild() {
             }}
             disabled={
                 schemaLoading ||
-                sourceType !== 'sqlite' && sourceType !== 'postgresql' && sourceType !== 'google_sheets'
+                sourceType !== 'sqlite' && sourceType !== 'postgresql' && sourceType !== 'google_sheets' && sourceType !== 'uploaded_file' && sourceType !== 'prepared_dataset'
             }
             style={{
                 background:
-                sourceType === 'sqlite' || sourceType === 'postgresql' || sourceType === 'google_sheets'
+                sourceType === 'sqlite' || sourceType === 'postgresql' || sourceType === 'google_sheets' || sourceType === 'uploaded_file' || sourceType === 'prepared_dataset'
                     ? '#185fa5'
                     : '#aaa',
 
@@ -827,7 +834,7 @@ async function startBuild() {
                 padding: '10px 16px',
 
                 cursor:
-                sourceType === 'sqlite' || sourceType === 'postgresql' || sourceType === 'google_sheets'
+                sourceType === 'sqlite' || sourceType === 'postgresql' || sourceType === 'google_sheets' || sourceType === 'uploaded_file' || sourceType === 'prepared_dataset'
                     ? 'pointer'
                     : 'not-allowed',
 

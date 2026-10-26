@@ -15,13 +15,13 @@ ADAPTIVE_STEP_TOOL = {
     "type": "function",
     "function": {
         "name": "propose_next_query_step",
-        "description": "Propose exactly one bounded next query step. Use operation=count for questions asking how many/total records; use operation=records when the user needs the actual records or fields. Count steps are terminal and return an exact aggregate without loading record rows. Never write SQL. Filter fields must be semantic Mapping property names. Operators: =, !=, IN, LIKE, >, >=, <, <=. Use only Mapping relation IDs for handoffs.",
+        "description": "Propose exactly one bounded next query step. Use operation=count for one total across matching records; use operation=group_count after a records step when the user asks how many related records each prior record has; use operation=records when actual records or fields are needed. Aggregate steps are terminal. Never write SQL. Filter fields must be semantic Mapping property names. Operators: =, !=, IN, LIKE, >, >=, <, <=. Use only Mapping relation IDs for handoffs.",
         "parameters": {
             "type": "object",
             "properties": {
                 "id": {"type": "string"},
                 "entity": {"type": "string"},
-                "operation": {"type": "string", "enum": ["records", "count"], "description": "Use count for total-number questions; count is exact and terminal."},
+                "operation": {"type": "string", "enum": ["records", "count", "group_count"], "description": "Use count for one total; use group_count with input handoff to count related target records separately for each prior record. Both are exact terminal operations."},
                 "fields": {"type": "array", "items": {"type": "string"}},
                 "filters": {
                     "type": "array",
@@ -36,7 +36,7 @@ ADAPTIVE_STEP_TOOL = {
                         "required": ["field", "operator", "value"],
                     },
                 },
-                "input": {"type": "object"},
+                "input": {"type": "object", "properties": {"from_step": {"type": "string"}, "relation_id": {"type": "string"}}, "required": ["from_step", "relation_id"]},
             },
             "required": ["id", "entity", "operation"],
         },
@@ -98,7 +98,7 @@ class NLQueryGraph:
                 "You are an assistant that answers questions using the mapped data. Reply normally to non-data chat. ",
                 "For a data question, propose exactly one bounded query step at a time. After each result, decide whether another relation handoff is required. The executor assigns step IDs; the id you provide is ignored. ",
                 "When a question names an object from one Entity but asks for records in a related Entity, first query the Entity that owns that name/identifier, then use its Mapping relation handoff to query the requested records. The schema lists the exact direction and keys for every handoff. ",
-                "For questions asking how many, the total, or the number of records, propose operation=count with the relevant Entity and filters; do not fetch every row or select a display field just to count. A count is exact over mapped records with non-empty primary keys, and it is the final query step. For requests to list or describe records, use operation=records. ",
+                "For questions asking one overall total/how many records, propose operation=count with the relevant Entity and filters; do not fetch every row just to count. For questions asking how many related B records each A record has, first query A with operation=records, then query B with operation=group_count and input handoff to A; the executor groups by the Mapping relation key, returns one A row with related_count per matched A, and includes zero for A rows without related B. A group_count is exact and terminal. For requests to list or describe records, use operation=records. ",
                 "A zero-row result is not conclusive if another plausible Entity or Mapping relation route can answer the question. In that case propose a different starting route (no input on its first step); never repeat an already attempted identical step. ",
                 "For filters, use the exact property names under the chosen Entity in the schema, not physical database column names. Use only operators =, !=, IN, LIKE, >, >=, <, <=. If a filter is rejected, read the executor's specific reason and correct that field or operator on the next attempt. ",
                 "When the last result is enough, call finish_adaptive_query immediately. Do not keep querying after the question is answered. ",
@@ -157,7 +157,7 @@ class NLQueryGraph:
                 or input_spec.get("from_step") not in {item["id"] for item in session._plans}
             ):
                 relation = next((item for item in self.mapping_relations if item["id"] == input_spec.get("relation_id")), None)
-                candidates = [item for item in session._plans if relation and item["entity"] == relation["target_entity"]]
+                candidates = [item for item in session._plans if relation and item["entity"] in {relation["source_entity"], relation["target_entity"]} and item["entity"] != payload.get("entity")]
                 if candidates:
                     # Bind a stale/model-invented alias only when the Mapping
                     # relation identifies the prior entity; use its latest
@@ -188,12 +188,12 @@ class NLQueryGraph:
                 if consecutive_rejections >= MAX_CONSECUTIVE_REJECTIONS:
                     return partial_failure(reason)
                 continue
-            next_relations = [relation["id"] for relation in self.mapping_relations if relation["target_entity"] == payload["entity"]]
+            next_relations = [relation["id"] for relation in self.mapping_relations if payload["entity"] in {relation["source_entity"], relation["target_entity"]}]
             mapping = self.mapper.get_entity(payload["entity"])
             source_id = mapping.get("ingestion", {}).get("source_id")
             source = self.source_profiles.get(source_id, {})
             aggregation = last_result.get("aggregation")
-            summaries.append({"step_id": payload["id"], "entity": payload["entity"], "source": source.get("name") or source.get("source_type") or source_id or "未標示來源", "operation": aggregation.get("operation", "records") if aggregation else "records", "result_count": last_result["count"], "exact": aggregation.get("exact") if aggregation else None, "handoff": {"allowed": bool(next_relations), "next_relations": next_relations}})
+            summaries.append({"step_id": payload["id"], "entity": payload["entity"], "source": source.get("name") or source.get("source_type") or source_id or "未標示來源", "operation": aggregation.get("operation", "records") if aggregation else "records", "result_count": last_result["count"], "exact": aggregation.get("exact") if aggregation else None, "handoff": {"allowed": bool(next_relations) and not aggregation, "next_relations": next_relations if not aggregation else []}})
             consecutive_rejections = 0
             attempted_steps.add(fingerprint)
             executed_steps += 1
@@ -208,6 +208,12 @@ class NLQueryGraph:
                     last_result = None
                     continue
                 return {"success": True, "type": "query", "reply": "已嘗試可用的替代查詢路徑，仍查無符合資料。", "result": last_result, "translated_query": {"steps": steps}, "adaptive_summaries": summaries}
+            if aggregation:
+                if aggregation["operation"] == "row_count":
+                    reply = f"共有 {aggregation['value']} 筆符合的資料。"
+                else:
+                    reply = f"已完成關聯筆數統計，共 {aggregation['value']} 筆來源資料；結果表列出每筆資料的關聯數。"
+                return {"success": True, "type": "query", "reply": reply, "result": last_result, "translated_query": {"steps": steps}, "adaptive_summaries": summaries}
             if not next_relations:
                 return {
                     "success": True,

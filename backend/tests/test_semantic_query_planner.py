@@ -103,6 +103,45 @@ class SemanticQueryPlannerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsupported operation"):
             planner.validate({"steps": [{"id": "bad", "entity": "Asset", "operation": ["count"]}]})
 
+    def test_group_count_returns_one_source_row_per_parent_including_zeroes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, mappings = Path(directory), Path(directory) / "mappings"
+            mappings.mkdir()
+            assets_db, tickets_db = root / "assets.db", root / "tickets.db"
+            (mappings / "assets.yaml").write_text(
+                "entity: Assets\ningestion: {source_table: assets, primary_key: id, source_id: assets}\n"
+                "properties: {asset_code: {column: asset_code}, name: {column: name}}\n", encoding="utf-8")
+            (mappings / "tickets.yaml").write_text(
+                "entity: MaintenanceTickets\ningestion: {source_table: tickets, primary_key: ticket_no, source_id: tickets}\n"
+                "properties: {asset_code: {column: asset_code}, status: {column: status}}\n"
+                "relations:\n  related_to:\n    ingestion: {foreign_key: asset_code, target_key: asset_code}\n    target: {entity: Assets}\n", encoding="utf-8")
+            with sqlite3.connect(assets_db) as connection:
+                connection.executescript("CREATE TABLE assets (id INTEGER PRIMARY KEY, asset_code TEXT, name TEXT); INSERT INTO assets VALUES (1, 'A-1', 'Sensor'), (2, 'A-2', 'Camera'), (3, 'A-3', 'Pump');")
+            with sqlite3.connect(tickets_db) as connection:
+                connection.executescript("CREATE TABLE tickets (ticket_no TEXT PRIMARY KEY, asset_code TEXT, status TEXT); INSERT INTO tickets VALUES ('T-1', 'A-1', 'open'), ('T-2', 'A-1', 'open'), ('T-3', 'A-1', 'closed'), ('T-4', 'A-2', 'closed');")
+            mapper = SemanticMapper(mappings)
+            sources = resolve_entity_source_adapters(mapper, [
+                {"id": "assets", "active": True, "source_type": "sqlite", "config": {"path": str(assets_db)}},
+                {"id": "tickets", "active": True, "source_type": "sqlite", "config": {"path": str(tickets_db)}},
+            ])
+            planner = SemanticQueryPlanner(mapper, sources, mapping_relations(mapper))
+            session = AdaptiveQuerySession(project_id="demo")
+            first = planner.execute_adaptive_step(session, {"id": "assets", "entity": "Assets", "operation": "records", "fields": ["asset_code", "name"]})
+            self.assertEqual(first["count"], 3)
+            with patch.object(sources["MaintenanceTickets"], "read_rows", side_effect=AssertionError("group count must use SQL pushdown")), patch.object(sources["MaintenanceTickets"], "fetch_rows", side_effect=AssertionError("group count must not load detail rows")):
+                result = planner.execute_adaptive_step(session, {
+                    "id": "counts", "entity": "MaintenanceTickets", "operation": "group_count",
+                    "filters": [{"field": "status", "operator": "=", "value": "open"}],
+                    "input": {"from_step": "assets", "relation_id": "mapping:MaintenanceTickets:related_to"},
+                })
+            self.assertEqual(result["data"], [
+                {"asset_code": "A-1", "name": "Sensor", "related_count": 2},
+                {"asset_code": "A-2", "name": "Camera", "related_count": 0},
+                {"asset_code": "A-3", "name": "Pump", "related_count": 0},
+            ])
+            self.assertEqual(result["aggregation"]["total_related_count"], 2)
+            self.assertEqual(result["lineage"]["session"]["operation"], "group_count")
+
     def test_rejects_handoff_not_defined_in_mapping(self):
         planner = SemanticQueryPlanner.__new__(SemanticQueryPlanner)
         planner.policy = QueryPlanPolicy()

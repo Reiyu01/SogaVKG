@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useParams } from 'react-router-dom';
 
 import Sidebar from './Sidebar';
 import ProjectsPage from './pages/ProjectsPage';
@@ -10,9 +10,15 @@ import ProjectOverviewPage from './pages/ProjectOverviewPage';
 import SourcesPage from './pages/SourcesPage';
 import UserGuidePage from './pages/UserGuidePage';
 import ProjectApiKeysPage from './pages/ProjectApiKeysPage';
+import DataImportPage from './pages/DataImportPage';
 import { AuthProvider, useAuth } from './auth';
 import { AdminPage, LoginPage } from './pages/AccountPages';
 const DocumentPipelinesPage = lazy(() => import('./pages/DocumentPipelinesPage'));
+
+function ProjectApiRedirect() {
+  const { projectId } = useParams();
+  return <Navigate to={`/api?project_id=${encodeURIComponent(projectId)}`} replace />;
+}
 
 function RoutedApp() {
   const { user, loading } = useAuth();
@@ -32,6 +38,8 @@ function RoutedApp() {
           <Route path="/" element={<Navigate to="/projects" replace />} />
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/guide" element={<UserGuidePage />} />
+          <Route path="/api" element={<ProjectApiKeysPage />} />
+          <Route path="/data-import" element={<DataImportPage />} />
           <Route path="/admin" element={<AdminPage />} />
           <Route path="/ask" element={<Navigate to="/projects" replace />} />
           <Route path="/build" element={<Navigate to="/projects" replace />} />
@@ -44,7 +52,7 @@ function RoutedApp() {
             <Route path="build" element={<ModelWorkspace />} />
             <Route path="graph" element={null} />
             <Route path="ask" element={<ProjectAskPage />} />
-            <Route path="api" element={<ProjectApiKeysPage />} />
+            <Route path="api" element={<ProjectApiRedirect />} />
           </Route>
           <Route path="*" element={<Navigate to="/projects" replace />} />
         </Routes>

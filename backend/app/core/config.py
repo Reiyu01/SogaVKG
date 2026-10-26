@@ -28,3 +28,7 @@ MAPPING_DIR = (
     / "mappings"
 )
 PROJECT_MAPPING_ROOT = Path(os.getenv("SOGAVKG_PROJECT_MAPPING_DIR", str(PROJECT_ROOT / "semantic" / "projects"))).expanduser()
+
+# Uploaded preflight files are kept separately from active project sources and
+# are never included in graph queries until a later, explicit publish step.
+PROJECT_IMPORT_ROOT = Path(os.getenv("SOGAVKG_PROJECT_IMPORT_DIR", str(DATA_DIR / "project_imports"))).expanduser()

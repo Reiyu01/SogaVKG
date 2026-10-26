@@ -65,12 +65,12 @@ class SemanticQueryPlanner:
                 raise ValueError("Every plan step needs a unique id")
             mapping = self.mapper.get_entity(entity)
             operation = step.get("operation", "records")
-            if not isinstance(operation, str) or operation not in {"records", "count"}:
-                raise ValueError(f"Plan step {step_id} uses unsupported operation {operation!r}; use records or count")
-            if index and validated[-1]["operation"] == "count":
-                raise ValueError("A count operation must be the final plan step")
-            if operation == "count" and index != len(steps) - 1:
-                raise ValueError("A count operation must be the final plan step")
+            if not isinstance(operation, str) or operation not in {"records", "count", "group_count"}:
+                raise ValueError(f"Plan step {step_id} uses unsupported operation {operation!r}; use records, count, or group_count")
+            if index and validated[-1]["operation"] in {"count", "group_count"}:
+                raise ValueError("An aggregate operation must be the final plan step")
+            if operation in {"count", "group_count"} and index != len(steps) - 1:
+                raise ValueError("An aggregate operation must be the final plan step")
             fields = step.get("fields") or list(mapping.get("properties", {}))
             if not isinstance(fields, list) or not set(fields) <= set(mapping.get("properties", {})):
                 raise ValueError(f"Plan step {step_id} projects an unknown Mapping property")
@@ -100,6 +100,8 @@ class SemanticQueryPlanner:
                 raise ValueError(f"Plan step {step_id} has an invalid limit")
             input_spec = step.get("input")
             rule = None
+            if operation == "group_count" and not input_spec:
+                raise ValueError("A group_count operation requires a Mapping relation handoff")
             if index == 0 and input_spec:
                 raise ValueError("The first plan step cannot have an input handoff")
             if index and not input_spec:
@@ -113,6 +115,8 @@ class SemanticQueryPlanner:
                 if not rule:
                     raise ValueError("Plan input must use a Mapping relation for its destination entity")
                 previous = next(candidate for candidate in validated if candidate["id"] == from_step)
+                if operation == "group_count" and previous["operation"] != "records":
+                    raise ValueError("A group_count operation must hand off from a records step")
                 if rule["source_entity"] == entity and rule["target_entity"] == previous["entity"]:
                     pass
                 elif rule["target_entity"] == entity and rule["source_entity"] == previous["entity"]:
@@ -139,6 +143,28 @@ class SemanticQueryPlanner:
             key_column = rule["source_column"]; columns.add(key_column)
             keys = session.handoff_keys(step["input"]["from_step"], rule["target_column"])
         primary = mapping.get("ingestion", {}).get("primary_key", "id")
+        if step["operation"] == "group_count":
+            rule = step["rule"]
+            previous_step = next(item for item in session._plans if item["id"] == step["input"]["from_step"])
+            previous_mapping = self.mapper.get_entity(previous_step["entity"])
+            previous_columns = {name: prop["column"] for name, prop in previous_mapping.get("properties", {}).items()}
+            previous_rows = session._outputs.get(previous_step["id"], [])
+            counts = self.sources[step["entity"]].group_count_rows(
+                self._table(mapping), primary_key=primary, group_column=rule["source_column"],
+                keys=keys or set(),
+                filters=[{**item, "column": columns_by_field[item["field"]]} for item in step["filters"]],
+            )
+            data = []
+            for row in previous_rows:
+                output = {field: row.get(previous_columns[field]) for field in previous_step["fields"]}
+                output["related_count"] = counts.get(row.get(rule["target_column"]), 0)
+                data.append(output)
+            session.store_aggregate_step(step, len(data))
+            return {
+                "data": data, "count": len(data),
+                "aggregation": {"operation": "group_count", "value": len(data), "exact": True, "total_related_count": sum(counts.values())},
+                "lineage": {"planner": "adaptive", "session": session.summary(step["id"], step["entity"], [])},
+            }
         if step["operation"] == "count":
             count_filters = [{**item, "column": columns_by_field[item["field"]]} for item in step["filters"]]
             count = self.sources[step["entity"]].count_rows(
@@ -146,18 +172,22 @@ class SemanticQueryPlanner:
                 key_column=key_column, keys=keys,
             )
             session.store_aggregate_step(step, count)
-            next_relations = [relation["id"] for relation in self.mapping_relations if relation["target_entity"] == step["entity"]]
+            next_relations = [relation["id"] for relation in self.mapping_relations if step["entity"] in {relation["source_entity"], relation["target_entity"]}]
             return {
                 "data": [], "count": count,
                 "aggregation": {"operation": "row_count", "value": count, "exact": True},
                 "lineage": {"planner": "adaptive", "session": session.summary(step["id"], step["entity"], next_relations)},
             }
         # Preserve approved handoff keys even when omitted from displayed fields.
-        columns.update(rule["target_column"] for rule in self.mapping_relations if rule["target_entity"] == step["entity"])
+        for relation in self.mapping_relations:
+            if relation["source_entity"] == step["entity"]:
+                columns.add(relation["source_column"])
+            if relation["target_entity"] == step["entity"]:
+                columns.add(relation["target_column"])
         columns.add(primary)
         rows = self.sources[step["entity"]].fetch_rows(self._table(mapping), columns=columns, key_column=key_column, keys=keys, limit=step["limit"])
         rows = [row for row in rows if all(self._matches(row.get(columns_by_field[item["field"]]), item.get("operator", "="), item.get("value")) for item in step["filters"])]
         session.store_step(step, rows)
         data = [{field: row.get(columns_by_field[field]) for field in step["fields"]} for row in rows]
-        next_relations = [relation["id"] for relation in self.mapping_relations if relation["target_entity"] == step["entity"]]
+        next_relations = [relation["id"] for relation in self.mapping_relations if step["entity"] in {relation["source_entity"], relation["target_entity"]}]
         return {"data": data, "count": len(data), "lineage": {"planner": "adaptive", "session": session.summary(step["id"], step["entity"], next_relations)}}

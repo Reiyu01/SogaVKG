@@ -1,6 +1,6 @@
 # SogaVKG Backend API 規格書
 
-> 更新日期：2026-10-21。本文件描述目前程式實作（as-is），不是未來設計承諾。前端 API Base URL 由 `VITE_API_BASE_URL` 設定，預設為同源；Vite 開發代理指向 `http://127.0.0.1:8000`。回應為 JSON。網站 API 使用登入 Cookie；外部 AI 查詢 API 使用專案限定的 Bearer API Key。API router 數量可能隨版本變更。
+> 更新日期：2026-10-26。本文件描述目前程式實作（as-is），不是未來設計承諾。前端 API Base URL 由 `VITE_API_BASE_URL` 設定，預設為同源；Vite 開發代理指向 `http://127.0.0.1:8000`。回應為 JSON。網站 API 使用登入 Cookie；外部 AI 查詢 API 使用專案限定的 Bearer API Key。API router 數量可能隨版本變更。
 
 ## 共通規則
 
@@ -24,12 +24,14 @@
 
 ## 外部系統整合
 
+外部呼叫端的逐步設定、Key 建立／撤銷、curl 與 Python 範例、回應解析及錯誤排查，請參閱 [外部 API 整合教學](EXTERNAL_API_INTEGRATION_GUIDE.md)。
+
 外部系統使用既有 HTTPS API，不需另開服務 port。API Key 必須由已登入且有專案存取權的使用者建立，固定綁定單一專案及 `query:ai` 權限；預設 90 天到期，最長 365 天。Key 原文只在建立時回傳一次，平台只保存 SHA-256 雜湊。每次呼叫都會重新確認 Key 狀態、所屬帳號啟用狀態及專案存取權。使用者停用、專案權限移除或 Key 撤銷後，呼叫即失效。
 
 | Method / Path | 認證／Body | 行為 |
 |---|---|---|
 | `POST /auth/projects/{project_id}/api-keys` | 網站登入 Cookie；`{name, expires_in_days?}` | 建立專案限定的 AI 查詢 Key。回 `{api_key, key}`；`api_key` 僅此次提供。 |
-| `GET /auth/projects/{project_id}/api-keys` | 網站登入 Cookie | 列出目前使用者在此專案建立的 Key metadata，不回傳 Key 原文或雜湊。 |
+| `GET /auth/projects/{project_id}/api-keys` | 網站登入 Cookie | 列出目前使用者在此專案建立的 Key metadata，不回傳 Key 原文或雜湊。前端入口位於左側「API 整合」，由使用者選擇有權限的專案。 |
 | `DELETE /auth/projects/{project_id}/api-keys/{key_id}` | 網站登入 Cookie | 撤銷目前使用者建立的 Key。 |
 | `POST /api/v1/projects/{project_id}/query` | `Authorization: Bearer <API_KEY>`；`{question, expand_identity_mappings?}` | 以指定專案的 Mapping 執行 AI 自適應查詢，回應格式與 `/query/ask` 相同，並寫入查詢稽核紀錄。問題長度限制 1–2,000 字元。 |
 
@@ -67,6 +69,17 @@ curl -X POST "https://your-host/api/v1/projects/PROJECT_ID/query" \
 | Method / Path | 查詢／Body | 成功回應與行為 |
 |---|---|---|
 | `POST /builder/source/schema` | `{source_type?: "sqlite"|"postgresql"|"google_sheets", path?: string, config?: object}` | 回傳來源 Adapter 的 schema 描述（表格／欄位與型別等，依 Adapter 而異）。連線或設定錯誤為 400。 |
+| `POST /builder/projects/{project_id}/data-preflight` | `{source_id, table, include_samples?}` | 唯讀分析指定來源資料表，回傳剖析摘要、同專案跨表關係候選、LLM／規則式建議與最多 20 列預覽；剖析最多讀取 2,000 列，會標明抽樣狀態。預設送少量樣本；`include_samples=false` 時只送欄名、品質統計及關係統計。 |
+| `POST /builder/projects/{project_id}/data-preflight/preview` | `{source_id, table, transformations?, generate_platform_id?}` | 只重算唯讀預覽；僅接受 `trim_whitespace`、`blank_to_null`。`generate_platform_id` 只加入 `PREVIEW-*` 展示值，不保存、不保證下次相同，也不可當正式主鍵。 |
+| `POST /builder/projects/{project_id}/data-preflight/confirm` | `{source_id, table, transformations?}` | 將使用者確認的整理規則保存到既有來源設定。DB／Sheets 來源標為即時讀取；上傳檔來源維持手動版本快照，不修改原始資料。 |
+| `POST /builder/projects/{project_id}/data-preflight/key-check` | `{source_id, table, column}` | 使用來源完整資料驗證單欄主鍵候選，回傳總列數、空值與重複摘要。 |
+| `POST /builder/projects/{project_id}/imports` | Raw file body; header `X-Filename` | 上傳並保存 CSV、TSV 或 XLSX 原始檔至該專案暫存區，單檔上限 20 MB。回傳檔案資訊與工作表／資料表清單；不建立正式來源或圖譜。 |
+| `GET /builder/projects/{project_id}/imports` | — | 列出專案暫存檔案及可用工作表／資料表。 |
+| `DELETE /builder/projects/{project_id}/imports/{upload_id}` | — | 刪除上傳原始檔；若已綁定 Mapping，回傳 409，需先解除 Mapping。相同檔名再次上傳會新增版本，不會自動替換現行來源。 |
+| `POST /builder/projects/{project_id}/imports/{upload_id}/preflight` | `{table, include_samples?}` | 對暫存檔指定工作表做唯讀剖析、建議、候選關係及預覽。預設送少量樣本；`include_samples=false` 可避免將欄位樣本和關係匹配樣本傳給 LLM。 |
+| `POST /builder/projects/{project_id}/imports/{upload_id}/key-check` | `{table, column, transformations?}` | 在完整上傳檔上驗證主鍵候選；可帶入預覽中選取的整理規則。 |
+| `POST /builder/projects/{project_id}/imports/{upload_id}/preview` | `{table, transformations?, generate_platform_id?}` | 重算唯讀預覽；僅接受 `trim_whitespace`、`blank_to_null`。不修改或另存原始檔。 |
+| `POST /builder/projects/{project_id}/imports/{upload_id}/register` | `{table, transformations?, generate_platform_id?}` | 使用者確認後，建立／更新一筆 `uploaded_file` 專案來源設定，讓 Build 可選用。來源設定保存整理規則，正式讀取時套用；原始檔不變。預覽用平台 ID 不可登記為正式來源欄位。 |
 | `GET /builder/sources?project_id={id}` | `project_id` optional | `{sources: SourceProfile[]}`；未帶 ID 時列出所有來源。 |
 | `POST /builder/sources` | `{project_id?: string, source_id?: string, name: string (1–120), source_type: string, config: object}` | 新增或更新來源 Profile。SQLite config 需 `path`；PostgreSQL 需 `host`, `database`, `username`, 以及 `credential_ref` 或開發用 `password`；Google Sheets 需 `spreadsheet_id`, `credential_ref`。回傳來源 Profile；密碼不回傳，開發密碼由 runtime credential store 保存。 |
 | `PUT /builder/sources/{source_id}` | SourceProfileRequest | 支援 SQLite、PostgreSQL、Google Sheets；禁止變更專案及來源類型。config 與既有設定合併，PostgreSQL 未提供新密碼時可沿用仍在程序內的開發憑證。 |
@@ -172,6 +185,8 @@ IdentityMappingRequest：`{project_id, source_entity, target_entity, source_colu
 
 計數問題（例如「共有幾筆」）會由自適應計畫提出 `operation: "count"`；此操作是終止步驟，來源端以 `COUNT(*)`（SQLite／PostgreSQL）或完整來源資料計數（Google Sheets 等 fallback）計算 Mapping 主鍵非空的紀錄，不受一般列資料回傳上限影響。回應的 `result` 會包含 `aggregation: {"operation":"row_count","value":N,"exact":true}`、`count: N`，且 `data` 為空陣列；查詢過程會標為精確計數。此處的「總筆數」指符合 Mapping 主鍵與篩選條件的有效紀錄數，不是來源表中主鍵空白的列數。
 
+若問題是「每筆 A 各有幾筆關聯 B」，計畫先以 `records` 查詢 A，再以 `operation: "group_count"` 和 `input` handoff 查詢 B。後端依 Mapping relation key 在 B 來源端分組計數，再與 A 的查詢結果合併；未找到 B 的 A 會回傳 `related_count: 0`。回應 `result.data` 是 A 欄位加上 `related_count` 的列資料，`aggregation` 為 `{"operation":"group_count","value":群組數,"exact":true,"total_related_count":關聯紀錄總數}`。`group_count` 是終止操作；目前僅支援依 Mapping 關聯鍵逐筆統計，不是任意欄位 GROUP BY。
+
 一般聊天回應為 `{success:true, type:"chat", reply}`。部分失敗可同時帶 `success:false`, `error`, `result`（最後成功結果，可能為 null）、`translated_query` 及 `adaptive_summaries`。診斷摘要提供已執行步驟、Entity、來源、筆數與可用 Mapping handoff，不應包含 executor 保留的 raw handoff keys。
 
 ## 常見 HTTP 狀態碼
@@ -194,4 +209,4 @@ IdentityMappingRequest：`{project_id, source_entity, target_entity, source_colu
 - `POST /builder/sources` 的開發用 PostgreSQL `password` 只供建立連線使用，不寫入回傳 Profile 的 config；正式部署建議使用環境變數名稱作為 `credential_ref`。
 - 舊 relation-rule 表格仍可能為歷史資料遷移保留；新的正式關係來源是 Mapping YAML。
 - 外部 API Key 目前僅開放 AI 查詢 scope，不代表可呼叫 Builder API，也不支援跨專案使用。
-- API Key 管理目前提供 API，尚未提供前端管理頁；正式對外服務仍需 HTTPS 與網路控管。
+- API Key 可由左側「API 整合」頁管理，需選擇使用者有權存取的專案；正式對外服務仍需 HTTPS 與網路控管。

@@ -26,7 +26,7 @@ export default function ProjectWorkspace() {
       {overview.data?.latest_mapping_version && <small>版本 v{overview.data.latest_mapping_version.version}</small>}
     </div>
     <nav className="project-tabs" aria-label="專案功能">
-      <NavLink to={base} end>概覽</NavLink><NavLink to={`${base}/sources`}>資料來源</NavLink><NavLink to={`${base}/pipelines`}>文件流程</NavLink><NavLink to={`${base}/build`}>資料模型</NavLink><NavLink to={`${base}/graph`}>知識圖譜</NavLink><NavLink to={`${base}/ask`}>AI 查詢</NavLink><NavLink to={`${base}/api`}>API 整合</NavLink>
+      <NavLink to={base} end>概覽</NavLink><NavLink to={`${base}/sources`}>資料來源</NavLink><NavLink to={`${base}/pipelines`}>文件流程</NavLink><NavLink to={`${base}/build`}>資料模型</NavLink><NavLink to={`${base}/graph`}>知識圖譜</NavLink><NavLink to={`${base}/ask`}>AI 查詢</NavLink>
     </nav>
     {overview.error ? <Notice error={overview.error} onRetry={overview.reload} /> : <main className="workspace-content" key={projectId}>
       {isGraphPage ? <Suspense fallback={<Loading text="正在載入圖譜工作區…" />}><LazyProjectedGraph projectId={projectId} /></Suspense> : <Outlet />}

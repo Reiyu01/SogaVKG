@@ -36,6 +36,30 @@
 - [ ] Show incremental job summaries and cleanup candidates in project build history.
 - [x] Add automated integration tests: SQLite → Mapping → read-only graph projection → project-isolated query.
 
+## Data import before Mapping — Persistent keys and prepared datasets
+
+目標流程：使用者先在「資料導入」選取尚未 Mapping 的來源表，確認 Entity、主鍵策略及整理預覽；系統保存可重複使用的整理資料集後，使用者再到建置頁建立 Mapping。原始檔案或外部資料來源不被直接改寫。
+
+- [x] Unify uploaded files and existing project sources in the data-import preflight flow.
+- [x] Allow per-table preflight before a Mapping exists; inspect multiple tables and retain per-table cleanup rules.
+- [x] Add full-table null and duplicate checks for primary-key candidates, distinguishing sampled checks from full checks.
+- [x] Let users opt out of sending sample values and relation-match examples to the configured LLM; omit these values from its prompt by default in the import UI.
+- [x] Manage staged-file versions and deletion; block deletion when a Mapping still uses the uploaded source.
+- [x] Provide project-wide Mapping context to the LLM when it proposes an Entity name and primary-key strategy; Entity suggestions are prefilled for user confirmation.
+- [x] Support primary-key strategies during data import:
+  - [x] Fully verify selected source-key or composite identity fields; generate a stable namespaced platform ID from the project, source/table, Entity, and verified identity values.
+  - [x] When no reliable source identity exists, generate random UUIDs and save them into an immutable snapshot; never use preview IDs or row numbers as persistent IDs.
+  - [x] Persist generated IDs in the prepared dataset; stable identity inputs reproduce the same platform ID when prepared again from the same source scope.
+- [x] Save a project-scoped SQLite prepared dataset containing confirmed transformations and `platform_id`; expose it as a selectable Build source only after confirmation.
+- [x] Preserve the original uploaded file or read-only external source; materialize confirmed transformations into the prepared dataset without writing to the original.
+- [ ] Resolve relation keys against generated platform IDs when a stable source key or verified crosswalk exists; report ambiguous and unmatched rows instead of guessing.
+- [ ] Define and show resynchronization behavior:
+  - [ ] Upsert by stable source key or verified composite key while retaining platform IDs.
+  - [ ] Require explicit matching fields and report ambiguous matches when the source has no primary key.
+  - [ ] Treat sources without reliable matching fields as versioned snapshots; never silently replace the active prepared dataset.
+- [ ] Add an import review step showing Entity, key strategy, full-check results, generated-ID examples, relation impacts, and the resync policy before saving the prepared dataset.
+- [ ] Add integration tests for persistent ID stability, repeated sync, inserted/updated/deleted rows, duplicate identities, relation-key resolution, and project isolation across uploaded and existing sources.
+
 ## Phase 3 — General-purpose data and Mapping support
 
 - [x] Add PostgreSQL source-profile configuration and schema adapter foundation.

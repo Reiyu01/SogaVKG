@@ -1,17 +1,25 @@
-import { useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Badge, Empty, Loading, Notice, PageHeader } from '../ui';
 import { request, useResource } from '../api';
 
 export default function ProjectApiKeysPage() {
-  const { projectId } = useParams();
-  const resource = useResource(`/auth/projects/${encodeURIComponent(projectId)}/api-keys`);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const projects = useResource('/builder/projects');
+  const requestedProjectId = searchParams.get('project_id');
+  const project = (projects.data?.projects || []).find((item) => item.id === requestedProjectId) || projects.data?.projects?.[0];
+  const projectId = project?.id || '';
+  const resource = useResource(projectId ? `/auth/projects/${encodeURIComponent(projectId)}/api-keys` : '/auth/me');
   const [name, setName] = useState('');
   const [expiresInDays, setExpiresInDays] = useState('90');
   const [revealedKey, setRevealedKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  useEffect(() => {
+    if (!projects.loading && projectId !== requestedProjectId) setSearchParams(projectId ? { project_id: projectId } : {}, { replace: true });
+  }, [projects.loading, projectId, requestedProjectId, setSearchParams]);
+  useEffect(() => { setRevealedKey(''); }, [projectId]);
 
   async function createKey(event) {
     event.preventDefault();
@@ -43,9 +51,18 @@ export default function ProjectApiKeysPage() {
 
   const endpoint = `${window.location.origin}/api/v1/projects/${encodeURIComponent(projectId)}/query`;
   return <div className="page">
-    <PageHeader eyebrow="API INTEGRATION" title="外部系統 API" description="為外部服務建立專案限定的查詢憑證。Key 只會在建立時顯示一次，請勿放入瀏覽器程式碼或版本庫。" />
-    <Notice error={error || resource.error} onRetry={resource.error ? resource.reload : undefined} />
+    <PageHeader eyebrow="API INTEGRATION" title="外部系統 API" description="選擇有權存取的專案，為外部服務建立專案限定的查詢憑證。Key 只會在建立時顯示一次。" />
+    <Notice error={error || projects.error || resource.error} onRetry={projects.error ? projects.reload : resource.error ? resource.reload : undefined} />
     <Notice>{notice}</Notice>
+    <section className="card" style={{ marginBottom: 20 }}>
+      <label>選擇專案<select aria-label="選擇 API Key 專案" disabled={projects.loading || !projectId} value={projectId} onChange={(event) => { setRevealedKey(''); setNotice(''); setError(''); setSearchParams({ project_id: event.target.value }); }}>
+        {projects.loading && <option value="">載入專案中…</option>}
+        {!projects.loading && !projectId && <option value="">目前沒有可管理的專案</option>}
+        {(projects.data?.projects || []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select></label>
+      {project && <small className="muted" style={{ display: 'block', marginTop: 8 }}>Key 僅能存取「{project.name}」，不能跨專案使用。</small>}
+    </section>
+    {!projects.loading && !projectId ? <Empty title="沒有可管理的專案">加入專案後，才能建立專案限定的 API Key。</Empty> : <>
     <section className="card">
       <h2>建立查詢 API Key</h2>
       <p className="muted">此 Key 只能查詢目前專案，不能讀取其他專案或修改資料；每把 Key 每分鐘最多呼叫 30 次。</p>
@@ -76,5 +93,6 @@ export default function ProjectApiKeysPage() {
       <p className="muted">使用 HTTPS 發送 POST。請勿把 Key 放在 URL、前端程式碼或日誌中。</p>
       <pre style={{ overflowX: 'auto', padding: 16, background: '#f5f7fa', borderRadius: 8 }}><code>{`curl -X POST '${endpoint}' \\\n  -H 'Authorization: Bearer $SOGAVKG_API_KEY' \\\n  -H 'Content-Type: application/json' \\\n  -d '{"question":"有哪些尚未完成的維護工單？"}'`}</code></pre>
     </section>
+    </>}
   </div>;
 }

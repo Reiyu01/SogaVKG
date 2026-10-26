@@ -29,6 +29,16 @@ class MemoryPostgreSQLAdapter(SourceAdapter):
 
 
 class SourceAdapterContractTests(unittest.TestCase):
+    def test_adapter_fallback_groups_related_rows_and_applies_filters(self):
+        adapter = MemoryPostgreSQLAdapter({"tickets": [
+            {"id": "T-1", "asset_id": 1, "status": "open"},
+            {"id": "T-2", "asset_id": 1, "status": "closed"},
+            {"id": "T-3", "asset_id": 2, "status": "open"},
+            {"id": "", "asset_id": 2, "status": "open"},
+        ]})
+        result = adapter.group_count_rows("tickets", primary_key="id", group_column="asset_id", keys={1, 2}, filters=[{"column": "status", "operator": "=", "value": "open"}])
+        self.assertEqual(result, {1: 1, 2: 1})
+
     def test_unbound_mapping_respects_declared_source_type(self):
         with tempfile.TemporaryDirectory() as directory:
             mappings = Path(directory) / "mappings"; mappings.mkdir()

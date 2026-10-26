@@ -42,15 +42,16 @@ export default function SourcesPage() {
       setChecks((current) => ({ ...current, [editing.id]: '' })); setEditing(null);
     });
   }
-  return <div className="page"><PageHeader eyebrow="DATA CONNECTIONS" title="資料來源" description="管理來源連線與使用狀態。資料保留在原始系統，模型透過這些設定讀取資料。" actions={<Link className="button primary" to={`/projects/${projectId}/build?tab=configure`}>新增來源與模型</Link>} />
+  return <div className="page"><PageHeader eyebrow="DATA CONNECTIONS" title="資料來源" description="管理專案可用的資料來源。系統上傳檔保存在平台暫存區，外部來源則由平台唯讀連線。" actions={<Link className="button primary" to={`/projects/${projectId}/build?tab=configure`}>新增來源與模型</Link>} />
     <Notice error={error || sources.error || mappings.error} onRetry={sources.error || mappings.error ? () => { sources.reload(); mappings.reload(); } : undefined} /><Notice>{notice}</Notice>
     {sources.loading ? <Loading /> : sources.data?.sources?.length ? <div className="card-grid">{sources.data.sources.map((source) => <article className="card" key={source.id}>
-      <div className="row-between"><Badge>{source.source_type}</Badge><Badge tone={source.active ? 'good' : ''}>{source.active ? '已啟用' : '已停用'}</Badge></div><h3 style={{ marginTop: 16 }}>{source.name}</h3>
-      <p className="muted" style={{ overflowWrap: 'anywhere' }}>{source.config.path || (source.source_type === 'postgresql' ? `${source.config.host}:${source.config.port || 5432} / ${source.config.database}` : source.config.spreadsheet_id)}</p>
+      <div className="row-between"><Badge>{source.source_type === 'uploaded_file' ? '系統上傳檔' : source.source_type === 'prepared_dataset' ? '整理資料集' : source.source_type}</Badge><Badge tone={source.active ? 'good' : ''}>{source.active ? '已啟用' : '已停用'}</Badge></div><h3 style={{ marginTop: 16 }}>{source.name}</h3>
+      <p className="muted" style={{ overflowWrap: 'anywhere' }}>{source.source_type === 'uploaded_file' ? `專案暫存檔 · ${source.config.upload_id}` : source.source_type === 'prepared_dataset' ? `專案保存 · Dataset ${source.config.dataset_id}` : source.config.path || (source.source_type === 'postgresql' ? `${source.config.host}:${source.config.port || 5432} / ${source.config.database}` : source.config.spreadsheet_id)}</p>
+      {source.source_type === 'uploaded_file' && <p><Link to={`/data-import?project_id=${encodeURIComponent(projectId)}&upload_id=${encodeURIComponent(source.config.upload_id)}`}>查看上傳檔與整理預覽</Link></p>}
       <p className="muted">使用此來源：{usedBy(source.id).map((item) => item.label || item.entity).join('、') || '尚無明確綁定的資料類型'}</p>
       <small aria-live="polite">{checks[source.id] || '尚未在本頁檢查連線'}</small>
       <div className="actions" style={{ marginTop: 16 }}>
-        <button disabled={!!busy} onClick={() => { setError(''); setEditing({ ...source, config: { ...source.config, password: '' } }); }}>編輯</button>
+        {source.source_type !== 'uploaded_file' && source.source_type !== 'prepared_dataset' && <button disabled={!!busy} onClick={() => { setError(''); setEditing({ ...source, config: { ...source.config, password: '' } }); }}>編輯</button>}
         <button disabled={!!busy} onClick={() => action(source.id, () => test(source))}>{busy === source.id ? '處理中…' : '檢查連線'}</button>
         <button disabled={!!busy || mappings.loading || !!mappings.error} onClick={() => {
           if (source.active && !window.confirm(`停用「${source.name}」會使使用此來源的圖譜與查詢無法讀取。確定停用？`)) return;
@@ -62,7 +63,7 @@ export default function SourcesPage() {
           action(source.id, () => mutate(`/builder/sources/${source.id}`, { method: 'DELETE' }, `來源已移除，並清理 ${entities.length} 個資料類型 Mapping；原始資料未刪除。`));
         }}>移除</button>
       </div>
-    </article>)}</div> : !sources.error && <Empty title="尚未連接資料來源" action={<Link className="button primary" to={`/projects/${projectId}/build?tab=configure`}>設定第一個來源</Link>}>支援 SQLite、PostgreSQL 與 Google Sheets。</Empty>}
+    </article>)}</div> : !sources.error && <Empty title="尚未連接資料來源" action={<Link className="button primary" to={`/data-import?project_id=${encodeURIComponent(projectId)}`}>先上傳表格資料</Link>}>可先上傳 CSV、TSV、XLSX，再確認加入此專案；也可到建置頁連接 SQLite、PostgreSQL 或 Google Sheets。</Empty>}
     {editing && <section className="card" style={{ marginTop: 24 }}><PageHeader title={`編輯 ${editing.name}`} description={`來源類型：${editing.source_type}。儲存會更新現有連線設定。`} />
       <form onSubmit={save}><div className="form-grid"><label>名稱<input required maxLength={120} value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} /></label>
         {(fields[editing.source_type] || []).map(([key, label, type]) => <label key={key}>{label}<input type={type} autoComplete={type === 'password' ? 'new-password' : undefined} required={!['credential_ref', 'password'].includes(key) || editing.source_type === 'google_sheets'} min={type === 'number' ? 1 : undefined} max={type === 'number' ? 65535 : undefined} value={editing.config[key] ?? ''} onChange={(e) => setEditing({ ...editing, config: { ...editing.config, [key]: e.target.value } })} /></label>)}

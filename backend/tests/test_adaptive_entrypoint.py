@@ -80,3 +80,27 @@ class AdaptiveEntrypointTests(unittest.TestCase):
         calls = executor.return_value.execute_adaptive_step.call_args_list
         self.assertEqual([call.args[1]["id"] for call in calls], ["step-1", "step-2", "step-3"])
         self.assertEqual(calls[2].args[1]["input"]["from_step"], "step-2")
+
+    def test_group_count_is_terminal_and_reports_per_parent_statistics(self):
+        relation = {"id": "mapping:A:bs", "source_entity": "A", "target_entity": "B", "source_column": "id", "target_column": "a_id"}
+        graph = self.graph([
+            response("propose_next_query_step", json.dumps({"id": "a", "entity": "A", "operation": "records", "fields": ["id", "name"]})),
+            response("propose_next_query_step", json.dumps({"id": "b", "entity": "B", "operation": "group_count", "input": {"from_step": "step-1", "relation_id": "mapping:A:bs"}})),
+        ])
+        graph.mapping_relations = [relation]
+        graph.mapper.get_entity.return_value = {"ingestion": {"source_id": "postgres"}}
+        with patch("app.services.nl_query_graph.SemanticQueryPlanner") as executor:
+            def execute(session, payload):
+                session._plans.append({"id": payload["id"], "entity": payload["entity"]})
+                if payload["entity"] == "A":
+                    return {"data": [{"id": 1, "name": "Sensor"}], "count": 1}
+                return {"data": [{"id": 1, "name": "Sensor", "related_count": 2}], "count": 1, "aggregation": {"operation": "group_count", "value": 1, "exact": True, "total_related_count": 2}}
+
+            executor.return_value.execute_adaptive_step.side_effect = execute
+            result = graph.run("A表每筆資料各有幾筆B明細")
+
+        self.assertTrue(result["success"])
+        self.assertEqual(executor.return_value.execute_adaptive_step.call_count, 2)
+        self.assertEqual(result["result"]["data"][0]["related_count"], 2)
+        self.assertIn("關聯筆數統計", result["reply"])
+        self.assertFalse(result["adaptive_summaries"][-1]["handoff"]["allowed"])

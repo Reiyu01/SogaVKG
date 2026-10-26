@@ -88,6 +88,22 @@ class PostgreSQLSourceAdapter(SourceAdapter):
             cursor.execute(sql, params)
             return int(cursor.fetchone()["count"])
 
+    def group_count_rows(self, table: str, *, primary_key: str, group_column: str, keys: set[Any], filters: list[dict[str, Any]] | None = None) -> dict[Any, int]:
+        available = self.table_columns(table)
+        if primary_key not in available or group_column not in available or any(item["column"] not in available for item in (filters or [])):
+            raise ValueError("Invalid grouped count table or Mapping column")
+        if not keys:
+            return {}
+        clauses = [f"{quote_identifier(primary_key)} IS NOT NULL", f"BTRIM(CAST({quote_identifier(primary_key)} AS TEXT)) <> ''", f"{quote_identifier(group_column)} = ANY(%s)"]
+        params: list[Any] = [list(keys)]
+        for item in filters or []:
+            clause, values = sql_filter_clause(item["column"], item["operator"], item.get("value"), "%s")
+            clauses.append(clause); params.extend(values)
+        sql = f"SELECT {quote_identifier(group_column)} AS group_key, COUNT(*) AS row_count FROM {quote_identifier(table)} WHERE {' AND '.join(clauses)} GROUP BY {quote_identifier(group_column)}"
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute(sql, params)
+            return {row["group_key"]: int(row["row_count"]) for row in cursor.fetchall()}
+
     def search_rows(self, table: str, columns: set[str], keyword: str, limit: int = 20) -> list[dict[str, Any]]:
         available = self.table_columns(table)
         if not columns or not columns <= available or limit < 1 or limit > 100:
