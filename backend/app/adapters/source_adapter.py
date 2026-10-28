@@ -44,6 +44,25 @@ class SourceAdapter(ABC):
             rows = [{column: row.get(column) for column in columns} for row in rows]
         return rows[:limit]
 
+    def query_rows(self, table: str, *, columns: set[str], filters: list[dict[str, Any]] | None = None,
+                   order_by: tuple[str, str] | None = None, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+        """Execute a Mapping-validated, bounded read without exposing source SQL to callers."""
+        available = self.table_columns(table)
+        requested = set(columns) | {item["column"] for item in (filters or [])}
+        if order_by:
+            requested.add(order_by[0])
+        if not requested <= available:
+            raise ValueError(f"Unknown source column(s): {sorted(requested - available)}")
+        if not columns or limit < 1 or offset < 0:
+            raise ValueError("A query needs projected columns, a positive limit, and a non-negative offset")
+        rows = self.read_rows(table)
+        for item in filters or []:
+            rows = [row for row in rows if _matches_source_filter(row.get(item["column"]), item["operator"], item.get("value"))]
+        if order_by:
+            column, direction = order_by
+            rows.sort(key=lambda row: (row.get(column) is None, row.get(column)), reverse=direction == "DESC")
+        return [{column: row.get(column) for column in columns} for row in rows[offset:offset + limit]]
+
     def search_rows(self, table: str, columns: set[str], keyword: str, limit: int = 20) -> list[dict[str, Any]]:
         """Bounded case-insensitive search over explicitly mapped columns."""
         if not columns or limit < 1 or limit > 100:
@@ -125,6 +144,11 @@ class SQLiteSourceAdapter(SourceAdapter):
     def __init__(self, path: Path):
         self.path = path
 
+    def query_rows(self, table: str, *, columns: set[str], filters: list[dict[str, Any]] | None = None,
+                   order_by: tuple[str, str] | None = None, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+        from app.adapters.sqlalchemy_core import query_rows, sqlite_engine
+        return query_rows(sqlite_engine(str(self.path)), table, columns=columns, filters=filters, order_by=order_by, limit=limit, offset=offset)
+
     def _connection(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path)
         connection.row_factory = sqlite3.Row
@@ -171,6 +195,9 @@ class SQLiteSourceAdapter(SourceAdapter):
             return [dict(row) for row in connection.execute(sql, params)]
 
     def count_rows(self, table: str, *, primary_key: str, filters: list[dict[str, Any]] | None = None, key_column: str | None = None, keys: set[Any] | None = None) -> int:
+        if key_column is None and keys is None:
+            from app.adapters.sqlalchemy_core import count_rows, sqlite_engine
+            return count_rows(sqlite_engine(str(self.path)), table, primary_key=primary_key, filters=filters)
         available = self.table_columns(table)
         if primary_key not in available or any(item["column"] not in available for item in (filters or [])):
             raise ValueError("Invalid count table or Mapping column")

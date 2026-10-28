@@ -7,6 +7,8 @@ pydantic-settings
 python-dotenv
 pyyaml
 openai
+langchain>=1.0,<2.0
+langchain-openai>=1.0,<2.0
 pypdf
 gspread 
 google-auth

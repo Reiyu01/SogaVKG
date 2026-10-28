@@ -1,12 +1,47 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Badge, Empty, Loading, PageHeader } from '../ui';
-import { request, useResource } from '../api';
+import { authenticatedFetch, useResource } from '../api';
+import { apiUrl } from '../config';
 import { suggestedQuestions } from '../modelInsights';
 
 const cellText = (value) => value == null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+const memoryKey = (projectId) => `sogavkg:ask-memory:${projectId}`;
+function readTurns(projectId) {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(memoryKey(projectId)) || '[]');
+    return Array.isArray(value) ? value.filter((turn) => typeof turn?.question === 'string' && turn?.response).slice(-12) : [];
+  } catch { return []; }
+}
+function turnsToMessages(turns) {
+  return turns.flatMap((turn, index) => [
+    { id: `memory-user-${index}`, user: turn.question },
+    { id: `memory-answer-${index}`, response: turn.response },
+  ]);
+}
+function turnsToHistory(turns) {
+  return turns.slice(-6).flatMap((turn) => {
+    const result = turn.response?.result;
+    const resultContext = result ? `\n前次查詢資料（只用來理解指代，需要最新資訊時重新查詢）：${JSON.stringify({ entity: result.entity, data: result.data?.slice?.(0, 8), aggregation: result.aggregation }).slice(0, 3500)}` : '';
+    return [
+      { role: 'user', content: turn.question.slice(0, 6000) },
+      { role: 'assistant', content: `${String(turn.response?.reply || '').slice(0, 2500)}${resultContext}`.slice(0, 6000) },
+    ];
+  }).slice(-12);
+}
+function compactResponse(response) {
+  if (!response || typeof response !== 'object') return response;
+  const result = response.result;
+  return {
+    ...response,
+    reply: String(response.reply || '').slice(0, 5000),
+    result: result ? { ...result, data: Array.isArray(result.data) ? result.data.slice(0, 20) : result.data } : result,
+    adaptive_summaries: Array.isArray(response.adaptive_summaries) ? response.adaptive_summaries.slice(0, 20) : [],
+    translated_query: response.translated_query ? { tool_calls: (response.translated_query.tool_calls || []).slice(0, 20) } : undefined,
+  };
+}
 function Answer({ item }) {
-  if (item.loading) return <Loading text="正在規劃與執行查詢…" />;
+  if (item.loading) return <><Loading text={item.activity || 'AI 正在查詢資料…'} />{item.trace?.length > 0 && <ol className="step-list">{item.trace.map((step, index) => <li key={index}><span className="step-number">{step.error ? '!' : step.done ? '✓' : '…'}</span><div><strong>{step.entity || step.tool}</strong><div className="muted">{step.source || '正在選擇資料來源'}{step.done ? ` · ${step.count ?? 0} 筆` : ''}</div>{step.error && <small>{step.error}</small>}</div></li>)}</ol>}</>;
   const data = item.response;
   const rows = data?.result?.data || [];
   const aggregation = data?.result?.aggregation;
@@ -20,7 +55,7 @@ function Answer({ item }) {
     {data?.notice && <p className="muted">{data.notice}</p>}
     {partial && <p className="muted">以下為最後成功步驟的資料，可能尚未回答原始問題。</p>}
     {data?.result && (aggregation?.operation === 'row_count' ? <div className="card metric" style={{ marginTop: 14 }}><span>{aggregation.exact ? '符合條件的資料總筆數（精確）' : '符合條件的資料筆數'}</span><strong>{aggregation.value}</strong></div> : <><small>{aggregation?.operation === 'group_count' ? `已統計 ${data.result.count ?? rows.length} 筆來源資料` : `目前結果 ${data.result.count ?? rows.length} 筆`}</small>{rows.length ? <div className="table-scroll" style={{ marginTop: 10 }}><table><thead><tr>{fields.map((field) => <th key={field}>{field === 'related_count' ? '關聯資料筆數' : field}</th>)}</tr></thead><tbody>{rows.map((row, i) => <tr key={i}>{fields.map((field) => <td key={field}>{cellText(row[field])}</td>)}</tr>)}</tbody></table></div> : <p className="muted">此步驟沒有符合的資料，可確認搜尋名稱或調整條件。</p>}</>)}
-    {data?.adaptive_summaries?.length > 0 && <details style={{ marginTop: 16 }}><summary>查詢過程 · {data.adaptive_summaries.filter((step) => step.step_id).length} 個步驟</summary><ol className="step-list">{data.adaptive_summaries.map((step, index) => <li key={step.step_id || index}><span className="step-number">{step.step_id ? '✓' : '!'}</span><div>{step.step_id ? <><strong>{step.entity}</strong><div className="muted">{step.source || '來源未提供'} · {step.operation === 'row_count' ? `精確計數 ${step.result_count} 筆` : step.operation === 'group_count' ? `按關聯鍵統計 ${step.result_count} 筆來源資料` : `${step.result_count} 筆`}</div><small>{step.operation === 'group_count' ? '關聯筆數統計已完成' : step.handoff?.allowed ? '有可用的後續資料關係' : '此步沒有後續資料關係'}</small></> : <span>{step.rejected || '查詢提案未通過'}{step.attempts > 1 ? `（共 ${step.attempts} 次）` : ''}</span>}</div></li>)}</ol></details>}
+    {data?.adaptive_summaries?.length > 0 && <details style={{ marginTop: 16 }}><summary>工具查詢紀錄 · {data.adaptive_summaries.length} 次</summary><ol className="step-list">{data.adaptive_summaries.map((step, index) => <li key={step.step_id || index}><span className="step-number">{step.error ? '!' : '✓'}</span><div><strong>{step.entity || step.tool}</strong><div className="muted">{step.source || '來源未提供'} · {step.operation === 'count' ? `精確計數 ${step.result_count} 筆` : `${step.result_count ?? 0} 筆`}</div>{step.error && <small>{step.error}</small>}</div></li>)}</ol></details>}
     {data?.translated_query && <details style={{ marginTop: 12 }}><summary>技術細節</summary><pre>{JSON.stringify(data.translated_query, null, 2)}</pre></details>}
   </>;
 }
@@ -31,17 +66,19 @@ export default function AskPage({ projectId }) {
   const [input, setInput] = useState({ example, value: example });
   const question = input.example === example ? input.value : example;
   const setQuestion = (value) => setInput({ example, value });
-  const [messages, setMessages] = useState([]);
+  const [messages, setMessages] = useState(() => turnsToMessages(readTurns(projectId)));
   const [busy, setBusy] = useState(false);
   const controller = useRef(null);
   const history = useRef(null);
   const mappings = useResource(`/builder/mappings?project_id=${projectId}`);
+  useEffect(() => setMessages(turnsToMessages(readTurns(projectId))), [projectId]);
   useEffect(() => () => controller.current?.abort(), []);
   useEffect(() => { if (history.current) history.current.scrollTop = history.current.scrollHeight; }, [messages]);
   async function submit(event) {
     event.preventDefault();
     const text = question.trim();
     if (!text || controller.current) return;
+    const previousTurns = readTurns(projectId);
     const current = new AbortController();
     // crypto.randomUUID() is only exposed in secure contexts in some browsers.
     // The app may be opened over plain HTTP on a LAN during demos, so retain a
@@ -52,14 +89,54 @@ export default function AskPage({ projectId }) {
     setMessages((items) => [...items, { id: `${id}-user`, user: text }, { id, loading: true }]);
     const update = (values) => setMessages((items) => items.map((item) => item.id === id ? { ...item, ...values, loading: false } : item));
     try {
-      const response = await request('/query/ask', { method: 'POST', signal: current.signal, body: JSON.stringify({ question: text, project_id: projectId }) });
-      update({ response });
+      const response = await authenticatedFetch(apiUrl('/query/ask/stream'), { method: 'POST', signal: current.signal, credentials: 'include', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify({ question: text, project_id: projectId, conversation_history: turnsToHistory(previousTurns) }) });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(body?.detail || `查詢失敗（HTTP ${response.status}）`);
+      }
+      if (!response.body) throw new Error('瀏覽器未提供查詢串流，請重新載入頁面。');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let finalResponse = null;
+      const onEvent = (event) => {
+        if (!event?.type) return;
+        if (event.type === 'tool_call') {
+          setMessages((items) => items.map((item) => item.id === id ? { ...item, activity: `正在查詢 ${event.entity || '資料'}…`, trace: [...(item.trace || []), { tool: event.tool, entity: event.entity }] } : item));
+        } else if (event.type === 'tool_result') {
+          setMessages((items) => items.map((item) => {
+            if (item.id !== id) return item;
+            const trace = [...(item.trace || [])];
+            const pending = [...trace].reverse().find((step) => !step.done);
+            if (pending) Object.assign(pending, { done: true, source: event.source, count: event.count, error: event.error });
+            return { ...item, activity: 'AI 正在整理查詢結果…', trace };
+          }));
+        } else if (event.type === 'complete') finalResponse = event.response;
+        else if (event.type === 'error') throw new Error(event.message || '查詢失敗');
+      };
+      while (true) {
+        const { value, done } = await reader.read();
+        buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+        const blocks = buffer.split(/\r?\n\r?\n/);
+        buffer = blocks.pop() || '';
+        for (const block of blocks) {
+          const payload = block.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim()).join('\n');
+          if (payload) onEvent(JSON.parse(payload));
+        }
+        if (done) break;
+      }
+      if (finalResponse) {
+        const turns = [...previousTurns, { question: text, response: compactResponse(finalResponse) }].slice(-12);
+        try { sessionStorage.setItem(memoryKey(projectId), JSON.stringify(turns)); } catch { /* Browser storage can be disabled or full. */ }
+        setMessages(turnsToMessages(turns));
+      }
+      else if (!current.signal.aborted) throw new Error('查詢串流提前結束，沒有收到完成結果。');
     } catch (error) {
       update(current.signal.aborted ? { cancelled: true, error: '已停止等待此回應；伺服器端的查詢可能仍在執行。' } : { error: error.message });
     } finally { if (controller.current === current) controller.current = null; setBusy(false); }
   }
   return <section className="chat-page">
-    <PageHeader eyebrow="ASK YOUR DATA" title="AI 查詢" description="依專案的資料類型與關係查詢。每次提問獨立執行，請包含完整的搜尋條件。" actions={<button disabled={busy || !messages.length} onClick={() => setMessages([])}>清除畫面</button>} />
+    <PageHeader eyebrow="ASK YOUR DATA" title="AI 查詢" description="可以接續前一題追問；需要最新資料時，AI 會重新查詢來源。" actions={<button disabled={busy || !messages.length} onClick={() => { try { sessionStorage.removeItem(memoryKey(projectId)); } catch { /* Storage is optional. */ } setMessages([]); }}>清除對話</button>} />
     <div className="chat-history" ref={history}>
       {!messages.length && <><Empty title="從你的資料開始提問">可描述要查詢的資料類型、條件與希望取得的欄位；跨來源問題需要已設定的資料關係。</Empty>
         {suggestedQuestions(mappings.data?.mappings).map((text) => <button key={text} style={{ display: 'block', marginBottom: 10, textAlign: 'left' }} onClick={() => setQuestion(text)}>{text} ↗</button>)}

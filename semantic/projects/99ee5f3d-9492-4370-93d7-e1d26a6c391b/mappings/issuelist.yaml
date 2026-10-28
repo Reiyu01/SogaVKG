@@ -1,0 +1,43 @@
+project_id: 99ee5f3d-9492-4370-93d7-e1d26a6c391b
+entity: IssueList
+label: issue list
+source:
+  node_label: IssueList
+ingestion:
+  source_type: google_sheets
+  source_table: issue list
+  primary_key: 編號
+  source_id: b4798212-5b17-4bd3-a34d-657ddb839a46
+properties:
+  編號:
+    column: 編號
+    type: string
+  類別:
+    column: 類別
+    type: string
+  工作項目:
+    column: 工作項目
+    type: string
+  說明:
+    column: 說明
+    type: string
+  狀態:
+    column: 狀態
+    type: string
+  負責人:
+    column: 負責人
+    type: string
+  優先級:
+    column: 優先級
+    type: string
+  預計完成日:
+    column: 預計完成日
+    type: string
+  實際完成日期:
+    column: 實際完成日期
+    type: string
+  備註:
+    column: 備註
+    type: string
+display_property: 工作項目
+relations: {}

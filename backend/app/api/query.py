@@ -1,4 +1,5 @@
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 import logging
 import os
@@ -135,6 +136,7 @@ class NLQueryRequest(BaseModel):
     question: str
     project_id: str
     expand_identity_mappings: bool = False
+    conversation_history: list[dict[str, str]] = Field(default_factory=list, max_length=12)
 
 
 class ExternalNLQueryRequest(BaseModel):
@@ -153,9 +155,32 @@ def ask(
     request: NLQueryRequest,
 ):
     started = monotonic()
-    response = get_nl_graph(request.project_id).run(request.question, request.expand_identity_mappings)
+    response = get_nl_graph(request.project_id).run(request.question, request.expand_identity_mappings, request.conversation_history)
     audit_query(request.project_id, "ai", started, response)
     return response
+
+
+@router.post("/ask/stream")
+def ask_stream(request: NLQueryRequest):
+    started = monotonic()
+
+    def events():
+        try:
+            graph = get_nl_graph(request.project_id)
+            for event in graph.stream_events(request.question, request.conversation_history):
+                if event.get("type") == "complete":
+                    audit_query(request.project_id, "ai", started, event["response"])
+                yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
+        except Exception as error:
+            logger.exception("Streaming AI query failed for project %s", request.project_id)
+            payload = {"type": "error", "message": str(error)}
+            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )
 
 
 @external_router.post("/projects/{project_id}/query")

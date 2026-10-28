@@ -62,6 +62,45 @@ def profile_table(adapter, table: str) -> dict[str, Any]:
         column_profiles.append(item)
         if item["candidate_primary_key"]:
             candidate_keys.append(name)
+    declared_keys = [column["name"] for column in columns if column.get("primary_key")]
+    usable_key = None
+    key_reason = "資料表沒有宣告可用的單欄主鍵。"
+    if len(declared_keys) == 1:
+        candidate = declared_keys[0]
+        try:
+            duplicates = adapter.duplicate_keys(table, candidate)
+        except Exception:
+            duplicates = {"duplicate_key_count": 1}
+        candidate_profile = next(item for item in column_profiles if item["name"] == candidate)
+        if not duplicates.get("duplicate_key_count") and not candidate_profile["empty_count"]:
+            usable_key = candidate
+            key_reason = f"來源已將「{candidate}」設為主鍵；未發現重複值，樣本也沒有空值，建議沿用。"
+        else:
+            key_reason = f"來源宣告的主鍵「{candidate}」有重複值或樣本空值，需先檢查來源資料。"
+    elif len(declared_keys) > 1:
+        key_reason = f"來源宣告了複合主鍵（{', '.join(declared_keys)}）；目前 Mapping 使用單一識別欄位，建議新增專屬 ID。"
+    if usable_key is None and not declared_keys and getattr(adapter, "source_type", "") in {"google_sheets", "uploaded_file", "prepared_dataset"}:
+        # Spreadsheets and uploaded files have no database PK metadata. Recognize
+        # an existing stable ID column only when its values are unique across
+        # the complete table, rather than trusting a small sample.
+        id_like = [column["name"] for column in columns if re.search(r"(^id$|(?:^|[_\s-])id$|uuid|record[_\s-]?id)", column["name"], re.IGNORECASE)]
+        for candidate in id_like:
+            try:
+                values = adapter.values(table, candidate)
+                duplicates = adapter.duplicate_keys(table, candidate)
+            except Exception:
+                continue
+            if total_rows and len(values) == total_rows and all(not _empty(value) for value in values) and not duplicates.get("duplicate_key_count"):
+                usable_key = candidate
+                key_reason = f"「{candidate}」在完整資料表中每列都有不同值，建議沿用並在 Mapping 設為主鍵。"
+                break
+    primary_key_assessment = {
+        "status": "usable" if usable_key else "needs_new_key",
+        "column": usable_key,
+        "declared_columns": declared_keys,
+        "reason": key_reason,
+        "check_scope": "full" if usable_key and not declared_keys else "schema_and_sample",
+    }
     return {
         "table": table,
         "source_type": schema.get("source_type"),
@@ -70,6 +109,7 @@ def profile_table(adapter, table: str) -> dict[str, Any]:
         "sampled": sampled,
         "columns": column_profiles,
         "candidate_primary_keys": candidate_keys,
+        "primary_key_assessment": primary_key_assessment,
         "preview_rows": rows[:PREVIEW_ROWS],
         "_sample_rows": rows,
     }
@@ -169,15 +209,28 @@ def _fallback_suggestions(profile: dict[str, Any], candidates: list[dict[str, An
         identity_prefix = identity_prefix[:-3] + "y"
     elif identity_prefix.endswith("s") and not identity_prefix.endswith(("ss", "us", "is")):
         identity_prefix = identity_prefix[:-1]
-    primary_key = {"column": None, "suggested_column_name": f"{identity_prefix}_id", "generate_platform_id": True, "reason": "建議在來源表新增專屬、穩定且唯一的識別欄位；不要以姓名、名稱或目前看似唯一的普通欄位代替主鍵。為每筆既有資料產生一次 UUID，之後更新資料時沿用原值。", "confidence": "high"}
+    assessment = profile.get("primary_key_assessment", {})
+    generate_key = assessment.get("status") != "usable"
+    suggested_key_name = f"{identity_prefix}_id"
+    existing_columns = {item["name"] for item in profile["columns"]}
+    while suggested_key_name in existing_columns:
+        suggested_key_name = f"{suggested_key_name}_new"
+    primary_key = {
+        "action": "add_generated" if generate_key else "keep_existing",
+        "column": None if generate_key else assessment.get("column"),
+        "suggested_column_name": suggested_key_name if generate_key else None,
+        "generate_platform_id": generate_key,
+        "reason": ("目前沒有可沿用的單欄主鍵；建議新增專屬、穩定且唯一的識別欄位，為既有資料產生一次 UUID，後續更新保留原值。" if generate_key else assessment.get("reason", "沿用現有主鍵。")),
+        "confidence": "high" if generate_key or assessment.get("declared_columns") or assessment.get("check_scope") == "full" else "medium",
+    }
     relations = [{"candidate_id": item["candidate_id"], "reason": f"兩表的識別欄位有相同值，請確認是否為實際關係。"} for item in candidates if item["source_coverage"] >= 0.8][:5]
-    instructions = [{"step": "新增主鍵欄位", "action": f"在「{profile['table']}」最前面新增「{primary_key['suggested_column_name']}」欄，為每筆資料產生一個唯一 UUID；既有資料產生一次後要保存，後續更新不可重新產生。", "reason": primary_key["reason"]}]
+    instructions = ([{"step": "新增主鍵欄位", "action": f"在「{profile['table']}」最前面新增「{primary_key['suggested_column_name']}」欄，為每筆資料產生一個唯一 UUID；既有資料產生一次後要保存，後續更新不可重新產生。", "reason": primary_key["reason"]}] if generate_key else [])
     instructions.extend({"step": "欄位整理", "action": f"在來源表「{profile['table']}」的「{item['column']}」欄移除每格文字前後空白。", "reason": item["reason"]} for item in cleanup)
     for item in relations:
         candidate = next(candidate for candidate in candidates if candidate["candidate_id"] == item["candidate_id"])
         instructions.append({"step": "資料關係", "action": f"確認「{profile['table']}.{candidate['source_column']}」是否應連到「{candidate['target_table']}.{candidate['target_column']}」。", "reason": item["reason"]})
     return {
-        "summary": "建議先新增一個穩定且唯一的識別欄位，再依預覽處理其他欄位。",
+        "summary": ("目前沒有可沿用的主鍵，建議新增專屬識別欄位，再依預覽處理其他項目。" if generate_key else f"目前有可沿用的主鍵「{assessment.get('column')}」，不需要再新增主鍵欄位。"),
         "entity": {"name": entity_hint, "label": str(profile.get("table", entity_hint)), "reason": "依來源資料表名稱產生初步 Entity 名稱，請確認。"},
         "primary_key": primary_key,
         "cleanup_suggestions": cleanup,
@@ -191,19 +244,19 @@ def propose_import_plan(profile: dict[str, Any], candidates: list[dict[str, Any]
     base_url, model_name = os.getenv("MY_MODEL_BASE_URL"), os.getenv("MY_MODEL_NAME")
     if not base_url or not model_name:
         return _fallback_suggestions(profile, candidates, "模型尚未設定，使用規則式初步建議。"), False
-    safe_profile = {key: profile[key] for key in ("table", "source_type", "total_rows", "sampled_rows", "sampled", "columns", "candidate_primary_keys")}
+    safe_profile = {key: profile[key] for key in ("table", "source_type", "total_rows", "sampled_rows", "sampled", "columns", "candidate_primary_keys", "primary_key_assessment") if key in profile}
     mapping_context = [{key: item.get(key) for key in ("entity", "label", "table", "primary_key")} for item in (project_mappings or [])]
     if not include_samples:
         safe_profile["columns"] = [{key: value for key, value in column.items() if key != "sample_values"} for column in safe_profile["columns"]]
         candidates = [{key: value for key, value in item.items() if key != "sample_matches"} for item in candidates]
     prompt = (
-        "你是資料導入前的整理建議助手。只可根據提供的資料品質摘要和候選關係提出建議，不得改資料、編造現有欄位或把低匹配率說成確定關係。"
-        "主鍵設計必須遵守：不要從現有普通欄位或 candidate_primary_keys 中挑一欄來充當主鍵。建議使用者在來源表最前面新增一個專屬的穩定唯一 ID 欄位，欄名依 Entity 產生 snake_case（例如 Assets -> asset_id、MaintenanceTickets -> maintenance_ticket_id），值建議使用 UUID。既有列只產生一次，來源後續更新要沿用原 ID；絕不可用列號。即使某個現有欄位統計上唯一，也不可因此建議它作為本體主鍵。"
-        "請依實作順序輸出 user_instructions：第一步新增並填好主鍵；接著處理空值、格式與欄位清理；最後才確認外鍵及跨表關係。不要把主鍵建議排在最後。"
+        "你是資料導入前的整理建議助手。先理解目前資料表，再提出必要建議；只可根據資料摘要和候選關係，不得編造欄位、改資料或把低匹配率說成確定關係。"
+        "主鍵判斷優先依 PROFILE.primary_key_assessment：status=usable 時必須沿用指定 column，明確說明不用新增主鍵，generate_platform_id=false，suggested_column_name=null；不得再加第二個主鍵。status=needs_new_key 時才建議新增專屬穩定 ID 欄，值用 UUID 並保存，不用列號。candidate_primary_keys 只是抽樣線索，不能單憑抽樣宣稱全表唯一。若資料不足以確認，說明限制，不要假裝已驗證。"
+        "建議按必要性排序：先處理會阻礙匯入或識別資料的問題，再處理有證據的欄位清理，最後列出待人工確認的關係。沒有問題就回覆目前無需修改，不要為了提供建議而創造變更。"
         "參考 PROJECT_MAPPINGS 中既有 Entity 命名及主鍵慣例，提出新的 Entity 名稱與標籤；不可重用既有 Entity 名稱，除非語意確實相同。Entity 名稱只能使用英文字母、數字與底線，且以英文字母開頭。"
         "JSON 必須包含 entity:{name,label,reason}，Entity 名稱應參照 PROJECT_MAPPINGS 中的 fields、primary_key 與命名方式。"
-        "只輸出 JSON 物件，格式為 {summary:string, primary_key:{column:null, suggested_column_name:string, generate_platform_id:true, reason:string, confidence:high|medium|low}, cleanup_suggestions:[...], relation_suggestions:[...], user_instructions:[...]}."
-        "主鍵一律建議新增專屬欄位，primary_key.column 必須為 null，並提供 suggested_column_name；primary_key.generate_platform_id 必須為 true。關係只能引用 candidate_id。不要建議刪列或自行填補外鍵值。user_instructions 請用繁體中文，說清楚要新增的欄名、如何為舊資料產生唯一值，以及後續同步如何保留原值。"
+        "只輸出 JSON 物件，格式為 {summary:string, primary_key:{action:keep_existing|add_generated|review, column:string|null, suggested_column_name:string|null, generate_platform_id:boolean, reason:string, confidence:high|medium|low}, cleanup_suggestions:[...], relation_suggestions:[...], user_instructions:[...]}."
+        "保留主鍵時 column 必須填現有欄名，generate_platform_id=false；新增時 column=null、suggested_column_name 有值、generate_platform_id=true。關係只能引用 candidate_id。不要建議刪列或自行填補外鍵值。只有確有必要時才列 user_instructions；理由需引用提供的現況或統計。"
         + ("欄位 sample_values 是使用者選取資料的少量樣本，僅供分析。" if include_samples else "使用者未同意傳送樣本值；只能使用欄位名稱、統計摘要與匹配統計，不得猜測實際資料值。") + "\nPROFILE="
         + json.dumps(safe_profile, ensure_ascii=False, default=str)
         + "\nRELATION_CANDIDATES=" + json.dumps(candidates, ensure_ascii=False, default=str)
@@ -219,25 +272,18 @@ def propose_import_plan(profile: dict[str, Any], candidates: list[dict[str, Any]
         if not isinstance(key, dict):
             key = {}
             suggestions["primary_key"] = key
-        key["column"] = None
         fallback_primary_key = _fallback_suggestions(profile, candidates, "")["primary_key"]
-        suggested_column = re.sub(r"[^A-Za-z0-9_]", "", str(key.get("suggested_column_name") or ""))
-        if not suggested_column or not suggested_column[0].isalpha():
-            suggested_column = fallback_primary_key["suggested_column_name"]
-        if suggested_column in {column["name"] for column in profile["columns"]}:
-            suggested_column = f"{suggested_column}_new"
-        key["suggested_column_name"] = suggested_column
-        key["generate_platform_id"] = True
-        key["reason"] = fallback_primary_key["reason"]
+        # Key decisions are based on measured source facts, not free-form model
+        # output. This prevents the model from suggesting a duplicate key.
+        key.update(fallback_primary_key)
         valid_candidates = {item["candidate_id"] for item in candidates}
         suggestions["relation_suggestions"] = [item for item in suggestions.get("relation_suggestions", []) if item.get("candidate_id") in valid_candidates]
         valid_columns = {item["name"] for item in profile["columns"]}
         operations = {"trim_whitespace", "blank_to_null"}
         suggestions["cleanup_suggestions"] = [{**item, "apply_by_default": True} for item in suggestions.get("cleanup_suggestions", []) if item.get("column") in valid_columns and item.get("operation") in operations]
-        fallback_instructions = _fallback_suggestions(profile, candidates, "")["user_instructions"]
         instructions = suggestions.get("user_instructions")
         if not isinstance(instructions, list):
-            instructions = fallback_instructions[1:]
+            instructions = []
         normalized_instructions = [
             {"step": str(item.get("step") or "建議")[:80], "action": str(item.get("action") or "")[:500], "reason": str(item.get("reason") or "")[:500]}
             for item in instructions if isinstance(item, dict) and item.get("action")
@@ -251,9 +297,20 @@ def propose_import_plan(profile: dict[str, Any], candidates: list[dict[str, Any]
                 return (0, 0)
             return (1, 0)
         normalized_instructions.sort(key=instruction_order)
-        suggestions["user_instructions"] = [fallback_instructions[0], *normalized_instructions]
-        suggestions["primary_key"].setdefault("generate_platform_id", not bool(suggestions["primary_key"].get("column")))
-        suggestions.setdefault("summary", "AI 已依資料摘要提出建議。")
+        if key["generate_platform_id"]:
+            key_instruction = {
+                "step": "新增主鍵欄位",
+                "action": f"在「{profile['table']}」最前面新增「{key['suggested_column_name']}」欄，為每筆資料產生一個唯一 UUID；既有資料產生一次後要保存，後續更新不可重新產生。",
+                "reason": key["reason"],
+            }
+            normalized_instructions = [key_instruction, *normalized_instructions]
+        suggestions["user_instructions"] = normalized_instructions[:8]
+        fallback = _fallback_suggestions(profile, candidates, "")
+        if key["action"] == "keep_existing":
+            key_name = key["column"]
+            suggestions["summary"] = f"現有主鍵「{key_name}」可沿用，不需要新增第二個主鍵欄位。"
+        else:
+            suggestions["summary"] = str(suggestions.get("summary") or fallback["summary"])
         entity = suggestions.get("entity") if isinstance(suggestions.get("entity"), dict) else {}
         entity_name = re.sub(r"[^A-Za-z0-9_]", "", str(entity.get("name", "")))
         if not entity_name or not entity_name[0].isalpha():

@@ -44,7 +44,7 @@ export default function DataImportPage() {
   const tables = sourceMode === 'upload' ? upload?.tables || [] : sourceSchema?.tables || [];
   const selectedTable = tables.find((item) => item.name === tableName) || tables[0];
   const suggestions = analysis?.suggestions;
-  const keyColumn = suggestions?.primary_key?.suggested_column_name || 'record_id';
+  const keyColumn = suggestions?.primary_key?.suggested_column_name || suggestions?.primary_key?.column || 'record_id';
   const guideSourceType = sourceMode === 'upload' ? 'spreadsheet' : selectedSource?.source_type;
   const databaseTable = sqlIdentifier(selectedTable?.name);
   const databaseKey = sqlIdentifier(keyColumn);
@@ -111,6 +111,7 @@ export default function DataImportPage() {
         return { [identityColumn]: 'UUID（示意）', ...row };
       });
       setAnalysis({ ...result, source_snapshot: { mode: sourceMode, sourceId, uploadId, tableName: selectedTable.name }, preview: { ...result.preview, original_rows: originalRows, rows: previewRows, illustrative_columns: shouldPreviewIdentity ? [identityColumn] : [] } });
+      setSourceVerified(result.suggestions?.primary_key?.action === 'keep_existing' && !shouldPreviewIdentity);
     } catch (e) { setError(e.message); }
     finally { setBusy(false); }
   }
@@ -233,18 +234,23 @@ export default function DataImportPage() {
         <div className="data-import-avatar" aria-hidden="true">AI</div>
         <div className="data-import-message">
           <div className="data-import-speaker">資料整理助手</div>
-          <p>我看過「{selectedTable.name}」的欄位與資料。建議先新增一個專屬的唯一識別欄位，而不是把姓名、名稱或目前看起來唯一的欄位當成主鍵。</p>
-          {suggestions?.primary_key && <p><strong>第 1 步｜新增主鍵：</strong>在表格最前面新增 <code>{suggestions.primary_key.suggested_column_name || 'record_id'}</code> 欄，為每筆既有資料產生一次 UUID。之後更新資料時保留原 ID，不要重新產生，也不要用列號。{suggestions.primary_key.reason}</p>}
-          {suggestions?.user_instructions?.filter((item) => item.step !== '新增主鍵欄位' && item.step !== '主鍵').map((item, index) => <p key={`${item.step}-${index}`}><strong>第 {index + 2} 步｜{item.step}：</strong>{item.action}{item.reason ? ` ${item.reason}` : ''}</p>)}
-          <details className="data-import-source-guide"><summary>查看 {sourceEditGuide.title} 的修改方式</summary><p>{sourceEditGuide.body}</p>{sourceEditGuide.code && <pre><code>{sourceEditGuide.code}</code></pre>}</details>
+          <p>{suggestions?.summary || `我看過「${selectedTable.name}」的欄位與資料，以下列出有依據的建議。`}</p>
+          {suggestions?.user_instructions?.map((item, index) => <p key={`${item.step}-${index}`}><strong>{item.step}：</strong>{item.action}{item.reason ? ` ${item.reason}` : ''}</p>)}
+          {suggestions?.relation_suggestions?.map((item) => {
+            const candidate = analysis.relation_candidates?.find((entry) => entry.candidate_id === item.candidate_id);
+            if (!candidate) return null;
+            return <p key={item.candidate_id}><strong>待確認關聯：</strong><code>{selectedTable.name}.{candidate.source_column}</code> → <code>{candidate.target_entity || candidate.target_table}.{candidate.target_column}</code>。{item.reason || `樣本值涵蓋率：${Math.round(candidate.source_coverage * 100)}%。請確認語意後再到 Mapping 設定。`}</p>;
+          })}
+          {suggestions?.primary_key?.generate_platform_id && <details className="data-import-source-guide"><summary>查看 {sourceEditGuide.title} 的修改方式</summary><p>{sourceEditGuide.body}</p>{sourceEditGuide.code && <pre><code>{sourceEditGuide.code}</code></pre>}</details>}
           {suggestions?.cleanup_suggestions?.length > 0 && <p><strong>這次預覽的整理：</strong>{suggestions.cleanup_suggestions.filter((item) => item.apply_by_default).map((item) => item.operation === 'trim_whitespace' ? `移除「${item.column}」前後空白` : `將「${item.column}」空白字串轉成空值`).join('；') || '沒有欄位清理操作'}。下方右側可查看結果。</p>}
+          {suggestions?.primary_key?.action === 'keep_existing' && !suggestions?.user_instructions?.length && !suggestions?.relation_suggestions?.length && !suggestions?.cleanup_suggestions?.length && <p className="muted">目前沒有其他必須修改的項目。</p>}
           <p className="data-import-meta">分析 {analysis.profile.sampled_rows} / {analysis.profile.total_rows} 列{analysis.profile.sampled ? '（抽樣）' : ''} · {analysis.model_used ? '由 AI 產生建議' : '目前使用自動建議'}</p>
         </div>
       </div>
       <div className="data-import-preview-heading"><div><h2>修改前後預覽</h2><p>左側是目前資料，右側是套用建議後的預覽。</p></div></div>
       <div className="data-import-preview-grid"><PreviewTable title="修改前" rows={analysis.preview.original_rows} /><PreviewTable title="修改後" rows={analysis.preview.rows} originalRows={analysis.preview.original_rows} highlightChanges illustrativeColumns={analysis.preview.illustrative_columns} /></div>
       {suggestions?.primary_key?.generate_platform_id && <p className="data-import-footnote">新增欄位中的 UUID 是預覽示意值；正式修改時，請在來源表為每筆資料產生並保存唯一值。這裡不會寫入或修改來源。</p>}
-      <div className="data-import-next"><div><strong>{sourceVerified ? '來源欄位已確認' : '先重新讀取修改後的來源'}</strong><span>{analysis.source_snapshot?.mode === 'upload' ? `請先重新上傳修改後的檔案（目前建議欄位：${keyColumn}），再檢查新檔案。` : `在來源新增「${keyColumn}」並填入穩定值後，重新讀取來源欄位。`}</span>{verificationMessage && <span role="status">{verificationMessage}</span>}</div><div className="actions"><button disabled={busy || registering} onClick={verifyUpdatedSource}>{busy ? '讀取中…' : '重新讀取並確認欄位'}</button><button className="primary" disabled={!sourceVerified || registering || busy} onClick={continueToMapping}>{registering ? '準備來源…' : '前往 Mapping 建置'}</button></div></div>
+      <div className="data-import-next"><div><strong>{sourceVerified ? '來源主鍵已確認' : '先修改來源再繼續'}</strong><span>{suggestions?.primary_key?.action === 'keep_existing' ? `將沿用「${keyColumn}」作為主鍵，可直接前往 Mapping。` : analysis.source_snapshot?.mode === 'upload' ? `請先重新上傳修改後的檔案（目前建議欄位：${keyColumn}），再檢查新檔案。` : `在來源新增「${keyColumn}」並填入穩定值後，重新讀取來源欄位。`}</span>{verificationMessage && <span role="status">{verificationMessage}</span>}</div><div className="actions"><button disabled={busy || registering} onClick={verifyUpdatedSource}>{busy ? '讀取中…' : '重新讀取並確認欄位'}</button><button className="primary" disabled={!sourceVerified || registering || busy} onClick={continueToMapping}>{registering ? '準備來源…' : '前往 Mapping 建置'}</button></div></div>
     </section>}
   </main>;
 }

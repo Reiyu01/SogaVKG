@@ -14,6 +14,19 @@ class PostgreSQLSourceAdapter(SourceAdapter):
     def __init__(self, config: dict[str, Any]):
         self.config = config
 
+    def query_rows(self, table: str, *, columns: set[str], filters: list[dict[str, Any]] | None = None,
+                   order_by: tuple[str, str] | None = None, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+        from app.adapters.sqlalchemy_core import postgres_engine, query_rows
+        credential_ref = self.config.get("credential_ref")
+        password = self.config.get("password") or os.getenv(credential_ref or "")
+        if not password:
+            raise ValueError("PostgreSQL requires a development password or credential_ref naming an environment variable")
+        engine = postgres_engine(
+            str(self.config["host"]), int(self.config.get("port", 5432)), str(self.config["database"]),
+            str(self.config["username"]), password,
+        )
+        return query_rows(engine, table, columns=columns, filters=filters, order_by=order_by, limit=limit, offset=offset)
+
     def _connection(self):
         try:
             import psycopg
@@ -69,6 +82,17 @@ class PostgreSQLSourceAdapter(SourceAdapter):
             cursor.execute(sql, params); return cursor.fetchall()
 
     def count_rows(self, table: str, *, primary_key: str, filters: list[dict[str, Any]] | None = None, key_column: str | None = None, keys: set[Any] | None = None) -> int:
+        if key_column is None and keys is None:
+            from app.adapters.sqlalchemy_core import count_rows, postgres_engine
+            credential_ref = self.config.get("credential_ref")
+            password = self.config.get("password") or os.getenv(credential_ref or "")
+            if not password:
+                raise ValueError("PostgreSQL requires a development password or credential_ref naming an environment variable")
+            engine = postgres_engine(
+                str(self.config["host"]), int(self.config.get("port", 5432)), str(self.config["database"]),
+                str(self.config["username"]), password,
+            )
+            return count_rows(engine, table, primary_key=primary_key, filters=filters)
         available = self.table_columns(table)
         if primary_key not in available or any(item["column"] not in available for item in (filters or [])):
             raise ValueError("Invalid count table or Mapping column")
