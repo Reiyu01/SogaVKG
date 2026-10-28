@@ -36,9 +36,15 @@
 - [ ] Show incremental job summaries and cleanup candidates in project build history.
 - [x] Add automated integration tests: SQLite → Mapping → read-only graph projection → project-isolated query.
 
-## Data import before Mapping — Persistent keys and prepared datasets
+## Data import before Mapping — AI advice and preview
 
-目標流程：使用者先在「資料導入」選取尚未 Mapping 的來源表，確認 Entity、主鍵策略及整理預覽；系統保存可重複使用的整理資料集後，使用者再到建置頁建立 Mapping。原始檔案或外部資料來源不被直接改寫。
+目前主流程：使用者在「資料導入」選取來源，取得 LLM 修改建議、來源專屬操作方式及唯讀前後預覽；使用者自行修改來源後重新匯入／檢查，再直接前往該來源的 Mapping。平台不回寫來源，也不建立整理後副本。
+
+- [x] 主鍵建議固定先新增領域化 UUID 欄位，並要求放在表格最前面；不以普通欄位的抽樣唯一性取代主鍵。
+- [x] 預覽標示新增欄與變更欄，預覽 UUID 明確以示意值呈現。
+- [x] 依 Google Sheets、Excel／CSV、PostgreSQL、SQLite 顯示可照做的修改指引。
+- [x] 修改後重新匯入或選擇更新來源，可直接進入該來源的 Mapping 設定。
+- [x] Mapping 可設定 Entity 的節點顯示欄位；圖譜、搜尋與列表顯示欄位值，空值時退回主鍵。
 
 - [x] Unify uploaded files and existing project sources in the data-import preflight flow.
 - [x] Allow per-table preflight before a Mapping exists; inspect multiple tables and retain per-table cleanup rules.
@@ -52,6 +58,8 @@
   - [x] Persist generated IDs in the prepared dataset; stable identity inputs reproduce the same platform ID when prepared again from the same source scope.
 - [x] Save a project-scoped SQLite prepared dataset containing confirmed transformations and `platform_id`; expose it as a selectable Build source only after confirmation.
 - [x] Preserve the original uploaded file or read-only external source; materialize confirmed transformations into the prepared dataset without writing to the original.
+- [x] Show cross-table key candidates from the project’s active sources and staged uploads; report sample/full scope, coverage, duplicate-key evidence and whether the target already has a Mapping.
+- [x] Let users explicitly confirm relation intents, persist them with the prepared source, preselect that source in Build, and draft relations for mapped targets; unresolved targets remain visible until their Mapping exists.
 - [ ] Resolve relation keys against generated platform IDs when a stable source key or verified crosswalk exists; report ambiguous and unmatched rows instead of guessing.
 - [ ] Define and show resynchronization behavior:
   - [ ] Upsert by stable source key or verified composite key while retaining platform IDs.
@@ -108,6 +116,25 @@
   - [x] Return both source records and field-conflict provenance when an LLM query follows an Identity Mapping.
   - [x] Add audit history and Mapping-version snapshots for Identity Mapping changes.
 - [x] Provide declarative, file-backed Mapping templates and apply them from the existing data-model wizard.
+
+## 本體資料自動化 Flow（n8n-style）
+
+目標：使用者以節點設計「觸發 → Mapping 本體資料 → 關係展開 → 條件分流 → 站內提醒」。文件抽取 Pipeline 保持獨立。設計細節見 [ONTOLOGY_WORKFLOW_DESIGN.md](docs/ONTOLOGY_WORKFLOW_DESIGN.md)。
+
+- [x] 建立獨立的自動化 Flow 草稿資源與 DAG JSON 儲存（目前未做版本快照）。
+- [x] 建置滿版空白畫布與分類節點庫：觸發條件、圖譜資料、流程控制、Google API、動作；支援右鍵新增與拖曳放置。
+- [x] Flow 移至左側全域選單，依使用者可存取專案載入 Flow 與圖譜 Mapping。
+- [x] 節點以 Mapping Entity key／Relation／Property 作設定來源；顯示名稱與儲存識別分開，不複製本體 schema。
+- [x] 後端驗證 Mapping Entity／Property／Relation、條件欄位、分流出口、循環與必要 Connector 設定。
+- [x] 提供手動執行、結果預覽、逐節點筆數／狀態與執行歷史；這是實際執行，會觸發設定的動作。
+- [x] 限制 DAG 為 40 個節點／80 條連線、每節點最多 500 筆輸出、來源讀取最多 5000 筆，並限制延遲與 Webhook timeout。
+- [x] 保存 Flow 執行記錄；站內提醒有去重、已讀狀態與來源 Entity／record ID。
+- [x] 提供獨立 worker 支援排程與資料異動輪詢，資料庫交易避免多 worker 重複 claim；尚未提供失敗重試與版本回溯。
+- [ ] 將自然語言 Flow 草稿設為可選輔助；LLM 不得直接啟用流程或執行任意程式碼、SQL、HTTP。
+- [x] 加入 Gmail Connector：Google OAuth、最小所選 scope、Fernet 加密 refresh token、連結／解除連結；不重用 Sheets Service Account。
+- [x] Gmail 支援上游欄位模板與明確執行；排程需先啟用 Flow。尚未做重試冪等鍵與寄送前 dry-run。
+- [x] 加入 typed Gmail、Google Sheets 讀取、Google Calendar 建立事件 Connector，不提供任意 HTTP API 節點。
+- [x] 加入受限 HTTPS Webhook、人工核准與續跑；尚未加入 Google Chat 或來源資料寫入。
 
 ## Phase 4 — Production operation and governance
 

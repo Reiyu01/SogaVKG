@@ -1,0 +1,37 @@
+project_id: e6fc77df-a80f-431d-828a-f88dc9de08f9
+entity: UCL指引
+label: UCL指引
+source:
+  node_label: UCL指引
+ingestion:
+  source_type: google_sheets
+  source_table: 新架構總覽
+  primary_key: record_id
+  source_id: 34c3f15e-5361-4c54-afe3-0335e2738185
+properties:
+  record_id:
+    column: record_id
+    type: number
+  新路徑(分類邏輯，可任意深度):
+    column: 新路徑(分類邏輯，可任意深度)
+    type: string
+  原始項目名稱:
+    column: 原始項目名稱
+    type: string
+  常用:
+    column: 常用
+    type: string
+  資料夾網址:
+    column: 資料夾網址
+    type: string
+  備註／需確認事項:
+    column: 備註／需確認事項
+    type: string
+  原始路徑(本機G槽):
+    column: 原始路徑(本機G槽)
+    type: string
+  原始所在硬碟:
+    column: 原始所在硬碟
+    type: string
+display_property: 新路徑(分類邏輯，可任意深度)
+relations: {}

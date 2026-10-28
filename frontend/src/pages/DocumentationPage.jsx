@@ -1,0 +1,134 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { Loading, Notice, PageHeader } from '../ui';
+
+const documents = {
+  'table-design': { title: '通用資料表設計 SOP', file: 'DATA_TABLE_DESIGN_SOP.md' },
+  'data-import': { title: '資料導入教學', file: 'DATA_IMPORT_TUTORIAL.md' },
+};
+
+function inline(text, keyPrefix) {
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+  const pieces = String(text).split(pattern);
+  return pieces.map((piece, index) => {
+    const key = `${keyPrefix}-${index}`;
+    if (piece.startsWith('**') && piece.endsWith('**')) return <strong key={key}>{piece.slice(2, -2)}</strong>;
+    if (piece.startsWith('`') && piece.endsWith('`')) return <code key={key}>{piece.slice(1, -1)}</code>;
+    const link = piece.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+    if (link) {
+      const [, label, rawHref] = link;
+      const internalDocuments = { 'DATA_TABLE_DESIGN_SOP.md': '/guide/docs/table-design', 'DATA_IMPORT_TUTORIAL.md': '/guide/docs/data-import' };
+      const href = internalDocuments[rawHref] || (/^https?:\/\//i.test(rawHref) || rawHref.startsWith('/') ? rawHref : `/docs/${rawHref}`);
+      const external = /^https?:\/\//i.test(href);
+      return <a key={key} href={href} target={external ? '_blank' : undefined} rel={external ? 'noreferrer' : undefined}>{label}</a>;
+    }
+    return piece;
+  });
+}
+
+function cells(line) {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
+}
+
+function Markdown({ source }) {
+  const blocks = useMemo(() => {
+    const lines = source.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').split('\n');
+    const result = [];
+    let index = 0;
+    while (index < lines.length) {
+      const line = lines[index].trim();
+      if (!line) { index += 1; continue; }
+      if (line.startsWith('```')) {
+        const code = [];
+        index += 1;
+        while (index < lines.length && !lines[index].trim().startsWith('```')) code.push(lines[index++]);
+        index += 1;
+        result.push({ type: 'code', value: code.join('\n') });
+        continue;
+      }
+      const heading = line.match(/^(#{1,3})\s+(.+)$/);
+      if (heading) { result.push({ type: `h${heading[1].length}`, value: heading[2] }); index += 1; continue; }
+      if (/^---+$/.test(line)) { result.push({ type: 'rule' }); index += 1; continue; }
+      if (line.startsWith('>')) {
+        const quote = [];
+        while (index < lines.length && lines[index].trim().startsWith('>')) quote.push(lines[index++].trim().replace(/^>\s?/, ''));
+        result.push({ type: 'quote', value: quote.join(' ') });
+        continue;
+      }
+      if (line.includes('|') && index + 1 < lines.length && /^\s*\|?\s*:?-{3,}/.test(lines[index + 1])) {
+        const headers = cells(lines[index]);
+        index += 2;
+        const rows = [];
+        while (index < lines.length && lines[index].includes('|') && lines[index].trim()) rows.push(cells(lines[index++]));
+        result.push({ type: 'table', headers, rows });
+        continue;
+      }
+      const isNumbered = /^\d+[.)]\s+/.test(line);
+      const isBullet = /^[-*+]\s+/.test(line);
+      if (isNumbered || isBullet) {
+        const ordered = isNumbered;
+        const items = [];
+        while (index < lines.length) {
+          const item = lines[index].trim().match(ordered ? /^\d+[.)]\s+(.+)$/ : /^[-*+]\s+(.+)$/);
+          if (!item) break;
+          items.push(item[1]);
+          index += 1;
+        }
+        result.push({ type: ordered ? 'ol' : 'ul', items });
+        continue;
+      }
+      const paragraph = [line];
+      index += 1;
+      while (index < lines.length && lines[index].trim() && !/^(#{1,3})\s|^```|^>\s?|^---+$|^\d+[.)]\s+|^[-*+]\s+/.test(lines[index].trim())) {
+        if (lines[index].includes('|') && index + 1 < lines.length && /^\s*\|?\s*:?-{3,}/.test(lines[index + 1])) break;
+        paragraph.push(lines[index].trim());
+        index += 1;
+      }
+      result.push({ type: 'p', value: paragraph.join(' ') });
+    }
+    return result;
+  }, [source]);
+
+  return <article className="markdown-body">{blocks.map((block, index) => {
+    const key = `block-${index}`;
+    if (block.type === 'h1') return <h1 key={key}>{inline(block.value, key)}</h1>;
+    if (block.type === 'h2') return <h2 key={key}>{inline(block.value, key)}</h2>;
+    if (block.type === 'h3') return <h3 key={key}>{inline(block.value, key)}</h3>;
+    if (block.type === 'p') return <p key={key}>{inline(block.value, key)}</p>;
+    if (block.type === 'quote') return <blockquote key={key}>{inline(block.value, key)}</blockquote>;
+    if (block.type === 'rule') return <hr key={key} />;
+    if (block.type === 'code') return <pre key={key}><code>{block.value}</code></pre>;
+    if (block.type === 'ul' || block.type === 'ol') {
+      const List = block.type;
+      return <List key={key}>{block.items.map((item, itemIndex) => <li key={`${key}-${itemIndex}`}>{inline(item, `${key}-${itemIndex}`)}</li>)}</List>;
+    }
+    return <div className="markdown-table-wrap" key={key}><table><thead><tr>{block.headers.map((header, cellIndex) => <th key={cellIndex}>{inline(header, `${key}-head-${cellIndex}`)}</th>)}</tr></thead><tbody>{block.rows.map((row, rowIndex) => <tr key={`${key}-row-${rowIndex}`}>{block.headers.map((_, cellIndex) => <td key={cellIndex}>{inline(row[cellIndex] || '', `${key}-${rowIndex}-${cellIndex}`)}</td>)}</tr>)}</tbody></table></div>;
+  })}</article>;
+}
+
+export default function DocumentationPage() {
+  const { docId } = useParams();
+  const document = documents[docId];
+  const [source, setSource] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    if (!document) { setError('找不到這份教學文件。'); setLoading(false); return undefined; }
+    setLoading(true); setError('');
+    fetch(`/docs/${document.file}`, { headers: { Accept: 'text/plain' } })
+      .then((response) => { if (!response.ok) throw new Error(`文件載入失敗（HTTP ${response.status}）`); return response.text(); })
+      .then((text) => { if (active) setSource(text); })
+      .catch((reason) => { if (active) setError(reason.message); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [document]);
+
+  if (!document) return <main className="page"><Notice error={error} /><Link to="/guide">回使用教學</Link></main>;
+  return <main className="page document-page">
+    <PageHeader eyebrow="USER DOCUMENTATION" title={document.title} description="資料表設計與資料導入使用同一套主鍵和關係規則。" actions={<Link className="button" to="/guide">回使用教學</Link>} />
+    <Notice error={error} />
+    {loading ? <Loading text="載入教學文件…" /> : <Markdown source={source} />}
+  </main>;
+}

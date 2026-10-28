@@ -80,6 +80,7 @@ class MappingRequest(BaseModel):
     source: dict[str, Any]
     ingestion: dict[str, Any]
     properties: dict[str, Any]
+    display_property: str | None = None
     relations: dict[str, Any] = Field(default_factory=dict)
 
 class MappingReplaceRequest(BaseModel):
@@ -100,7 +101,7 @@ class EntityAlignmentRequest(BaseModel):
 class DataPreflightRequest(BaseModel):
     source_id: str
     table: str = Field(min_length=1, max_length=200)
-    include_samples: bool = True
+    include_samples: bool = False
 
 class DataPreviewRequest(DataPreflightRequest):
     transformations: list[dict[str, Any]] = Field(default_factory=list)
@@ -108,7 +109,7 @@ class DataPreviewRequest(DataPreflightRequest):
 
 class UploadedPreflightRequest(BaseModel):
     table: str = Field(min_length=1, max_length=200)
-    include_samples: bool = True
+    include_samples: bool = False
 
 class UploadedPreviewRequest(UploadedPreflightRequest):
     transformations: list[dict[str, Any]] = Field(default_factory=list)
@@ -124,6 +125,7 @@ class RegisterUploadedSourceRequest(UploadedPreviewRequest):
     entity_name: str = Field(min_length=1, max_length=120)
     key_strategy: str = "snapshot"
     identity_columns: list[str] = Field(default_factory=list)
+    confirmed_relation_ids: list[str] = Field(default_factory=list, max_length=30)
 
 class ConfirmSourcePreflightRequest(BaseModel):
     source_id: str
@@ -132,6 +134,7 @@ class ConfirmSourcePreflightRequest(BaseModel):
     entity_name: str = Field(min_length=1, max_length=120)
     key_strategy: str = "snapshot"
     identity_columns: list[str] = Field(default_factory=list)
+    confirmed_relation_ids: list[str] = Field(default_factory=list, max_length=30)
 
 class PrimaryKeyCheckRequest(BaseModel):
     source_id: str | None = None
@@ -407,6 +410,9 @@ def validate_mappings(project_id: str, request: BuildRequest):
                 warnings.append(warning)
         for name, definition in mapping.get("properties", {}).items():
             if definition.get("column") not in columns: errors.append(f"{entity}.{name}: column '{definition.get('column')}' does not exist")
+        display_property = mapping.get("display_property")
+        if display_property and display_property not in mapping.get("properties", {}):
+            errors.append(f"{entity}: display_property '{display_property}' is not mapped")
         for name, relation in mapping.get("relations", {}).items():
             target = relation.get("target", {}).get("entity"); foreign_key = relation.get("ingestion", {}).get("foreign_key")
             if target not in mapper.mappings:
@@ -497,6 +503,17 @@ def save_source(request: SourceProfileRequest):
         if missing := required - request.config.keys():
             raise HTTPException(status_code=400, detail=f"Google Sheets config is missing: {', '.join(sorted(missing))}")
         config = {key: request.config[key] for key in required}
+    elif request.source_type == "uploaded_file":
+        upload_id = request.config.get("upload_id")
+        if not upload_id or not request.project_id:
+            raise HTTPException(status_code=400, detail="Uploaded file source requires project_id and upload_id")
+        metadata, adapter = _uploaded_import(request.project_id, upload_id)
+        table_names = {table["name"] for table in adapter.inspect_schema().get("tables", [])}
+        table_name = request.config.get("table_name")
+        if table_name and table_name not in table_names:
+            raise HTTPException(status_code=400, detail=f"Uploaded file does not contain table {table_name!r}")
+        config = {"project_id": request.project_id, "upload_id": upload_id, "table_name": table_name,
+                  "upload_name": metadata.get("name")}
     else:
         raise HTTPException(status_code=400, detail=f"Unsupported source type: {request.source_type}")
     if request.source_id:
@@ -527,6 +544,12 @@ def save_source(request: SourceProfileRequest):
         "source_type": request.source_type,
         "config": config,
     })
+    if request.source_type == "uploaded_file":
+        metadata_path = upload_directory(PROJECT_IMPORT_ROOT, request.project_id, config["upload_id"]) / "metadata.json"
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        metadata["source_id"] = source["id"]
+        metadata["registered_at"] = datetime.now(timezone.utc).isoformat()
+        metadata_path.write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
     if request.source_type == "postgresql" and request.config.get("password"):
         remember_source_password(source["id"], request.config["password"])
     return source
@@ -577,18 +600,78 @@ def _preflight_adapter(project_id: str, source_id: str):
     return source, adapter
 
 
+def _relation_candidates_for_project(project_id: str, selected_source_id: str, table: str, adapter, *, uploaded: bool = False) -> list[dict[str, Any]]:
+    if uploaded:
+        imports = list_project_imports(project_id)["imports"]
+        project_sources = [{"id": item["id"], "name": item.get("name"), "source_type": "uploaded_file", "prepared_sources": item.get("prepared_sources", {})} for item in imports]
+        project_sources.extend({"id": item["id"], "name": item.get("name"), "source_type": item.get("source_type")} for item in state_repository.list_sources(project_id) if item.get("active") and item.get("source_type") != "uploaded_file")
+    else:
+        project_sources = [{"id": item["id"], "name": item.get("name"), "source_type": item.get("source_type")} for item in state_repository.list_sources(project_id) if item.get("active")]
+
+    def adapter_factory(item):
+        if item["id"] == selected_source_id and uploaded:
+            return adapter
+        if item["source_type"] == "uploaded_file":
+            return _uploaded_import(project_id, item["id"])[1]
+        source = state_repository.get_source(item["id"])
+        if source is None or source.get("project_id") != project_id or not source.get("active"):
+            raise ValueError("Related source is unavailable")
+        return create_source_adapter(source["source_type"], source_config_with_runtime_password(source))
+
+    candidates = relation_candidates(selected_source_id, table, adapter, project_sources, adapter_factory)
+    mappings = get_mapping_service(project_id).list_mappings()
+    for candidate in candidates:
+        target_source_ids = {candidate["target_source_id"]}
+        target_profile = next((item for item in project_sources if item["id"] == candidate["target_source_id"]), None)
+        if target_profile and target_profile["source_type"] == "uploaded_file":
+            prepared = target_profile.get("prepared_sources", {}).get(candidate["target_table"], [])
+            target_source_ids.update(item.get("source_id") for item in prepared if item.get("source_id"))
+        matches = [item for item in mappings
+                   if (item.get("ingestion", {}).get("source_table") or item.get("source", {}).get("table")) == candidate["target_table"]
+                   and (item.get("ingestion", {}).get("source_id") in target_source_ids or (not item.get("ingestion", {}).get("source_id") and len([mapping for mapping in mappings if (mapping.get("ingestion", {}).get("source_table") or mapping.get("source", {}).get("table")) == candidate["target_table"]]) == 1))]
+        candidate["target_entity"] = matches[0].get("entity") if len(matches) == 1 else None
+        candidate["target_entity_label"] = (matches[0].get("label") or matches[0].get("entity")) if len(matches) == 1 else None
+        candidate["target_mapping_exists"] = len(matches) == 1
+    return candidates
+
+
+def _confirmed_relation_intents(project_id: str, selected_source_id: str, table: str, adapter, relation_ids: list[str], *, uploaded: bool = False) -> list[dict[str, Any]]:
+    if not relation_ids:
+        return []
+    if len(relation_ids) != len(set(relation_ids)):
+        raise ValueError("同一個關係候選不可重複確認")
+    candidates = _relation_candidates_for_project(project_id, selected_source_id, table, adapter, uploaded=uploaded)
+    by_id = {item["candidate_id"]: item for item in candidates}
+    missing = set(relation_ids) - set(by_id)
+    if missing:
+        raise ValueError("部分關係候選已變更或無法再讀取；請重新檢查資料")
+    intents = []
+    for candidate_id in relation_ids:
+        item = by_id[candidate_id]
+        intents.append({
+            "candidate_id": candidate_id,
+            "source_table": table,
+            "foreign_key": item["source_column"],
+            "target_source_id": item["target_source_id"],
+            "target_source_name": item.get("target_source_name"),
+            "target_table": item["target_table"],
+            "target_key": item["target_column"],
+            "target_entity": item.get("target_entity"),
+            "target_mapping_exists": item.get("target_mapping_exists", False),
+            "target_column_is_primary_key": item.get("target_column_is_primary_key", False),
+            "analysis_scope": item.get("analysis_scope", "sample"),
+            "source_coverage": item["source_coverage"],
+        })
+    return intents
+
+
 @router.post("/projects/{project_id}/data-preflight")
 def data_import_preflight(project_id: str, body: DataPreflightRequest):
     """Profile a source table and request non-mutating AI/import suggestions."""
     source, adapter = _preflight_adapter(project_id, body.source_id)
     try:
         profile = profile_table(adapter, body.table)
-        sources = [item for item in state_repository.list_sources(project_id) if item.get("active")]
-
-        def adapter_factory(item):
-            return create_source_adapter(item["source_type"], source_config_with_runtime_password(item))
-
-        candidates = relation_candidates(body.source_id, body.table, adapter, sources, adapter_factory)
+        candidates = _relation_candidates_for_project(project_id, body.source_id, body.table, adapter)
         suggestions, model_used = propose_import_plan(profile, candidates, body.include_samples, _project_mapping_context(project_id))
         public_profile = {key: value for key, value in profile.items() if not key.startswith("_")}
         default_transforms = [
@@ -638,16 +721,19 @@ def confirm_source_preflight(project_id: str, body: ConfirmSourcePreflightReques
     source, adapter = _preflight_adapter(project_id, body.source_id)
     try:
         info = {"kind": "source", "source_id": source["id"], "source_type": source["source_type"], "name": source["name"]}
+        relation_intents = _confirmed_relation_intents(project_id, source["id"], body.table, adapter, body.confirmed_relation_ids)
         prepared = _create_prepared_source(project_id, body.table, adapter, body.entity_name, body.key_strategy,
-                                           body.identity_columns, body.transformations, info)
+                                           body.identity_columns, body.transformations, info, relation_intents)
         return {"status": "prepared", "source": prepared["source"], "dataset": prepared["dataset"],
-                "table": body.table, "notice": "已保存整理資料集與正式主鍵；原始資料來源未被修改。可前往建置頁建立 Mapping。"}
+                "table": body.table, "relation_intents": relation_intents,
+                "notice": "已保存整理資料集與正式主鍵；原始資料來源未被修改。可前往建置頁建立 Mapping。"}
     except (KeyError, RuntimeError, ValueError) as error:
         raise HTTPException(status_code=400, detail=f"Could not prepare source dataset: {error}") from error
 
 
 def _create_prepared_source(project_id: str, table: str, adapter, entity: str, key_strategy: str,
-                            identity_columns: list[str], transformations: list[dict[str, Any]], origin: dict[str, Any]) -> dict[str, Any]:
+                            identity_columns: list[str], transformations: list[dict[str, Any]], origin: dict[str, Any],
+                            relation_intents: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     entity = entity.strip()
     if not entity:
         raise ValueError("資料類型名稱不可空白")
@@ -673,7 +759,7 @@ def _create_prepared_source(project_id: str, table: str, adapter, entity: str, k
             "id": source_id, "project_id": project_id,
             "name": f"{entity} · {table} · 整理資料集 {dataset_id[:8]}",
             "source_type": "prepared_dataset",
-            "config": {"project_id": project_id, "dataset_id": dataset_id},
+            "config": {"project_id": project_id, "dataset_id": dataset_id, "relation_intents": relation_intents or []},
         })
     except Exception:
         import shutil
@@ -823,12 +909,14 @@ def delete_project_import(project_id: str, upload_id: str):
         source_ids.update(item.get("source_id") for item in versions if item.get("source_id"))
     mappings = get_mapping_service(project_id).list_mappings()
     if any(item.get("ingestion", {}).get("source_id") in source_ids for item in mappings):
-        raise HTTPException(status_code=409, detail="此檔案產生的整理資料集已被 Mapping 使用；請先移除或改綁相關 Mapping，再刪除檔案。")
+        raise HTTPException(status_code=409, detail="此檔案來源正被 Mapping 使用；請先移除或改綁相關 Mapping，再刪除檔案。")
     for source_id in source_ids:
         source = state_repository.get_source(source_id)
         if source and source.get("source_type") == "prepared_dataset":
             import shutil
             shutil.rmtree(prepared_dataset_directory(PROJECT_IMPORT_ROOT, project_id, source["config"]["dataset_id"]), ignore_errors=True)
+            state_repository.delete_source(source_id)
+        elif source and source.get("source_type") == "uploaded_file":
             state_repository.delete_source(source_id)
     import shutil
     shutil.rmtree(upload_directory(PROJECT_IMPORT_ROOT, project_id, upload_id))
@@ -840,21 +928,7 @@ def uploaded_data_preflight(project_id: str, upload_id: str, body: UploadedPrefl
     metadata, adapter = _uploaded_import(project_id, upload_id)
     try:
         profile = profile_table(adapter, body.table)
-        project_sources = [{"id": item["id"], "name": item.get("name"), "source_type": "uploaded_file"}
-                          for item in list_project_imports(project_id)["imports"]]
-        project_sources.extend({"id": item["id"], "name": item.get("name"), "source_type": item.get("source_type")}
-                               for item in state_repository.list_sources(project_id)
-                               if item.get("active") and item.get("source_type") != "uploaded_file")
-        def import_relation_adapter(item):
-            if item["id"] == upload_id:
-                return adapter
-            if item["source_type"] == "uploaded_file":
-                return _uploaded_import(project_id, item["id"])[1]
-            source = state_repository.get_source(item["id"])
-            if source is None:
-                raise ValueError("Related source was removed")
-            return create_source_adapter(source["source_type"], source_config_with_runtime_password(source))
-        candidates = relation_candidates(upload_id, body.table, adapter, project_sources, import_relation_adapter)
+        candidates = _relation_candidates_for_project(project_id, upload_id, body.table, adapter, uploaded=True)
         suggestions, model_used = propose_import_plan(profile, candidates, body.include_samples, _project_mapping_context(project_id))
         public_profile = {key: value for key, value in profile.items() if not key.startswith("_")}
         defaults = [{"operation": item["operation"], "column": item["column"]} for item in suggestions.get("cleanup_suggestions", []) if item.get("apply_by_default") is True]
@@ -908,8 +982,9 @@ def register_uploaded_source(project_id: str, upload_id: str, body: RegisterUplo
             raise HTTPException(status_code=400, detail="預覽 ID 不會保存；請選擇穩定識別欄位或正式固定快照 ID。")
     try:
         origin = {"kind": "uploaded_file", "upload_id": upload_id, "name": metadata["name"], "revision": metadata.get("revision", 1)}
+        relation_intents = _confirmed_relation_intents(project_id, upload_id, body.table, adapter, body.confirmed_relation_ids, uploaded=True)
         prepared = _create_prepared_source(project_id, body.table, adapter, body.entity_name, body.key_strategy,
-                                           body.identity_columns, body.transformations, origin)
+                                           body.identity_columns, body.transformations, origin, relation_intents)
         prepared_sources = dict(metadata.get("prepared_sources", {}))
         versions = list(prepared_sources.get(body.table, []))
         versions.append({"source_id": prepared["source"]["id"], "dataset_id": prepared["dataset"]["id"],
@@ -922,7 +997,8 @@ def register_uploaded_source(project_id: str, upload_id: str, body: RegisterUplo
         metadata_path = upload_directory(PROJECT_IMPORT_ROOT, project_id, upload_id) / "metadata.json"
         metadata_path.write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
         return {"status": "prepared", "source": prepared["source"], "dataset": prepared["dataset"],
-                "table": body.table, "notice": "已保存整理資料集與正式主鍵。原始上傳檔保留不變；可前往建置頁選取整理資料集。"}
+                "table": body.table, "relation_intents": relation_intents,
+                "notice": "已保存整理資料集與正式主鍵。原始上傳檔保留不變；可前往建置頁選取整理資料集。"}
     except HTTPException:
         raise
     except (KeyError, RuntimeError, ValueError, OSError) as error:
@@ -986,6 +1062,7 @@ def get_mappings(project_id: str):
                     "properties",
                     {},
                 ),
+                "display_property": mapping.get("display_property"),
                 "relations": mapping.get(
                     "relations",
                     {},

@@ -10,7 +10,9 @@ from fastapi import FastAPI
 from app.api.builder import router as builder_router
 from app.api.query import router as query_router, external_router as external_api_router
 from app.api.pipelines import router as pipelines_router
+from app.api.automation_flows import router as automation_flows_router, google_callback_router, webhook_router
 from app.api.auth import router as auth_router, auth_scope_middleware, bootstrap_admin
+from app.api.notifications import router as notifications_router
 app = FastAPI(
     title="Laboratory Data Platform",
     version="0.1.0",
@@ -39,6 +41,10 @@ app.include_router(query_router)
 app.include_router(external_api_router)
 app.include_router(builder_router)
 app.include_router(pipelines_router)
+app.include_router(automation_flows_router)
+app.include_router(google_callback_router)
+app.include_router(webhook_router)
+app.include_router(notifications_router)
 app.include_router(auth_router)
 
 @app.on_event("startup")

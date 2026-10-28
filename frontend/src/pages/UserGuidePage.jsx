@@ -23,6 +23,7 @@ export default function UserGuidePage() {
       ['04', '設定資料關係', '資料關聯描述實際資料連結；概念對齊描述不同來源中的同一概念。'],
       ['05', '檢查與探索', '驗證模型並保存版本，在知識圖譜展開資料，或使用 AI 查詢。'],
     ].map(([number, title, description]) => <article className="card" key={number}><span className="eyebrow">{number}</span><h3>{title}</h3><p className="muted">{description}</p></article>)}</div>
+    <section className="card"><h2>整理資料與匯入</h2><p className="muted">先依通用 SOP 設計表格中的資料類型、主鍵與外鍵，再到資料導入頁執行檢查、預覽及保存。兩份教學使用同一套鍵值規則。</p><div className="actions"><Link className="button" to="/guide/docs/table-design">通用資料表設計 SOP</Link><Link className="button" to="/guide/docs/data-import">資料導入 SOP</Link><Link className="button primary" to="/data-import">前往資料導入</Link></div></section>
     <section className="card"><h2>依專案模型試用提問</h2><p className="muted">建議問題從選定專案的資料類型與關係產生。帶有「請填入搜尋值」的問題，送出前請換成你的資料值。</p>
       <Notice error={projects.error} onRetry={projects.reload} />
       <label>選擇專案<select style={{ display: 'block', margin: '8px 0 20px', minWidth: 220 }} value={projectId || ''} onChange={(event) => setSelected(event.target.value)}><option value="" disabled>請選擇專案</option>{projects.data?.projects?.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>

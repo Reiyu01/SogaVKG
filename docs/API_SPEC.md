@@ -1,6 +1,6 @@
 # SogaVKG Backend API 規格書
 
-> 更新日期：2026-10-26。本文件描述目前程式實作（as-is），不是未來設計承諾。前端 API Base URL 由 `VITE_API_BASE_URL` 設定，預設為同源；Vite 開發代理指向 `http://127.0.0.1:8000`。回應為 JSON。網站 API 使用登入 Cookie；外部 AI 查詢 API 使用專案限定的 Bearer API Key。API router 數量可能隨版本變更。
+> 更新日期：2026-10-27。本文件描述目前程式實作（as-is），不是未來設計承諾。前端 API Base URL 由 `VITE_API_BASE_URL` 設定，預設為同源；Vite 開發代理指向 `http://127.0.0.1:8000`。回應為 JSON。網站 API 使用登入 Cookie；外部 AI 查詢 API 使用專案限定的 Bearer API Key。API router 數量可能隨版本變更。
 
 ## 共通規則
 
@@ -21,6 +21,18 @@
 |---|---|---|
 | `GET /health` | 服務存活檢查 | `{status: "ok", service: "knowledge-graph-platform"}` |
 | `GET /builder/health` | Builder 設定檢查 | `{status, mapping_dir, sqlite_db}` |
+
+## 通知中心
+
+通知資料按專案隔離；登入使用者只能取得自己擁有或加入專案的通知，管理者可查看所有專案通知。通知已讀狀態由 `notification_reads` 依使用者分開保存。舊自動化提醒會在平台狀態資料庫初始化時遷移至共用通知表。
+
+| Method / Path | 查詢／Body | 行為 |
+|---|---|---|
+| `GET /notifications?project_id={id}&source_module={module}&unread_only={bool}&limit={n}` | 網站登入 Cookie；查詢參數皆選填 | 回 `{notifications, unread_count}`；可依專案、來源功能與未讀狀態篩選。不傳 `project_id` 時列出目前使用者可見專案的通知及系統通知。 |
+| `POST /notifications/{notification_id}/read` | 網站登入 Cookie | 僅為目前使用者標記已讀；其他專案成員的狀態不受影響。 |
+| `POST /notifications/read-all?project_id={id}&source_module={module}` | 網站登入 Cookie | 將可見通知（或指定專案／功能通知）標記為目前使用者已讀，回傳更新筆數。 |
+
+後端功能透過 `app.services.notification_service.publish_notification` 發布共用通知，提供 `source_module`, `event_type`, `title`, `message`, `project_id`, `link` 等事件資訊；新增功能不需另建一套通知清單。已讀狀態只寫入目前使用者的 `notification_reads`。
 
 ## 外部系統整合
 
@@ -69,20 +81,20 @@ curl -X POST "https://your-host/api/v1/projects/PROJECT_ID/query" \
 | Method / Path | 查詢／Body | 成功回應與行為 |
 |---|---|---|
 | `POST /builder/source/schema` | `{source_type?: "sqlite"|"postgresql"|"google_sheets", path?: string, config?: object}` | 回傳來源 Adapter 的 schema 描述（表格／欄位與型別等，依 Adapter 而異）。連線或設定錯誤為 400。 |
-| `POST /builder/projects/{project_id}/data-preflight` | `{source_id, table, include_samples?}` | 唯讀分析指定來源資料表，回傳剖析摘要、同專案跨表關係候選、LLM／規則式建議與最多 20 列預覽；剖析最多讀取 2,000 列，會標明抽樣狀態。預設送少量樣本；`include_samples=false` 時只送欄名、品質統計及關係統計。 |
+| `POST /builder/projects/{project_id}/data-preflight` | `{source_id, table, include_samples?}` | 唯讀分析指定來源資料表，回傳剖析摘要、同專案跨表關係候選、LLM／規則式建議與最多 10 列預覽。欄位剖析最多讀取 10 列；關係比對來源與目標表各最多讀取 20 列，回傳抽樣範圍、匹配覆蓋率、重複鍵數及目標 Mapping 狀態。省略 `include_samples` 或設為 `false` 時不將樣本值送給 LLM；`true` 才提供少量樣本。 |
 | `POST /builder/projects/{project_id}/data-preflight/preview` | `{source_id, table, transformations?, generate_platform_id?}` | 只重算唯讀預覽；僅接受 `trim_whitespace`、`blank_to_null`。`generate_platform_id` 只加入 `PREVIEW-*` 展示值，不保存、不保證下次相同，也不可當正式主鍵。 |
-| `POST /builder/projects/{project_id}/data-preflight/confirm` | `{source_id, table, transformations?}` | 將使用者確認的整理規則保存到既有來源設定。DB／Sheets 來源標為即時讀取；上傳檔來源維持手動版本快照，不修改原始資料。 |
+| `POST /builder/projects/{project_id}/data-preflight/confirm` | `{source_id, table, entity_name, key_strategy, identity_columns?, transformations?, confirmed_relation_ids?}` | 確認後建立獨立整理 SQLite 資料集及 prepared source；外部來源不修改。重新計算並驗證已確認的候選 ID，將關係意圖保存於新來源 config。可解析至既有 Entity 的意圖會在建置頁形成 Relation 草稿；尚未 Mapping 的目標保留待解析。 |
 | `POST /builder/projects/{project_id}/data-preflight/key-check` | `{source_id, table, column}` | 使用來源完整資料驗證單欄主鍵候選，回傳總列數、空值與重複摘要。 |
 | `POST /builder/projects/{project_id}/imports` | Raw file body; header `X-Filename` | 上傳並保存 CSV、TSV 或 XLSX 原始檔至該專案暫存區，單檔上限 20 MB。回傳檔案資訊與工作表／資料表清單；不建立正式來源或圖譜。 |
 | `GET /builder/projects/{project_id}/imports` | — | 列出專案暫存檔案及可用工作表／資料表。 |
 | `DELETE /builder/projects/{project_id}/imports/{upload_id}` | — | 刪除上傳原始檔；若已綁定 Mapping，回傳 409，需先解除 Mapping。相同檔名再次上傳會新增版本，不會自動替換現行來源。 |
-| `POST /builder/projects/{project_id}/imports/{upload_id}/preflight` | `{table, include_samples?}` | 對暫存檔指定工作表做唯讀剖析、建議、候選關係及預覽。預設送少量樣本；`include_samples=false` 可避免將欄位樣本和關係匹配樣本傳給 LLM。 |
+| `POST /builder/projects/{project_id}/imports/{upload_id}/preflight` | `{table, include_samples?}` | 對暫存檔指定工作表做唯讀剖析、建議、同專案來源／其他上傳表候選關係及預覽。欄位剖析最多 10 列；關係比對兩側各最多 20 列，回傳抽樣範圍與鍵值統計。省略 `include_samples` 或設為 `false` 時不把樣本值送給 LLM；`true` 才提供少量樣本。 |
 | `POST /builder/projects/{project_id}/imports/{upload_id}/key-check` | `{table, column, transformations?}` | 在完整上傳檔上驗證主鍵候選；可帶入預覽中選取的整理規則。 |
 | `POST /builder/projects/{project_id}/imports/{upload_id}/preview` | `{table, transformations?, generate_platform_id?}` | 重算唯讀預覽；僅接受 `trim_whitespace`、`blank_to_null`。不修改或另存原始檔。 |
-| `POST /builder/projects/{project_id}/imports/{upload_id}/register` | `{table, transformations?, generate_platform_id?}` | 使用者確認後，建立／更新一筆 `uploaded_file` 專案來源設定，讓 Build 可選用。來源設定保存整理規則，正式讀取時套用；原始檔不變。預覽用平台 ID 不可登記為正式來源欄位。 |
+| `POST /builder/projects/{project_id}/imports/{upload_id}/register` | `{table, entity_name, key_strategy, identity_columns?, transformations?, confirmed_relation_ids?}` | 使用者確認後建立獨立整理 SQLite 資料集及 prepared source。後端重新計算候選，拒絕已失效／不屬於此表的候選 ID；關係意圖保存於 source config。建置頁可預選此來源並將已 Mapping 目標形成 Relation 草稿；原始檔不變。預覽 ID 不可登記為正式主鍵。 |
 | `GET /builder/sources?project_id={id}` | `project_id` optional | `{sources: SourceProfile[]}`；未帶 ID 時列出所有來源。 |
-| `POST /builder/sources` | `{project_id?: string, source_id?: string, name: string (1–120), source_type: string, config: object}` | 新增或更新來源 Profile。SQLite config 需 `path`；PostgreSQL 需 `host`, `database`, `username`, 以及 `credential_ref` 或開發用 `password`；Google Sheets 需 `spreadsheet_id`, `credential_ref`。回傳來源 Profile；密碼不回傳，開發密碼由 runtime credential store 保存。 |
-| `PUT /builder/sources/{source_id}` | SourceProfileRequest | 支援 SQLite、PostgreSQL、Google Sheets；禁止變更專案及來源類型。config 與既有設定合併，PostgreSQL 未提供新密碼時可沿用仍在程序內的開發憑證。 |
+| `POST /builder/sources` | `{project_id?: string, source_id?: string, name: string (1–120), source_type: string, config: object}` | 新增或更新來源 Profile。SQLite config 需 `path`；PostgreSQL 需 `host`, `database`, `username`, 以及 `credential_ref` 或開發用 `password`；Google Sheets 需 `spreadsheet_id`, `credential_ref`；專案上傳檔可用 `uploaded_file` 與 `{upload_id, table_name?}`。回傳來源 Profile；密碼不回傳，開發密碼由 runtime credential store 保存。 |
+| `PUT /builder/sources/{source_id}` | SourceProfileRequest | 支援 SQLite、PostgreSQL、Google Sheets、專案上傳檔；禁止變更專案及來源類型。config 與既有設定合併，PostgreSQL 未提供新密碼時可沿用仍在程序內的開發憑證。 |
 | `POST /builder/sources/{source_id}/schema?project_id={id}` | required query `project_id` | 以已儲存設定和程序內憑證讀取 schema；不符專案或來源不存在為 404，讀取失敗為 400。前端用於連線檢查及重新載入已儲存來源。 |
 | `DELETE /builder/sources/{source_id}` | — | `{status: "deleted", id}`；只刪除平台中的來源設定，不刪原始資料庫。 |
 | `POST /builder/sources/{source_id}/active?active={bool}` | query `active` | 啟用／停用來源，回傳更新後 SourceProfile。 |
@@ -122,6 +134,7 @@ Mapping 結構（簡化）：
   "entity": "MaintenanceTickets",
   "label": "維護工單",
   "source": {"table": "maintenance_tickets"},
+  "display_property": "ticket_no",
   "ingestion": {"source_id": "...", "source_table": "maintenance_tickets", "primary_key": "ticket_no"},
   "properties": {"ticket_no": {"column": "ticket_no"}, "detail": {"column": "detail"}},
   "relations": {
@@ -133,6 +146,8 @@ Mapping 結構（簡化）：
   }
 }
 ```
+
+`display_property` 是選填的語意欄位名稱；知識圖譜實例節點會顯示它對應的值。欄位為空時退回 Mapping 主鍵；未設定時優先選 `name`、`title`、`label`，否則使用主鍵。
 
 ### Identity Mapping
 

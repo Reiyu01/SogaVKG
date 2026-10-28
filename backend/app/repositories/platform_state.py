@@ -1,10 +1,11 @@
 """Persistent metadata for the platform itself, not for ingested data."""
 
+import hashlib
 import json
 import sqlite3
 import uuid
 from decimal import Decimal
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,15 @@ class PlatformStateRepository:
         connection = sqlite3.connect(self.path)
         connection.row_factory = sqlite3.Row
         return connection
+
+    @staticmethod
+    def _sync_legacy_automation_notifications(connection):
+        connection.execute("""INSERT OR IGNORE INTO notifications
+            (id, project_id, source_module, event_type, flow_id, run_id, dedupe_key, title, message,
+             source_entity, source_record_id, link, severity, legacy_status, created_at)
+            SELECT id, project_id, 'automation', 'flow_reminder', flow_id, run_id, dedupe_key, title, message,
+                   source_entity, source_record_id, '/automation?project_id=' || project_id,
+                   'info', status, created_at FROM automation_notifications""")
 
     def _initialize(self):
         with self._connection() as connection:
@@ -191,6 +201,117 @@ class PlatformStateRepository:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS automation_flows (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    definition_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS automation_flow_runs (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    flow_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    trigger_type TEXT NOT NULL,
+                    input_json TEXT NOT NULL,
+                    output_json TEXT NOT NULL,
+                    error TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS automation_notifications (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    flow_id TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    dedupe_key TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    source_entity TEXT,
+                    source_record_id TEXT,
+                    status TEXT NOT NULL DEFAULT 'unread',
+                    created_at TEXT NOT NULL,
+                    UNIQUE(project_id, dedupe_key)
+                );
+                CREATE TABLE IF NOT EXISTS notifications (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT,
+                    source_module TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    flow_id TEXT,
+                    run_id TEXT,
+                    dedupe_key TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    source_entity TEXT,
+                    source_record_id TEXT,
+                    link TEXT,
+                    severity TEXT NOT NULL DEFAULT 'info',
+                    legacy_status TEXT NOT NULL DEFAULT 'unread',
+                    created_at TEXT NOT NULL,
+                    UNIQUE(project_id, source_module, dedupe_key)
+                );
+                CREATE INDEX IF NOT EXISTS idx_notifications_project_created ON notifications(project_id, created_at DESC);
+                CREATE TABLE IF NOT EXISTS notification_reads (
+                    notification_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    read_at TEXT NOT NULL,
+                    PRIMARY KEY(notification_id, user_id)
+                );
+                CREATE TABLE IF NOT EXISTS automation_google_connections (
+                    project_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    account_email TEXT,
+                    scopes_json TEXT NOT NULL,
+                    refresh_token_encrypted TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(project_id, user_id)
+                );
+                CREATE TABLE IF NOT EXISTS automation_oauth_states (
+                    state_hash TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    scopes_json TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS automation_approvals (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    flow_id TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    node_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    reviewed_by TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS automation_webhook_secrets (
+                    flow_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    token_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS automation_change_snapshots (
+                    project_id TEXT NOT NULL,
+                    flow_id TEXT NOT NULL,
+                    node_id TEXT NOT NULL,
+                    record_id TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(project_id, flow_id, node_id, record_id)
+                );
+                CREATE TABLE IF NOT EXISTS automation_change_checkpoints (
+                    project_id TEXT NOT NULL,
+                    flow_id TEXT NOT NULL,
+                    node_id TEXT NOT NULL,
+                    initialized_at TEXT NOT NULL,
+                    PRIMARY KEY(project_id, flow_id, node_id)
+                );
                 """
             )
             self._add_column_if_missing(connection, "source_profiles", "project_id", "TEXT")
@@ -202,6 +323,11 @@ class PlatformStateRepository:
             self._add_column_if_missing(connection, "mapping_versions", "relation_rules_json", "TEXT NOT NULL DEFAULT '[]'")
             self._add_column_if_missing(connection, "entity_alignments", "normalization_rule", "TEXT NOT NULL DEFAULT 'exact'")
             self._add_column_if_missing(connection, "projects", "owner_user_id", "TEXT")
+            self._add_column_if_missing(connection, "automation_flows", "enabled", "INTEGER NOT NULL DEFAULT 0")
+            self._add_column_if_missing(connection, "automation_flows", "owner_user_id", "TEXT")
+            self._add_column_if_missing(connection, "automation_flows", "next_run_at", "TEXT")
+            self._add_column_if_missing(connection, "automation_flow_runs", "actor_user_id", "TEXT")
+            self._sync_legacy_automation_notifications(connection)
 
     def create_user(self, user: dict[str, Any]) -> dict[str, Any] | None:
         with self._connection() as connection:
@@ -525,6 +651,292 @@ class PlatformStateRepository:
         with self._connection() as connection:
             rows = connection.execute("SELECT * FROM document_pipeline_runs WHERE project_id = ? AND pipeline_id = ? ORDER BY created_at DESC LIMIT 50", (project_id, pipeline_id)).fetchall()
         return [{**dict(row), "input": json.loads(row["input_json"]), "output": json.loads(row["output_json"])} for row in rows]
+
+    def save_automation_flow(self, flow: dict[str, Any]) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connection() as connection:
+            existing = connection.execute("SELECT created_at FROM automation_flows WHERE id = ? AND project_id = ?", (flow["id"], flow["project_id"])).fetchone()
+            created_at = existing["created_at"] if existing else now
+            connection.execute(
+                """INSERT INTO automation_flows (id, project_id, name, definition_json, created_at, updated_at, owner_user_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+                name=excluded.name, definition_json=excluded.definition_json, updated_at=excluded.updated_at,
+                owner_user_id=COALESCE(automation_flows.owner_user_id, excluded.owner_user_id)
+                WHERE automation_flows.project_id = excluded.project_id""",
+                (flow["id"], flow["project_id"], flow["name"], _json_dumps(flow["definition"]), created_at, now, flow.get("owner_user_id")),
+            )
+        return self.get_automation_flow(flow["project_id"], flow["id"])
+
+    def get_automation_flow(self, project_id: str, flow_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM automation_flows WHERE project_id = ? AND id = ?", (project_id, flow_id)).fetchone()
+        return {**dict(row), "definition": json.loads(row["definition_json"])} if row else None
+
+    def list_automation_flows(self, project_id: str) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute("SELECT * FROM automation_flows WHERE project_id = ? ORDER BY updated_at DESC", (project_id,)).fetchall()
+        return [{**dict(row), "definition": json.loads(row["definition_json"])} for row in rows]
+
+    def set_automation_flow_enabled(self, project_id: str, flow_id: str, enabled: bool) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            now = datetime.now(timezone.utc).isoformat()
+            connection.execute("UPDATE automation_flows SET enabled = ?, next_run_at = ?, updated_at = ? WHERE project_id = ? AND id = ?", (int(enabled), now if enabled else None, now, project_id, flow_id))
+        return self.get_automation_flow(project_id, flow_id)
+
+    def list_enabled_automation_flows(self) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute("SELECT * FROM automation_flows WHERE enabled = 1 ORDER BY updated_at").fetchall()
+        return [{**dict(row), "definition": json.loads(row["definition_json"])} for row in rows]
+
+    def create_automation_flow_run(self, run: dict[str, Any]) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connection() as connection:
+            connection.execute("INSERT INTO automation_flow_runs (id,project_id,flow_id,status,trigger_type,input_json,output_json,error,created_at,updated_at,actor_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+                run["id"], run["project_id"], run["flow_id"], run["status"], run.get("trigger_type", "manual"),
+                _json_dumps(run.get("input", {})), _json_dumps(run.get("output", {})), run.get("error"), now, now, run.get("actor_user_id"),
+            ))
+        return self.get_automation_flow_run(run["project_id"], run["id"])
+
+    def update_automation_flow_run(self, project_id: str, run_id: str, *, status: str, output: dict[str, Any], error: str | None = None) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            connection.execute("UPDATE automation_flow_runs SET status = ?, output_json = ?, error = ?, updated_at = ? WHERE project_id = ? AND id = ?", (status, _json_dumps(output), error, datetime.now(timezone.utc).isoformat(), project_id, run_id))
+        return self.get_automation_flow_run(project_id, run_id)
+
+    def get_automation_flow_run(self, project_id: str, run_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM automation_flow_runs WHERE project_id = ? AND id = ?", (project_id, run_id)).fetchone()
+        if not row:
+            return None
+        return {**dict(row), "input": json.loads(row["input_json"]), "output": json.loads(row["output_json"])}
+
+    def list_automation_flow_runs(self, project_id: str, flow_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute("SELECT * FROM automation_flow_runs WHERE project_id = ? AND flow_id = ? ORDER BY created_at DESC LIMIT ?", (project_id, flow_id, min(100, max(1, limit)))).fetchall()
+        return [{**dict(row), "input": json.loads(row["input_json"]), "output": json.loads(row["output_json"])} for row in rows]
+
+    def create_automation_notification(self, item: dict[str, Any]) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            try:
+                connection.execute("INSERT INTO automation_notifications VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+                    item["id"], item["project_id"], item["flow_id"], item["run_id"], item["dedupe_key"], item["title"],
+                    item["message"], item.get("source_entity"), str(item["source_record_id"]) if item.get("source_record_id") is not None else None,
+                    item.get("status", "unread"), datetime.now(timezone.utc).isoformat(),
+                ))
+            except sqlite3.IntegrityError:
+                return None
+        return item
+
+    def create_notification(self, item: dict[str, Any]) -> dict[str, Any] | None:
+        dedupe_key = item.get("dedupe_key") or item["id"]
+        try:
+            with self._connection() as connection:
+                connection.execute("""INSERT INTO notifications
+                    (id, project_id, source_module, event_type, flow_id, run_id, dedupe_key, title, message,
+                     source_entity, source_record_id, link, severity, legacy_status, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?)""", (
+                    item["id"], item.get("project_id"), item.get("source_module", "platform"), item.get("event_type", "update"),
+                    item.get("flow_id"), item.get("run_id"), dedupe_key, item["title"], item["message"],
+                    item.get("source_entity"), str(item["source_record_id"]) if item.get("source_record_id") is not None else None,
+                    item.get("link"), item.get("severity", "info"), item.get("created_at") or datetime.now(timezone.utc).isoformat(),
+                ))
+        except sqlite3.IntegrityError:
+            return None
+        return {**item, "dedupe_key": dedupe_key, "status": "unread"}
+
+    def list_notifications(self, user_id: str, project_ids: list[str] | None, *, project_id: str | None = None, source_module: str | None = None, unread_only: bool = False, limit: int = 100) -> list[dict[str, Any]]:
+        clauses, params = [], [user_id]
+        if project_ids is not None:
+            if project_ids:
+                clauses.append("(n.project_id IS NULL OR n.project_id IN (" + ",".join("?" for _ in project_ids) + "))")
+                params.extend(project_ids)
+            else:
+                clauses.append("n.project_id IS NULL")
+        if project_id:
+            clauses.append("n.project_id = ?"); params.append(project_id)
+        if source_module:
+            clauses.append("n.source_module = ?"); params.append(source_module)
+        if unread_only:
+            clauses.append("nr.read_at IS NULL AND n.legacy_status != 'read'")
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        params.append(min(500, max(1, limit)))
+        sql = """SELECT n.*, p.name AS project_name,
+                    CASE WHEN nr.read_at IS NOT NULL OR n.legacy_status = 'read' THEN 'read' ELSE 'unread' END AS status
+                 FROM notifications n
+                 LEFT JOIN projects p ON p.id = n.project_id
+                 LEFT JOIN notification_reads nr ON nr.notification_id = n.id AND nr.user_id = ?""" + where + " ORDER BY n.created_at DESC LIMIT ?"
+        with self._connection() as connection:
+            self._sync_legacy_automation_notifications(connection)
+            rows = connection.execute(sql, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def count_unread_notifications(self, user_id: str, project_ids: list[str] | None, *, project_id: str | None = None, source_module: str | None = None) -> int:
+        clauses = ["nr.read_at IS NULL", "n.legacy_status != 'read'"]
+        params: list[Any] = [user_id]
+        if project_ids is not None:
+            if project_ids:
+                clauses.append("(n.project_id IS NULL OR n.project_id IN (" + ",".join("?" for _ in project_ids) + "))")
+                params.extend(project_ids)
+            else:
+                clauses.append("n.project_id IS NULL")
+        if project_id:
+            clauses.append("n.project_id = ?"); params.append(project_id)
+        if source_module:
+            clauses.append("n.source_module = ?"); params.append(source_module)
+        with self._connection() as connection:
+            self._sync_legacy_automation_notifications(connection)
+            row = connection.execute("SELECT COUNT(*) FROM notifications n LEFT JOIN notification_reads nr ON nr.notification_id=n.id AND nr.user_id=? WHERE " + " AND ".join(clauses), params).fetchone()
+        return int(row[0])
+
+    def get_notification(self, notification_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM notifications WHERE id = ?", (notification_id,)).fetchone()
+        return dict(row) if row else None
+
+    def mark_notification_read(self, notification_id: str, user_id: str) -> bool:
+        with self._connection() as connection:
+            exists = connection.execute("SELECT 1 FROM notifications WHERE id = ?", (notification_id,)).fetchone()
+            if not exists: return False
+            connection.execute("INSERT OR IGNORE INTO notification_reads (notification_id, user_id, read_at) VALUES (?, ?, ?)", (notification_id, user_id, datetime.now(timezone.utc).isoformat()))
+        return True
+
+    def mark_all_notifications_read(self, user_id: str, project_ids: list[str] | None, *, project_id: str | None = None, source_module: str | None = None) -> int:
+        clauses, params = ["nr.notification_id IS NULL", "n.legacy_status != 'read'"], []
+        if project_ids is not None:
+            if project_ids:
+                clauses.append("(n.project_id IS NULL OR n.project_id IN (" + ",".join("?" for _ in project_ids) + "))"); params.extend(project_ids)
+            else: clauses.append("n.project_id IS NULL")
+        if project_id: clauses.append("n.project_id = ?"); params.append(project_id)
+        if source_module: clauses.append("n.source_module = ?"); params.append(source_module)
+        with self._connection() as connection:
+            rows = connection.execute("SELECT n.id FROM notifications n LEFT JOIN notification_reads nr ON nr.notification_id=n.id AND nr.user_id=? WHERE " + " AND ".join(clauses), [user_id, *params]).fetchall()
+            now = datetime.now(timezone.utc).isoformat()
+            connection.executemany("INSERT OR IGNORE INTO notification_reads (notification_id,user_id,read_at) VALUES (?,?,?)", [(row["id"], user_id, now) for row in rows])
+        return len(rows)
+
+    def list_automation_notifications(self, project_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute("SELECT * FROM automation_notifications WHERE project_id = ? ORDER BY created_at DESC LIMIT ?", (project_id, min(500, max(1, limit)))).fetchall()
+        return [dict(row) for row in rows]
+
+    def mark_automation_notification_read(self, project_id: str, notification_id: str) -> bool:
+        with self._connection() as connection:
+            cursor = connection.execute("UPDATE automation_notifications SET status = 'read' WHERE project_id = ? AND id = ?", (project_id, notification_id))
+        return cursor.rowcount > 0
+
+    def save_google_oauth_state(self, state_hash: str, project_id: str, user_id: str, scopes: list[str], expires_at: str) -> None:
+        with self._connection() as connection:
+            connection.execute("DELETE FROM automation_oauth_states WHERE expires_at <= ?", (datetime.now(timezone.utc).isoformat(),))
+            connection.execute("INSERT INTO automation_oauth_states VALUES (?, ?, ?, ?, ?, ?)", (state_hash, project_id, user_id, _json_dumps(scopes), expires_at, datetime.now(timezone.utc).isoformat()))
+
+    def consume_google_oauth_state(self, state_hash: str) -> dict[str, Any] | None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM automation_oauth_states WHERE state_hash = ? AND expires_at > ?", (state_hash, now)).fetchone()
+            connection.execute("DELETE FROM automation_oauth_states WHERE state_hash = ?", (state_hash,))
+        return {**dict(row), "scopes": json.loads(row["scopes_json"])} if row else None
+
+    def get_google_oauth_state(self, state_hash: str) -> dict[str, Any] | None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM automation_oauth_states WHERE state_hash = ? AND expires_at > ?", (state_hash, now)).fetchone()
+        return {**dict(row), "scopes": json.loads(row["scopes_json"])} if row else None
+
+    def save_google_connection(self, connection_info: dict[str, Any]) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connection() as connection:
+            existing = connection.execute("SELECT created_at FROM automation_google_connections WHERE project_id = ? AND user_id = ?", (connection_info["project_id"], connection_info["user_id"])).fetchone()
+            created_at = existing["created_at"] if existing else now
+            connection.execute("""INSERT INTO automation_google_connections
+                (project_id,user_id,account_email,scopes_json,refresh_token_encrypted,created_at,updated_at)
+                VALUES (?,?,?,?,?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET
+                account_email=excluded.account_email, scopes_json=excluded.scopes_json,
+                refresh_token_encrypted=excluded.refresh_token_encrypted, updated_at=excluded.updated_at""",
+                (connection_info["project_id"], connection_info["user_id"], connection_info.get("account_email"), _json_dumps(connection_info["scopes"]), connection_info["refresh_token_encrypted"], created_at, now))
+        return self.get_google_connection(connection_info["project_id"], connection_info["user_id"])
+
+    def get_google_connection(self, project_id: str, user_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM automation_google_connections WHERE project_id = ? AND user_id = ?", (project_id, user_id)).fetchone()
+        return {**dict(row), "scopes": json.loads(row["scopes_json"])} if row else None
+
+    def delete_google_connection(self, project_id: str, user_id: str) -> bool:
+        with self._connection() as connection:
+            cursor = connection.execute("DELETE FROM automation_google_connections WHERE project_id = ? AND user_id = ?", (project_id, user_id))
+        return cursor.rowcount > 0
+
+    def claim_due_automation_flows(self, now: datetime | None = None) -> list[dict[str, Any]]:
+        now = now or datetime.now(timezone.utc)
+        now_text = now.isoformat()
+        claimed = []
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute("SELECT * FROM automation_flows WHERE enabled = 1 ORDER BY updated_at").fetchall()
+            for row in rows:
+                definition = json.loads(row["definition_json"])
+                timed = [node for node in definition.get("nodes", []) if node.get("data", {}).get("nodeType") in {"schedule_trigger", "data_change_trigger"}]
+                if not timed:
+                    continue
+                intervals = [max(1, min(10080, int(node.get("data", {}).get("config", {}).get("interval_minutes", 60)))) for node in timed]
+                due_at = row["next_run_at"]
+                if due_at and due_at > now_text:
+                    continue
+                next_run = (now + timedelta(minutes=min(intervals))).isoformat()
+                connection.execute("UPDATE automation_flows SET next_run_at = ? WHERE id = ? AND project_id = ? AND enabled = 1", (next_run, row["id"], row["project_id"]))
+                claimed.append({**dict(row), "definition": definition, "next_run_at": next_run})
+        return claimed
+
+    def set_automation_webhook(self, project_id: str, flow_id: str, token_hash: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connection() as connection:
+            connection.execute("INSERT INTO automation_webhook_secrets VALUES (?, ?, ?, ?) ON CONFLICT(flow_id) DO UPDATE SET project_id=excluded.project_id, token_hash=excluded.token_hash, created_at=excluded.created_at", (flow_id, project_id, token_hash, now))
+
+    def get_automation_webhook(self, flow_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM automation_webhook_secrets WHERE flow_id = ?", (flow_id,)).fetchone()
+        return dict(row) if row else None
+
+    def create_automation_approval(self, approval: dict[str, Any]) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connection() as connection:
+            connection.execute("INSERT INTO automation_approvals VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (approval["id"], approval["project_id"], approval["flow_id"], approval["run_id"], approval["node_id"], "pending", _json_dumps(approval["payload"]), None, now, now))
+        return self.get_automation_approval(approval["project_id"], approval["id"])
+
+    def get_automation_approval(self, project_id: str, approval_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM automation_approvals WHERE project_id = ? AND id = ?", (project_id, approval_id)).fetchone()
+        return {**dict(row), "payload": json.loads(row["payload_json"])} if row else None
+
+    def list_automation_approvals(self, project_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute("SELECT * FROM automation_approvals WHERE project_id = ? ORDER BY created_at DESC LIMIT ?", (project_id, min(200, max(1, limit)))).fetchall()
+        return [{**dict(row), "payload": json.loads(row["payload_json"])} for row in rows]
+
+    def decide_automation_approval(self, project_id: str, approval_id: str, status: str, user_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            cursor = connection.execute("UPDATE automation_approvals SET status = ?, reviewed_by = ?, updated_at = ? WHERE project_id = ? AND id = ? AND status = 'pending'", (status, user_id, datetime.now(timezone.utc).isoformat(), project_id, approval_id))
+        result = self.get_automation_approval(project_id, approval_id)
+        if result:
+            result["_accepted"] = cursor.rowcount == 1
+        return result
+
+    def replace_automation_snapshot(self, project_id: str, flow_id: str, node_id: str, rows: dict[str, str]) -> dict[str, str]:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connection() as connection:
+            current = {row["record_id"]: row["content_hash"] for row in connection.execute("SELECT record_id, content_hash FROM automation_change_snapshots WHERE project_id = ? AND flow_id = ? AND node_id = ?", (project_id, flow_id, node_id)).fetchall()}
+            changes = {}
+            for record_id, content_hash in rows.items():
+                previous_hash = current.get(record_id)
+                if previous_hash != content_hash:
+                    event = f"{flow_id}:{node_id}:{record_id}:{previous_hash or '__new__'}:{content_hash}:{now}"
+                    changes[record_id] = hashlib.sha256(event.encode()).hexdigest()
+            for record_id in current.keys() - rows.keys():
+                event = f"{flow_id}:{node_id}:{record_id}:{current[record_id]}:__deleted__:{now}"
+                changes[record_id] = hashlib.sha256(event.encode()).hexdigest()
+            initialized = connection.execute("SELECT 1 FROM automation_change_checkpoints WHERE project_id = ? AND flow_id = ? AND node_id = ?", (project_id, flow_id, node_id)).fetchone() is not None
+            connection.execute("DELETE FROM automation_change_snapshots WHERE project_id = ? AND flow_id = ? AND node_id = ?", (project_id, flow_id, node_id))
+            connection.executemany("INSERT INTO automation_change_snapshots VALUES (?, ?, ?, ?, ?, ?)", [(project_id, flow_id, node_id, record_id, content_hash, now) for record_id, content_hash in rows.items()])
+            connection.execute("INSERT OR IGNORE INTO automation_change_checkpoints VALUES (?, ?, ?, ?)", (project_id, flow_id, node_id, now))
+        return changes if initialized else {}
 
     @staticmethod
     def _record_entity_alignment_audit(connection, alignment: dict[str, Any], action: str) -> None:

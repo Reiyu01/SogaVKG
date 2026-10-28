@@ -11,14 +11,18 @@ export async function request(path, options = {}) {
     credentials: 'include',
     headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers },
   });
-  const body = await response.json().catch(() => null);
+  const responseText = await response.text();
+  let body = null;
+  try { body = responseText ? JSON.parse(responseText) : null; } catch { body = null; }
   if (!response.ok) {
     const detail = body?.detail;
     const message = typeof detail === 'string' ? detail : detail?.message
       || (Array.isArray(detail) ? detail.map((item) => item.msg).join('；') : null);
-    throw new Error(message || `請求失敗（HTTP ${response.status}），請稍後重試。`);
+    throw new Error(message || (body === null
+      ? `API 回應不是 JSON（HTTP ${response.status}，Content-Type: ${response.headers.get('content-type') || '未提供'}）。請確認 API 路由與代理設定。`
+      : `請求失敗（HTTP ${response.status}），請稍後重試。`));
   }
-  if (body === null) throw new Error('伺服器未回傳有效的資料，請確認 API 連線設定。');
+  if (body === null) throw new Error(`伺服器回應不是有效 JSON（HTTP ${response.status}，Content-Type: ${response.headers.get('content-type') || '未提供'}）。請確認 API 路由與代理設定。`);
   return body;
 }
 

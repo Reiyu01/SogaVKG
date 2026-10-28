@@ -60,11 +60,12 @@ export default function ModelWorkspace() {
     <PageHeader eyebrow="DATA MODEL" title="資料模型" description="以共用模型管理資料類型、關聯與概念對齊，適用於你的任何資料領域。" actions={<Link className="button primary" to="?tab=configure">新增／連接資料</Link>} />
     <nav className="sub-tabs" aria-label="資料模型功能">{tabs.map(([value, label]) => <Link key={value} className={tab === value ? 'active' : ''} to={`?tab=${value}`}>{label}</Link>)}{tab === 'configure' && <Link className="active" to="?tab=configure">來源與欄位設定</Link>}</nav>
     <Notice error={error || resource.error || sources.error} onRetry={resource.error || sources.error ? () => { resource.reload(); sources.reload(); } : undefined} /><Notice>{notice}</Notice>
-    {tab === 'configure' ? <BuildPage key={projectId} projectId={projectId} /> : tab === 'identity' ? <IdentityMappingsPage /> : tab === 'versions' ? <MappingVersionsPage /> : resource.loading || sources.loading ? <Loading /> : <>
+    {tab === 'configure' ? <BuildPage key={projectId} projectId={projectId} initialSourceId={params.get('source_id')} /> : tab === 'identity' ? <IdentityMappingsPage /> : tab === 'versions' ? <MappingVersionsPage /> : resource.loading || sources.loading ? <Loading /> : <>
       {tab === 'entities' && <>
         {!mappings.length ? <Empty title="從來源建立第一個資料類型" action={<Link className="button primary" to="?tab=configure">開始設定</Link>}>資料類型與欄位由你的來源決定，也能選擇適合的範本協助命名。</Empty> : <div className="card-grid">{mappings.map((mapping) => <article className="card" key={mapping.entity}>
           <div className="row-between"><Badge>{sourceName(mapping)}</Badge><small>{Object.keys(mapping.properties || {}).length} 個欄位</small></div>
           <h3 style={{ marginTop: 14 }}>{mapping.label || mapping.entity}</h3><p className="muted">{mapping.entity} · {mapping.ingestion?.source_table}</p>
+          <p className="muted">圖譜實例名稱：{mapping.display_property || (mapping.properties?.name ? 'name（自動）' : mapping.properties?.title ? 'title（自動）' : mapping.properties?.label ? 'label（自動）' : '主鍵（預設）')}</p>
           <div className="actions">{Object.keys(mapping.properties || {}).slice(0, 6).map((field) => <Badge key={field}>{field}</Badge>)}</div>
           <div className="actions" style={{ marginTop: 20 }}><button disabled={busy} onClick={() => setEditing(structuredClone(mapping))}>編輯欄位設定</button><Link to="?tab=relations">管理關係</Link><button className="danger" disabled={busy} onClick={() => {
             if (!window.confirm(`移除資料類型「${mapping.label || mapping.entity}」？系統會移除其 Mapping、相關關係與概念對齊；原始來源資料不會刪除。`)) return;
@@ -77,6 +78,7 @@ export default function ModelWorkspace() {
         </article>)}</div>}
         {editing && <section className="card"><h3>編輯 {editing.entity}</h3><form onSubmit={(event) => { event.preventDefault(); perform(async () => { await saveMapping(editing); setEditing(null); }); }}>
           <div className="form-grid"><label>資料類型顯示名稱<input required value={editing.label || editing.entity} onChange={(event) => setEditing({ ...editing, label: event.target.value })} /></label></div>
+          <div className="form-grid" style={{ marginTop: 14 }}><label>圖譜節點顯示欄位<select value={editing.display_property || ''} onChange={(event) => setEditing({ ...editing, display_property: event.target.value || null })}><option value="">自動（優先 name／title／label，否則主鍵）</option>{Object.entries(editing.properties || {}).map(([field, definition]) => <option key={field} value={field}>{field} · {definition.column}</option>)}</select><small>選擇實例節點上顯示的欄位；主鍵仍用於資料識別和關聯。</small></label></div>
           <div className="table-scroll" style={{ marginTop: 16 }}><table><thead><tr><th>語意欄位</th><th>來源欄位</th><th>顯示名稱</th><th>允許搜尋</th></tr></thead><tbody>{Object.entries(editing.properties).map(([field, definition]) => <tr key={field}>
             <td>{field}</td><td>{definition.column}</td><td><input aria-label={`${field} 顯示名稱`} value={definition.label || field} onChange={(event) => setEditing({ ...editing, properties: { ...editing.properties, [field]: { ...definition, label: event.target.value } } })} /></td>
             <td><input type="checkbox" aria-label={`${field} 允許搜尋`} checked={!!(definition.searchable || definition.fulltext)} onChange={(event) => setEditing({ ...editing, properties: { ...editing.properties, [field]: { ...definition, searchable: event.target.checked, fulltext: event.target.checked } } })} /></td>

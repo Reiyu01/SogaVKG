@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Badge, Empty, Loading, Notice, PageHeader } from '../ui';
 import { request, useResource } from '../api';
+import { apiUrl } from '../config';
 
 export default function ProjectApiKeysPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -49,7 +50,7 @@ export default function ProjectApiKeysPage() {
     catch { setError('無法自動複製，請手動選取並複製上方 Key。'); }
   }
 
-  const endpoint = `${window.location.origin}/api/v1/projects/${encodeURIComponent(projectId)}/query`;
+  const endpoint = new URL(apiUrl(`/api/v1/projects/${encodeURIComponent(projectId)}/query`), window.location.origin).toString();
   return <div className="page">
     <PageHeader eyebrow="API INTEGRATION" title="外部系統 API" description="選擇有權存取的專案，為外部服務建立專案限定的查詢憑證。Key 只會在建立時顯示一次。" />
     <Notice error={error || projects.error || resource.error} onRetry={projects.error ? projects.reload : resource.error ? resource.reload : undefined} />

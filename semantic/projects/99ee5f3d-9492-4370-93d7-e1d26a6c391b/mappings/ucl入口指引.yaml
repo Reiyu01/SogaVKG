@@ -44,6 +44,7 @@ properties:
     type: string
     searchable: true
     fulltext: true
+display_property: null
 relations:
   related_to:
     label: 相關詳細資料
@@ -61,8 +62,8 @@ relations:
       foreign_key: record_id
       target_key: project_id
     display: {}
-  have_model_2:
-    label: 模型列表
+  related2_to:
+    label: 模型列表_v2
     target:
       entity: H2002
     ingestion:

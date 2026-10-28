@@ -11,9 +11,12 @@ import SourcesPage from './pages/SourcesPage';
 import UserGuidePage from './pages/UserGuidePage';
 import ProjectApiKeysPage from './pages/ProjectApiKeysPage';
 import DataImportPage from './pages/DataImportPage';
+import NotificationsPage from './pages/NotificationsPage';
+import DocumentationPage from './pages/DocumentationPage';
 import { AuthProvider, useAuth } from './auth';
 import { AdminPage, LoginPage } from './pages/AccountPages';
 const DocumentPipelinesPage = lazy(() => import('./pages/DocumentPipelinesPage'));
+const AutomationFlowsPage = lazy(() => import('./pages/AutomationFlowsPage'));
 
 function ProjectApiRedirect() {
   const { projectId } = useParams();
@@ -38,8 +41,11 @@ function RoutedApp() {
           <Route path="/" element={<Navigate to="/projects" replace />} />
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/guide" element={<UserGuidePage />} />
+          <Route path="/guide/docs/:docId" element={<DocumentationPage />} />
           <Route path="/api" element={<ProjectApiKeysPage />} />
           <Route path="/data-import" element={<DataImportPage />} />
+          <Route path="/notifications" element={<NotificationsPage />} />
+          <Route path="/automation" element={<Suspense fallback={<div className="loading-state">載入自動化 Flow…</div>}><AutomationFlowsPage /></Suspense>} />
           <Route path="/admin" element={<AdminPage />} />
           <Route path="/ask" element={<Navigate to="/projects" replace />} />
           <Route path="/build" element={<Navigate to="/projects" replace />} />

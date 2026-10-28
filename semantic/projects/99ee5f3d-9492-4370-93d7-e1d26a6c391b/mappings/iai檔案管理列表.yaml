@@ -49,4 +49,5 @@ properties:
     type: string
     searchable: true
     fulltext: true
+display_property: 名稱
 relations: {}

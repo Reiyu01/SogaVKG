@@ -44,7 +44,10 @@ class UploadedTableAdapter:
                 raw_workbook = load_workbook(path, read_only=True, data_only=True)
                 tables: dict[str, pd.DataFrame] = {}
                 headers: dict[str, list[str]] = {}
-                for sheet_name in workbook.sheet_names:
+                if table_name and table_name not in workbook.sheet_names:
+                    raise ValueError(f"Worksheet {table_name!r} does not exist")
+                sheet_names = [table_name] if table_name else workbook.sheet_names
+                for sheet_name in sheet_names:
                     frame = pd.read_excel(workbook, sheet_name=sheet_name, dtype=object, keep_default_na=False)
                     tables[sheet_name] = frame
                     worksheet = raw_workbook[sheet_name]

@@ -175,28 +175,28 @@ function Input({ label, help, value, onChange, disabled = false, containerStyle,
   );
 }
 
-export default function BuildPage({ projectId: fixedProjectId }) {
+export default function BuildPage({ projectId: fixedProjectId, initialSourceId = null }) {
   const navigate = useNavigate();
   const [restoredDraft] = useState(() => readBuildDraft(fixedProjectId));
-  const [hasRestoredDraft, setHasRestoredDraft] = useState(Boolean(restoredDraft));
-  const [step, setStep] = useState(restoredDraft?.step ?? 0);
+  const [hasRestoredDraft, setHasRestoredDraft] = useState(Boolean(restoredDraft) && !initialSourceId);
+  const [step, setStep] = useState(initialSourceId ? 0 : restoredDraft?.step ?? 0);
 
   const [knowledgeName, setKnowledgeName] = useState(restoredDraft?.knowledgeName || '未命名知識圖譜');
   const [sourceType, setSourceType] = useState(restoredDraft?.sourceType || 'sqlite');
   const [sourcePath, setSourcePath] = useState(restoredDraft?.sourcePath || '');
   const [postgresConfig, setPostgresConfig] = useState({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '', ...(restoredDraft?.postgresConfig || {}) });
   const [googleSheetsConfig, setGoogleSheetsConfig] = useState({ spreadsheet_id: '', credential_ref: '', ...(restoredDraft?.googleSheetsConfig || {}) });
-  const [sourceId, setSourceId] = useState(restoredDraft?.sourceId || null);
+  const [sourceId, setSourceId] = useState(initialSourceId || restoredDraft?.sourceId || null);
   const [sources, setSources] = useState([]);
   const [projects, setProjects] = useState([]);
   const [projectId, setProjectId] = useState(fixedProjectId || restoredDraft?.projectId || null);
   const [sourceSaving, setSourceSaving] = useState(false);
-  const [schema, setSchema] = useState(restoredDraft?.schema || null);
+  const [schema, setSchema] = useState(initialSourceId ? null : restoredDraft?.schema || null);
   const [schemaLoading, setSchemaLoading] = useState(false);
   const [schemaError, setSchemaError] = useState(null);
 
-  const [selectedTables, setSelectedTables] = useState(restoredDraft?.selectedTables || []);
-  const [entities, setEntities] = useState(restoredDraft?.entities || []);
+  const [selectedTables, setSelectedTables] = useState(initialSourceId ? [] : restoredDraft?.selectedTables || []);
+  const [entities, setEntities] = useState(initialSourceId ? [] : restoredDraft?.entities || []);
   const [existingMappings, setExistingMappings] = useState([]);
   const [mappingTemplates, setMappingTemplates] = useState([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState(restoredDraft?.selectedTemplateId || '');
@@ -257,6 +257,15 @@ export default function BuildPage({ projectId: fixedProjectId }) {
       .then((data) => setSources(data.sources))
       .catch(() => setSources([]));
   }, [projectId]);
+
+  useEffect(() => {
+    if (!initialSourceId || !sources.length) return;
+    const importedSource = sources.find((item) => item.id === initialSourceId);
+    if (!importedSource) return;
+    setSourceId(importedSource.id);
+    setSourceType(importedSource.source_type);
+    setSourcePath(importedSource.config.path || '');
+  }, [initialSourceId, sources]);
 
   useEffect(() => {
     if (!projectId) {
@@ -351,6 +360,14 @@ export default function BuildPage({ projectId: fixedProjectId }) {
         const data = await res.json();
 
         setSchema(data);
+        let relationMappings = existingMappings;
+        if (!relationMappings.length && projectId) {
+          const mappingResponse = await authenticatedFetch(apiUrl(`/builder/mappings?project_id=${encodeURIComponent(projectId)}`));
+          if (mappingResponse.ok) {
+            relationMappings = (await mappingResponse.json()).mappings || [];
+            setExistingMappings(relationMappings);
+          }
+        }
 
         const autoEntities = data.tables.map(
         (table) => {
@@ -366,6 +383,7 @@ export default function BuildPage({ projectId: fixedProjectId }) {
             sourceId,
             sourceTable: table.name,
             nodeLabel: toPascalCase(table.name),
+            displayProperty: '',
             primaryKey,
 
             properties: table.columns.map(
@@ -411,12 +429,13 @@ export default function BuildPage({ projectId: fixedProjectId }) {
         // Reconnecting a saved source must not overwrite its semantic names
         // and relations with newly inferred table defaults.
         const restored = autoEntities.map((entity) => {
-          const mapping = existingMappings.find((item) => item.ingestion?.source_table === entity.sourceTable
+          const mapping = relationMappings.find((item) => item.ingestion?.source_table === entity.sourceTable
             && (sourceId ? item.ingestion?.source_id === sourceId : !item.ingestion?.source_id));
           if (!mapping) return entity;
           return {
             ...entity, entity: mapping.entity, label: mapping.label || mapping.entity,
             nodeLabel: mapping.source?.node_label || mapping.entity,
+            displayProperty: mapping.display_property || '',
             primaryKey: mapping.ingestion?.primary_key || entity.primaryKey,
             properties: Object.entries(mapping.properties || {}).map(([property, definition]) => ({ ...definition, property, column: definition.column })),
             relations: Object.entries(mapping.relations || {}).map(([name, definition]) => ({
@@ -426,8 +445,41 @@ export default function BuildPage({ projectId: fixedProjectId }) {
             })),
           };
         });
-        setEntities(restored);
-        setSelectedTables(restored.map(mappingKey));
+        const selectedSourceProfile = sources.find((item) => item.id === sourceId);
+        const confirmedIntents = selectedSourceProfile?.config?.relation_intents || [];
+        const restoredWithIntents = restored.map((entity) => {
+          const entityIntents = confirmedIntents.filter((intent) => intent.source_table === entity.sourceTable);
+          const relations = [...(entity.relations || [])];
+          const unresolvedIntents = [];
+          for (const intent of entityIntents) {
+            const targetMappings = relationMappings.filter((mapping) => mapping.ingestion?.source_table === intent.target_table);
+            const targetMapping = relationMappings.find((mapping) => mapping.entity === intent.target_entity)
+              || targetMappings.find((mapping) => mapping.ingestion?.source_id === intent.target_source_id);
+            if (!targetMapping) {
+              unresolvedIntents.push(intent);
+              continue;
+            }
+            if (!entity.properties.some((property) => property.column === intent.foreign_key)) {
+              unresolvedIntents.push(intent);
+              continue;
+            }
+            const targetDisplay = Object.entries(targetMapping.properties || {}).find(([, definition]) => definition.column === intent.target_key)?.[0]
+              || Object.keys(targetMapping.properties || {})[0] || intent.target_key;
+            const exists = relations.some((relation) => relation.foreignKey === intent.foreign_key && relation.targetEntity === targetMapping.entity && relation.targetKey === intent.target_key);
+            if (!exists) {
+              const suffix = targetMapping.entity.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+              const baseName = `${intent.foreign_key.replace(/[^A-Za-z0-9]+/g, '_').toLowerCase()}_to_${suffix}`;
+              relations.push({
+                name: baseName, label: `${intent.target_table}（導入確認）`, relationshipType: `RELATED_TO_${suffix.toUpperCase()}`,
+                foreignKey: intent.foreign_key, targetEntity: targetMapping.entity, targetKey: intent.target_key, displayProperty: targetDisplay,
+                importConfirmed: true,
+              });
+            }
+          }
+          return { ...entity, relations, relationIntents: unresolvedIntents };
+        });
+        setEntities(restoredWithIntents);
+        setSelectedTables(restoredWithIntents.map(mappingKey));
 
     } catch (err) {
         setSchemaError(err.message);
@@ -524,6 +576,7 @@ async function startBuild() {
         entity: entity.entity,
         label: entity.label,
         source: { node_label: entity.nodeLabel },
+        ...(entity.displayProperty ? { display_property: entity.displayProperty } : {}),
         ingestion: {
           source_type: entity.sourceType,
           source_table: entity.sourceTable,
@@ -1280,6 +1333,8 @@ async function startBuild() {
                     }}
                 />
 
+                <label>實例節點顯示欄位<select value={entity.displayProperty || ''} onChange={(event) => { const next = structuredClone(entities); next[entityIndex].displayProperty = event.target.value; setEntities(next); }}><option value="">自動選擇（name／title／label）</option>{entity.properties.map((property) => <option key={property.property} value={property.property}>{property.property} · {property.column}</option>)}</select><small>圖譜實例顯示此欄位的值；空白時會退回主鍵。</small></label>
+
                 <Input
                     label="唯一編號欄位"
                     help="用來辨識每一筆資料。不可為空，且應避免重複；例如 id、asset_code。"
@@ -1490,6 +1545,8 @@ async function startBuild() {
 
     return (
         <Card title="資料之間的關係">
+
+        {selectedEntities.some((entity) => entity.relationIntents?.length) && <div className="notice" style={{ marginBottom: 16 }}><strong>資料導入確認的關係</strong><p>已確認的候選已保存。若目標資料類型尚未 Mapping，請先建立目標 Mapping，再回到資料導入重新檢查並確認此表的關係，保存後重新載入；系統會將可精確對應的關係帶入草稿。帶入後仍須檢查並驗證。</p>{selectedEntities.flatMap((entity) => (entity.relationIntents || []).map((intent) => <div key={`${entity.sourceTable}:${intent.candidate_id}`}>{entity.entity}.{intent.foreign_key} → {intent.target_table}.{intent.target_key}（目標 Mapping 尚未找到）</div>))}</div>}
 
         {entitiesWithRelations.map((entity) => {
             const entityIndex = entities.findIndex(
@@ -2065,6 +2122,7 @@ async function startBuild() {
                 source: {
                 node_label: entity.nodeLabel,
                 },
+                ...(entity.displayProperty ? { display_property: entity.displayProperty } : {}),
 
                 ingestion: {
                 source_type: entity.sourceType,

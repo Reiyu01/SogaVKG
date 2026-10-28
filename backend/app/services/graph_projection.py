@@ -51,8 +51,17 @@ class GraphProjectionService:
         return mapping.get("ingestion", {}).get("primary_key", "id")
 
     @staticmethod
+    def _display_property(mapping: dict[str, Any]) -> str | None:
+        properties = mapping.get("properties", {})
+        explicit = mapping.get("display_property")
+        if explicit in properties:
+            return explicit
+        return next((name for name in ("name", "title", "label") if name in properties), None)
+
+    @staticmethod
     def _label(entity: str, mapping: dict[str, Any], row: dict[str, Any]) -> str:
-        for property_name in dict.fromkeys(("name", "title", *mapping.get("properties", {}))):
+        property_name = GraphProjectionService._display_property(mapping)
+        if property_name:
             column = mapping.get("properties", {}).get(property_name, {}).get("column")
             if column and row.get(column) not in (None, ""):
                 return str(row[column])
@@ -260,4 +269,7 @@ class GraphProjectionService:
             normalized = keyword.lower()
             rows = [row for row in rows if any(normalized in str(row.get(column, "")).lower() for column in searchable)]
         rows = rows[:limit]
-        return {"entity": entity, "primary_key": self._primary_key(mapping), "editable_fields": sorted(self.editable_fields(entity)), "data": rows, "count": len(rows)}
+        display_property = self._display_property(mapping)
+        display_column = mapping.get("properties", {}).get(display_property, {}).get("column") if display_property else None
+        return {"entity": entity, "primary_key": self._primary_key(mapping), "display_column": display_column,
+                "editable_fields": sorted(self.editable_fields(entity)), "data": rows, "count": len(rows)}

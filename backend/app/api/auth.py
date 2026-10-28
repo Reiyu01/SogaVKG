@@ -268,7 +268,7 @@ def authenticate_project_api_key(request: Request, project_id: str, scope: str) 
 async def auth_scope_middleware(request: Request, call_next):
     path = request.url.path
     external_query_route = re.fullmatch(r"/api/v1/projects/[^/]+/query", path) is not None
-    if request.method == "OPTIONS" or path in {"/health", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"} or path.startswith("/auth/") or external_query_route:
+    if request.method == "OPTIONS" or path in {"/health", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc", "/integrations/google/callback"} or path.startswith("/automation/webhooks/") or path.startswith("/auth/") or path == "/notifications" or path.startswith("/notifications/") or external_query_route:
         return await call_next(request)
     user = current_user(request)
     if not user:

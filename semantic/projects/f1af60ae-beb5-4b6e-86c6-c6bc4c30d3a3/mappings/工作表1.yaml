@@ -1,0 +1,37 @@
+project_id: f1af60ae-beb5-4b6e-86c6-c6bc4c30d3a3
+entity: 工作表1
+label: 工作表1
+source:
+  node_label: 工作表1
+ingestion:
+  source_type: google_sheets
+  source_table: 工作表1
+  primary_key: prorject_id
+  source_id: 664a3c08-a315-48e9-947e-3111a6b50799
+properties:
+  prorject_id:
+    column: prorject_id
+    type: number
+  名稱:
+    column: 名稱
+    type: string
+  連結網址:
+    column: 連結網址
+    type: string
+  分類:
+    column: 分類
+    type: string
+  更新日期:
+    column: 更新日期
+    type: string
+  人員:
+    column: 人員
+    type: string
+  狀態:
+    column: 狀態
+    type: string
+  說明:
+    column: 說明
+    type: string
+display_property: 名稱
+relations: {}
