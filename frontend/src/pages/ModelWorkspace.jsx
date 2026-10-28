@@ -27,6 +27,7 @@ export default function ModelWorkspace() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [validation, setValidation] = useState(null);
+  const [changedEntities, setChangedEntities] = useState(() => new Set());
   const reloadModel = resource.reload, reloadSources = sources.reload;
   useUnsavedChanges((tab === 'entities' && !!editing && JSON.stringify(editing) !== JSON.stringify(mappings.find((item) => item.entity === editing.entity))) || (tab === 'relations' && !!relation?.name));
   useEffect(() => {
@@ -39,6 +40,7 @@ export default function ModelWorkspace() {
     : '自動解析來源';
   async function saveMapping(mapping) {
     await request('/builder/mapping', { method: 'POST', body: JSON.stringify({ ...mapping, project_id: projectId }) });
+    setChangedEntities((current) => new Set([...current, mapping.entity]));
     invalidateProjectView(projectId, { clearDraft: true }); resource.reload(); setValidation(null);
     setNotice('模型已儲存並可供查詢使用。請至「檢查與發布」驗證並保存版本。');
   }
@@ -50,7 +52,12 @@ export default function ModelWorkspace() {
   const buildRequest = () => {
     const source = sources.data?.sources?.find((item) => item.active);
     if (!source) throw new Error('請先新增並啟用資料來源。');
-    return { project_id: projectId, source_id: source.id };
+    return {
+      project_id: projectId,
+      source_id: source.id,
+      validation_scope: changedEntities.size ? 'affected' : 'project',
+      entity_names: [...changedEntities],
+    };
   };
   const relations = mappings.flatMap((mapping) => Object.entries(mapping.relations || {}).map(([name, definition]) => ({ mapping, name, definition })));
   const relationSource = mappings.find((item) => item.entity === relation?.source);
@@ -105,14 +112,14 @@ export default function ModelWorkspace() {
             <label>關係識別名稱<input required pattern="[A-Za-z_][A-Za-z0-9_]*" title="使用英文字母、數字或底線，開頭不能是數字" disabled={!!relation.originalName} value={relation.name} onChange={(e) => setRelation({ ...relation, name: e.target.value })} placeholder="例如 related_to" /></label>
             <label>關係顯示名稱<input value={relation.label} onChange={(e) => setRelation({ ...relation, label: e.target.value })} placeholder="依你的領域命名" /></label>
             <label>目標顯示欄位（選填）<select value={relation.display} onChange={(e) => setRelation({ ...relation, display: e.target.value })}><option value="">預設</option>{Object.keys(relationTarget?.properties || {}).map((field) => <option key={field}>{field}</option>)}</select></label>
-          </div><Notice>儲存後會更新共用 Mapping；請在「檢查與發布」確認欄位存在、目標鍵唯一與匹配狀況。</Notice>
+          </div><Notice>儲存後會更新共用 Mapping；「檢查與發布」會確認本次異動與直接關聯來源的欄位存在，不會重新掃描所有資料列。</Notice>
           <div className="actions"><button className="primary" disabled={busy}>儲存關係</button><button type="button" disabled={busy} onClick={() => setRelation(null)}>取消</button></div>
         </form></section>}
       </>}
-      {tab === 'publish' && <section className="card"><h3>驗證模型與關係</h3><p className="muted">檢查來源欄位、主鍵、資料關聯與概念對齊。發布會保存這些設定的版本快照。</p>
-        <div className="actions"><button disabled={busy || !mappings.length} onClick={() => perform(async () => { const result = await request(`/builder/projects/${projectId}/validate-mappings`, { method: 'POST', body: JSON.stringify(buildRequest()) }); setValidation(result); })}>{busy ? '處理中…' : '執行檢查'}</button>
-          <button className="primary" disabled={busy || !validation?.valid} onClick={() => perform(async () => { const result = await request('/builder/build', { method: 'POST', body: JSON.stringify(buildRequest()) }); invalidateProjectView(projectId); setNotice(`已發布 v${result.mapping_version.version}，可前往版本紀錄檢視。`); setValidation(null); })}>發布版本</button>
-        </div>{validation && <><Notice error={!validation.valid ? '模型尚未通過檢查，請修正下列問題。' : undefined}>{validation.valid ? '檢查通過，可以發布。' : null}</Notice><ul>{validation.errors?.map((text) => <li key={text} style={{ color: '#b42318' }}>{text}</li>)}{validation.warnings?.map((text) => <li key={text} style={{ color: '#926310' }}>{text}</li>)}</ul></>}
+      {tab === 'publish' && <section className="card"><h3>驗證模型與關係</h3><p className="muted">{changedEntities.size ? `檢查本次異動（${[...changedEntities].join('、')}）及其直接關聯來源的欄位；不掃描無關來源或全表資料。` : '檢查專案內 Entity、欄位 Mapping、關聯與概念對齊設定；不重新掃描來源資料。'}發布會保存設定版本。</p>
+          <div className="actions"><button disabled={busy || !mappings.length} onClick={() => perform(async () => { const result = await request(`/builder/projects/${projectId}/validate-mappings`, { method: 'POST', body: JSON.stringify(buildRequest()) }); setValidation(result); })}>{busy ? '處理中…' : '執行檢查'}</button>
+          <button className="primary" disabled={busy || !validation?.valid} onClick={() => perform(async () => { const result = await request('/builder/build', { method: 'POST', body: JSON.stringify(buildRequest()) }); invalidateProjectView(projectId); setNotice(`已發布 v${result.mapping_version.version}，可前往版本紀錄檢視。`); setValidation(null); setChangedEntities(new Set()); })}>發布版本</button>
+        </div>{validation && <><Notice error={!validation.valid ? '模型尚未通過檢查，請修正下列問題。' : undefined}>{validation.valid ? '設定檢查通過，可以發布。' : null}</Notice><ul>{validation.errors?.map((text) => <li key={text} style={{ color: '#b42318' }}>{text}</li>)}{validation.warnings?.map((text) => <li key={text} style={{ color: '#926310' }}>{text}</li>)}</ul></>}
       </section>}
     </>}
   </div>;

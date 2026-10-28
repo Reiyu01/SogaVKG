@@ -40,4 +40,12 @@ properties:
     column: 備註
     type: string
 display_property: 工作項目
-relations: {}
+relations:
+  have_work:
+    label: 相關負責人
+    target:
+      entity: 系統負責職位對應
+    ingestion:
+      foreign_key: 類別
+      target_key: 系統
+    display: {}

@@ -24,6 +24,7 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
     # per-minute read quota.
     _snapshot_ttl_seconds = 120
     _snapshot_cache: dict[tuple[str, str], tuple[float, dict[str, tuple[list[str], list[dict[str, Any]]]]]] = {}
+    _header_cache: dict[tuple[str, str], tuple[float, dict[str, list[str]]]] = {}
     _excel_cache: dict[tuple[str, str], tuple[float, dict[str, tuple[list[str], list[dict[str, Any]]]]]] = {}
     _snapshot_lock = Lock()
 
@@ -35,6 +36,7 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         self.spreadsheet = spreadsheet or self._open_spreadsheet()
         self._schema: dict[str, Any] | None = None
         self._tables: dict[str, tuple[list[str], list[dict[str, Any]]]] = {}
+        self._headers: dict[str, list[str]] = {}
 
     def _cache_key(self) -> tuple[str, str]:
         return (self.config["spreadsheet_id"], self.config.get("credential_ref", ""))
@@ -187,22 +189,15 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
     def _load_table(self, table: str) -> tuple[list[str], list[dict[str, Any]]]:
         if table in self._tables:
             return self._tables[table]
+        self._restore_snapshot()
+        if table in self._tables:
+            return self._tables[table]
         if self._excel_file:
             if table not in self._excel_tables:
                 raise KeyError(table)
             return self._excel_tables[table]
+        headers = self._load_headers(table)
         worksheet = self._worksheet(table)
-        headers = [str(value) if value is not None else "" for value in self._read_with_retry(lambda: worksheet.row_values(1))]
-        # Google Sheets may report unused columns to the right of the actual
-        # header as empty strings. They are not fields and should not be passed
-        # to gspread as duplicate record keys.
-        while headers and not headers[-1].strip():
-            headers.pop()
-        if any(not header.strip() for header in headers):
-            raise ValueError(f"工作表「{table}」的第一列有未命名欄位；請補上欄名或刪除該空白欄。")
-        duplicates = sorted({header for header in headers if headers.count(header) > 1})
-        if duplicates:
-            raise ValueError(f"工作表「{table}」的第一列有重複欄名：{duplicates}")
         if headers:
             try:
                 rows = [dict(row) for row in self._read_with_retry(lambda: worksheet.get_all_records(expected_headers=headers))]
@@ -211,7 +206,42 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         else:
             rows = []
         self._tables[table] = (headers, rows)
+        self._store_snapshot()
         return self._tables[table]
+
+    def _load_headers(self, table: str) -> list[str]:
+        if table in self._headers:
+            return self._headers[table]
+        self._restore_snapshot()
+        if table in self._tables:
+            return self._tables[table][0]
+        if self._excel_file:
+            if table not in self._excel_tables:
+                raise KeyError(table)
+            self._headers[table] = self._excel_tables[table][0]
+            return self._headers[table]
+        cache_key = self._cache_key()
+        with self._snapshot_lock:
+            cached = self._header_cache.get(cache_key)
+            if cached and cached[0] > time.monotonic() and table in cached[1]:
+                self._headers[table] = cached[1][table]
+                return self._headers[table]
+        worksheet = self._worksheet(table)
+        headers = [str(value) if value is not None else "" for value in self._read_with_retry(lambda: worksheet.row_values(1))]
+        while headers and not headers[-1].strip():
+            headers.pop()
+        if any(not header.strip() for header in headers):
+            raise ValueError(f"工作表「{table}」的第一列有未命名欄位；請補上欄名或刪除該空白欄。")
+        duplicates = sorted({header for header in headers if headers.count(header) > 1})
+        if duplicates:
+            raise ValueError(f"工作表「{table}」的第一列有重複欄名：{duplicates}")
+        self._headers[table] = headers
+        with self._snapshot_lock:
+            cached = self._header_cache.get(cache_key)
+            current = dict(cached[1]) if cached and cached[0] > time.monotonic() else {}
+            current[table] = headers
+            self._header_cache[cache_key] = (time.monotonic() + self._snapshot_ttl_seconds, current)
+        return headers
 
     def _restore_snapshot(self) -> bool:
         if self._injected_spreadsheet:
@@ -220,14 +250,15 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
             cached = self._snapshot_cache.get(self._cache_key())
             if not cached or cached[0] <= time.monotonic():
                 return False
-            self._tables = cached[1]
+            self._tables = dict(cached[1])
+            self._headers.update({name: value[0] for name, value in cached[1].items()})
             return True
 
     def _store_snapshot(self) -> None:
         if self._injected_spreadsheet:
             return
         with self._snapshot_lock:
-            self._snapshot_cache[self._cache_key()] = (time.monotonic() + self._snapshot_ttl_seconds, self._tables)
+            self._snapshot_cache[self._cache_key()] = (time.monotonic() + self._snapshot_ttl_seconds, dict(self._tables))
 
     def _rows(self, table: str) -> list[dict[str, Any]]:
         return self._load_table(table)[1]
@@ -283,7 +314,7 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
             if table not in self._excel_tables:
                 raise KeyError(table)
             return set(self._excel_tables[table][0])
-        return set(self._load_table(table)[0])
+        return set(self._load_headers(table))
 
     def read_rows(self, table: str) -> list[dict[str, Any]]:
         if self._excel_file:

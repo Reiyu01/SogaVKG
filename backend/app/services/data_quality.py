@@ -7,14 +7,15 @@ from app.adapters.source_adapter import SQLiteSourceAdapter, SourceAdapter
 from app.semantic.mapper import SemanticMapper
 
 
-def preview_mappings_by_source(mapper: SemanticMapper, sources: dict[str, SourceAdapter] | dict[str, Path]) -> list[dict[str, Any]]:
+def preview_mappings_by_source(mapper: SemanticMapper, sources: dict[str, SourceAdapter] | dict[str, Path], entities: set[str] | None = None) -> list[dict[str, Any]]:
     """Preview mappings through adapters; Path values remain SQLite-compatible."""
     adapters: dict[str, SourceAdapter] = {
         entity: SQLiteSourceAdapter(value) if isinstance(value, Path) else value
         for entity, value in sources.items()
     }
     preview = []
-    for entity, mapping in mapper.mappings.items():
+    selected_mappings = mapper.mappings.items() if entities is None else ((name, mapper.get_entity(name)) for name in entities if name in mapper.mappings)
+    for entity, mapping in selected_mappings:
         adapter = adapters[entity]
         ingestion = mapping.get("ingestion", {}); table = ingestion.get("source_table"); primary_key = ingestion.get("primary_key", "id")
         rows = adapter.read_rows(table)

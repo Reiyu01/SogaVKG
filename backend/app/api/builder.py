@@ -26,7 +26,7 @@ from app.services.mapping_service import MappingService
 from app.services.data_quality import preview_mappings_by_source
 from app.services.source_resolution import resolve_entity_source_adapters
 from app.services.runtime_credentials import remember_source_password, forget_source_password, source_config_with_runtime_password
-from app.services.entity_alignment import preview_entity_alignment, preview_mapping_relation
+from app.services.entity_alignment import preview_entity_alignment
 from app.adapters.source_adapter import create_source_adapter
 from app.repositories.platform_state import PlatformStateRepository
 from app.services.mapping_template_catalog import list_mapping_templates
@@ -60,6 +60,8 @@ class BuildRequest(BaseModel):
     source_path: str | None = None
     source_id: str | None = None
     project_id: str | None = None
+    validation_scope: str = "project"
+    entity_names: list[str] = Field(default_factory=list, max_length=200)
 
 class SourceProfileRequest(BaseModel):
     source_id: str | None = None
@@ -368,90 +370,163 @@ def mapping_version(project_id: str, version: int):
         raise HTTPException(status_code=404, detail="Mapping version not found")
     return result
 
+def _validation_entity_scope(project_id: str, mapper: SemanticMapper, request: BuildRequest) -> tuple[set[str], list[dict[str, Any]]]:
+    all_entities = set(mapper.mappings)
+    if request.validation_scope == "project":
+        return all_entities, state_repository.list_entity_alignments(project_id)
+    if request.validation_scope != "affected":
+        raise HTTPException(status_code=400, detail="validation_scope must be 'project' or 'affected'")
+
+    requested = set(request.entity_names)
+    if not requested and request.source_id:
+        requested = {
+            entity for entity, mapping in mapper.mappings.items()
+            if mapping.get("ingestion", {}).get("source_id") == request.source_id
+        }
+    unknown = requested - all_entities
+    if unknown:
+        raise HTTPException(status_code=400, detail=f"Unknown mapped Entity: {', '.join(sorted(unknown))}")
+    if not requested:
+        raise HTTPException(status_code=400, detail="Affected validation requires entity_names or a source_id with saved mappings")
+
+    # Include only direct, explicitly configured relation/alignment partners of
+    # changed mappings. Unrelated project sources stay out of source resolution.
+    checked = set(requested)
+    for entity, mapping in mapper.mappings.items():
+        for relation in mapping.get("relations", {}).values():
+            target = relation.get("target", {}).get("entity")
+            if entity in requested or target in requested:
+                checked.add(entity)
+                if target in all_entities:
+                    checked.add(target)
+    alignments = state_repository.list_entity_alignments(project_id)
+    relevant_alignments = [item for item in alignments if item["source_entity"] in requested or item["target_entity"] in requested]
+    for item in relevant_alignments:
+        checked.update({item["source_entity"], item["target_entity"]} & all_entities)
+    return checked, relevant_alignments
+
+
 @router.post("/projects/{project_id}/validate-mappings")
 def validate_mappings(project_id: str, request: BuildRequest):
     if request.project_id and request.project_id != project_id:
         raise HTTPException(status_code=400, detail="Body project_id must match the URL project")
     request = request.model_copy(update={"project_id": project_id})
     mapper = get_mapper(project_id)
-    try:
-        source_adapters = resolve_entity_source_adapters(mapper, sources_for_request(request))
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
+    checked_entities, alignments = _validation_entity_scope(project_id, mapper, request)
     errors: list[str] = []
     warnings: list[str] = []
     if not mapper.mappings:
         errors.append("At least one mapped entity is required")
-    for entity, mapping in mapper.mappings.items():
-        adapter = source_adapters[entity]
-        ingestion = mapping.get("ingestion", {}); table = ingestion.get("source_table")
+
+    # Validate project Mapping structure before opening any source connection.
+    for entity in sorted(checked_entities):
+        mapping = mapper.get_entity(entity)
+        ingestion = mapping.get("ingestion", {})
+        table = ingestion.get("source_table") or mapping.get("source", {}).get("table")
         if not table:
-            errors.append(f"{entity}: source_table is required"); continue
-        try:
-            columns = adapter.table_columns(table)
-        except Exception as error:
-            errors.append(f"{entity}: source_table '{table}' cannot be read: {error}"); continue
-        primary_key = ingestion.get("primary_key", "id")
-        if primary_key not in columns:
-            errors.append(f"{entity}: primary_key '{primary_key}' does not exist in {table}")
-        else:
-            duplicates = adapter.duplicate_keys(table, primary_key)
-            if duplicates["duplicate_key_count"]:
-                samples = ", ".join(
-                    f"{sample['primary_key']!r} ({sample['occurrences']} rows)"
-                    for sample in duplicates.get("samples", [])[:5]
-                )
-                warning = (
-                    f"{entity}: 欄位 '{primary_key}' 有 {duplicates['duplicate_key_count']} 組重複值，"
-                    f"多出 {duplicates['duplicate_row_count']} 筆"
-                )
-                if samples:
-                    warning += f"；樣本：{samples}"
-                warnings.append(warning)
-        for name, definition in mapping.get("properties", {}).items():
-            if definition.get("column") not in columns: errors.append(f"{entity}.{name}: column '{definition.get('column')}' does not exist")
+            errors.append(f"{entity}: source_table is required")
+        if not ingestion.get("primary_key"):
+            errors.append(f"{entity}: primary_key is required")
+        properties = mapping.get("properties", {})
+        for name, definition in properties.items():
+            if not isinstance(definition, dict) or not definition.get("column"):
+                errors.append(f"{entity}.{name}: mapped source column is required")
         display_property = mapping.get("display_property")
-        if display_property and display_property not in mapping.get("properties", {}):
+        if display_property and display_property not in properties:
             errors.append(f"{entity}: display_property '{display_property}' is not mapped")
         for name, relation in mapping.get("relations", {}).items():
-            target = relation.get("target", {}).get("entity"); foreign_key = relation.get("ingestion", {}).get("foreign_key")
+            target = relation.get("target", {}).get("entity")
+            foreign_key = relation.get("ingestion", {}).get("foreign_key")
+            target_key = relation.get("ingestion", {}).get("target_key")
             if target not in mapper.mappings:
                 errors.append(f"{entity}.{name}: target entity '{target}' does not exist")
+            if not foreign_key:
+                errors.append(f"{entity}.{name}: foreign_key is required")
+            if not target_key and target in mapper.mappings:
+                target_key = mapper.get_entity(target).get("ingestion", {}).get("primary_key")
+            if not target_key:
+                errors.append(f"{entity}.{name}: target_key is required")
+            display = relation.get("display", {}).get("property")
+            if display and target in mapper.mappings and display not in mapper.get_entity(target).get("properties", {}):
+                errors.append(f"{entity}.{name}: display property '{display}' is not mapped on {target}")
+
+    if request.validation_scope == "project":
+        for alignment in alignments:
+            source_entity, target_entity = alignment["source_entity"], alignment["target_entity"]
+            if source_entity not in mapper.mappings or target_entity not in mapper.mappings:
+                errors.append(f"Concept alignment: {source_entity} ↔ {target_entity} references an unknown Entity")
+        return {"valid": not errors, "errors": errors, "warnings": warnings,
+                "checked_entities": sorted(checked_entities), "source_rows_scanned": False}
+
+    try:
+        source_adapters = resolve_entity_source_adapters(
+            mapper, sources_for_request(request), entities=checked_entities,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+    columns_by_entity: dict[str, set[str]] = {}
+    for entity in sorted(checked_entities):
+        mapping = mapper.get_entity(entity)
+        table = mapping.get("ingestion", {}).get("source_table") or mapping.get("source", {}).get("table")
+        if not table:
+            continue
+        try:
+            columns = source_adapters[entity].table_columns(table)
+            columns_by_entity[entity] = columns
+        except Exception as error:
+            errors.append(f"{entity}: source table '{table}' cannot be read: {error}")
+            continue
+        primary_key = mapping.get("ingestion", {}).get("primary_key", "id")
+        if primary_key not in columns:
+            errors.append(f"{entity}: primary_key '{primary_key}' does not exist in {table}")
+        for name, definition in mapping.get("properties", {}).items():
+            column = definition.get("column") if isinstance(definition, dict) else None
+            if column not in columns:
+                errors.append(f"{entity}.{name}: column '{column}' does not exist")
+        for name, relation in mapping.get("relations", {}).items():
+            target = relation.get("target", {}).get("entity")
+            foreign_key = relation.get("ingestion", {}).get("foreign_key")
+            if target not in mapper.mappings or target not in checked_entities:
                 continue
             if foreign_key not in columns:
                 errors.append(f"{entity}.{name}: foreign_key '{foreign_key}' does not exist")
-                continue
             target_mapping = mapper.get_entity(target)
-            target_adapter = source_adapters[target]
             target_table = target_mapping.get("ingestion", {}).get("source_table")
             target_key = relation.get("ingestion", {}).get("target_key") or target_mapping.get("ingestion", {}).get("primary_key", "id")
-            try:
-                target_columns = target_adapter.table_columns(target_table)
-                if target_key not in target_columns:
-                    errors.append(f"{entity}.{name}: target_key '{target_key}' does not exist in {target_table}")
+            target_columns = columns_by_entity.get(target)
+            if target_columns is None and target_table:
+                try:
+                    target_columns = source_adapters[target].table_columns(target_table)
+                    columns_by_entity[target] = target_columns
+                except Exception as error:
+                    errors.append(f"{entity}.{name}: cannot read target table {target_table!r}: {error}")
                     continue
-                duplicate_target_keys = target_adapter.duplicate_keys(target_table, target_key)
-                if duplicate_target_keys["duplicate_key_count"]:
-                    warnings.append(
-                        f"{entity}.{name}: {target}.{target_key} 有 {duplicate_target_keys['duplicate_key_count']} 組重複關聯值；"
-                        "此關係會連到所有符合的目標實例（一對多／多對多）。"
-                    )
-                if relation.get("display", {}).get("property") and relation["display"]["property"] not in target_mapping.get("properties", {}):
-                    errors.append(f"{entity}.{name}: display property '{relation['display']['property']}' is not mapped on {target}")
-                preview = preview_mapping_relation(mapping, target_mapping, adapter, target_adapter, foreign_key, target_key)
-                if preview["source_unmatched_key_count"]:
-                    warnings.append(f"{entity}.{name}: {preview['source_unmatched_key_count']} distinct source key(s) do not match {target}.{target_key}")
-            except Exception as error:
-                errors.append(f"{entity}.{name}: could not validate relation to {target}: {error}")
-        if not mapping.get("properties"): warnings.append(f"{entity}: no properties are mapped")
-    for alignment in state_repository.list_entity_alignments(project_id):
-        try:
-            result = entity_alignment_preview(EntityAlignmentRequest(**alignment))
-            if not result["one_to_one_valid"]:
-                errors.append(f"{alignment['source_entity']} ↔ {alignment['target_entity']}: concept alignment keys must be unique")
-        except (HTTPException, ValueError) as error:
-            errors.append(f"Concept alignment: {getattr(error, 'detail', str(error))}")
-    return {"valid": not errors, "errors": errors, "warnings": warnings}
+            if target_columns is not None and target_key not in target_columns:
+                errors.append(f"{entity}.{name}: target_key '{target_key}' does not exist in {target_table}")
+
+    for alignment in alignments:
+        source_entity, target_entity = alignment["source_entity"], alignment["target_entity"]
+        if source_entity not in mapper.mappings or target_entity not in mapper.mappings:
+            errors.append(f"Concept alignment: {source_entity} ↔ {target_entity} references an unknown Entity")
+            continue
+        for entity, column in ((source_entity, alignment["source_column"]), (target_entity, alignment["target_column"])):
+            mapping = mapper.get_entity(entity)
+            table = mapping.get("ingestion", {}).get("source_table")
+            columns = columns_by_entity.get(entity)
+            if columns is None and entity in source_adapters and table:
+                try:
+                    columns = source_adapters[entity].table_columns(table)
+                    columns_by_entity[entity] = columns
+                except Exception as error:
+                    errors.append(f"Concept alignment {source_entity} ↔ {target_entity}: {error}")
+                    continue
+            if columns is not None and column not in columns:
+                errors.append(f"Concept alignment {source_entity} ↔ {target_entity}: column '{column}' does not exist in {table}")
+
+    warnings.append("本次只檢查 Mapping 設定與本次異動／直接關聯來源的欄位；全表主鍵唯一性及關聯值匹配未重新掃描。")
+    return {"valid": not errors, "errors": errors, "warnings": warnings,
+            "checked_entities": sorted(checked_entities), "source_rows_scanned": False}
 
 @router.post("/projects/{project_id}/build-preview")
 def build_preview(project_id: str, request: BuildRequest):
@@ -459,11 +534,12 @@ def build_preview(project_id: str, request: BuildRequest):
         raise HTTPException(status_code=400, detail="Body project_id must match the URL project")
     request = request.model_copy(update={"project_id": project_id})
     mapper = get_mapper(project_id)
+    entities, _ = _validation_entity_scope(project_id, mapper, request)
     try:
-        source_adapters = resolve_entity_source_adapters(mapper, sources_for_request(request))
+        source_adapters = resolve_entity_source_adapters(mapper, sources_for_request(request), entities=entities)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
-    return {"entities": preview_mappings_by_source(mapper, source_adapters)}
+    return {"entities": preview_mappings_by_source(mapper, source_adapters, entities=entities), "checked_entities": sorted(entities)}
 
 @router.post("/projects/{project_id}/mapping-versions/{version}/restore")
 def restore_mapping_version(project_id: str, version: int):
@@ -1278,19 +1354,18 @@ def start_build(
                 "config": {"path": str(db_path)},
             })
     mapper = get_mapper(request.project_id)
-    data_quality = preview_mappings_by_source(
-        mapper,
-        resolve_entity_source_adapters(mapper, state_repository.list_sources(request.project_id)),
-    )
     version = state_repository.create_mapping_version(request.project_id, list(mapper.mappings.values()), state_repository.list_entity_alignments(request.project_id), [])
     job = create_job(source_id=source_id, project_id=request.project_id)
     job.mapping_version_id = version["id"]
     job.status = "done"
     job.finished_at = datetime.now(timezone.utc).isoformat()
-    job.result = {"mode": "projection", "mapping_version": version["version"], "data_quality": data_quality}
+    job.result = {
+        "mode": "projection", "mapping_version": version["version"], "data_quality": [],
+        "data_quality_note": "發布只保存 Mapping 版本；來源資料品質檢查不在發布期間全表掃描。",
+    }
     job.logs = [{
         "step": "publish_mapping",
-        "message": "Mapping 已發布；知識圖譜會直接由資料來源投影，不會匯入 Neo4j。",
+        "message": "Mapping 已發布；發布不會重新讀取所有來源資料，知識圖譜依既有資料讀取流程運作。",
         "time": job.finished_at,
     }]
     state_repository.update_job(job.to_dict())

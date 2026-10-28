@@ -616,7 +616,7 @@ async function startBuild() {
 
     const validationRes = await authenticatedFetch(apiUrl(`/builder/projects/${projectId}/validate-mappings`), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source_path: sourcePath || null, source_id: activeSourceId, project_id: projectId }),
+      body: JSON.stringify({ source_path: sourcePath || null, source_id: activeSourceId, project_id: projectId, validation_scope: 'affected', entity_names: selectedEntities.map((entity) => entity.entity) }),
     });
     if (!validationRes.ok) {
       throw new Error(await validationRes.text() || `驗證 Mapping 失敗（HTTP ${validationRes.status}）`);
@@ -628,7 +628,7 @@ async function startBuild() {
     }
     const previewRes = await authenticatedFetch(apiUrl(`/builder/projects/${projectId}/build-preview`), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source_path: sourcePath || null, source_id: activeSourceId, project_id: projectId }),
+      body: JSON.stringify({ source_path: sourcePath || null, source_id: activeSourceId, project_id: projectId, validation_scope: 'affected', entity_names: selectedEntities.map((entity) => entity.entity) }),
     });
     if (!previewRes.ok) throw new Error(await previewRes.text());
     const previewResult = await previewRes.json();
@@ -649,6 +649,8 @@ async function startBuild() {
           source_path: sourcePath || null,
           source_id: activeSourceId,
           project_id: projectId,
+          validation_scope: 'affected',
+          entity_names: selectedEntities.map((entity) => entity.entity),
         }),
       }
     );
@@ -2407,6 +2409,7 @@ async function startBuild() {
             {job.status === 'done' && job.result && (
                 <div style={{ marginTop: 14, padding: 14, border: '1px solid #b7dfc5', borderRadius: 8, fontSize: 13 }}>
                     <strong>發布報告（{job.result.mode === 'projection' ? '唯讀圖譜投影' : job.result.mode}）</strong>
+                    {job.result.data_quality_note && <div className="muted" style={{ marginTop: 6 }}>{job.result.data_quality_note}</div>}
                     {job.result.entities?.map((item) => <div key={item.entity} style={{ marginTop: 7 }}>{item.entity}：新增 {item.created}，更新 {item.updated}，未變更 {item.unchanged}，跳過 {item.skipped_missing_primary_key}{item.deletion_candidates ? `，清理候選 ${item.deletion_candidates}` : ''}</div>)}
                     {job.result.relations?.map((item, index) => <div key={`${item.entity}-${item.relation}-${index}`} style={{ marginTop: 4, color: '#555' }}>{item.entity}.{item.relation}：處理 {item.processed} 筆</div>)}
                     {job.result.data_quality?.filter((item) => item.duplicate_primary_keys?.duplicate_key_count).map((item) => <div key={item.entity} style={{ marginTop: 4, color: '#8a5a00' }}>⚠ {item.entity}：重複主鍵 {item.duplicate_primary_keys.duplicate_key_count} 組（多出 {item.duplicate_primary_keys.duplicate_row_count} 筆）</div>)}

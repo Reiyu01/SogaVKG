@@ -34,7 +34,7 @@ def source_profile_tables(source: dict[str, Any]) -> set[str]:
         raise ValueError(f"Could not inspect source profile {name!r}: {error}") from error
 
 
-def resolve_entity_source_adapters(mapper: SemanticMapper, sources: list[dict[str, Any]]) -> dict[str, SourceAdapter]:
+def resolve_entity_source_adapters(mapper: SemanticMapper, sources: list[dict[str, Any]], entities: set[str] | None = None) -> dict[str, SourceAdapter]:
     """Return one readable source adapter per entity.
 
     New mappings select ``ingestion.source_id`` explicitly. Older mappings keep
@@ -61,7 +61,8 @@ def resolve_entity_source_adapters(mapper: SemanticMapper, sources: list[dict[st
                 name = source.get("name") or source_id
                 raise ValueError(f"Could not inspect source profile {name!r}: {error}") from error
         return table_cache[source_id]
-    for entity, mapping in mapper.mappings.items():
+    selected_mappings = mapper.mappings.items() if entities is None else ((name, mapper.get_entity(name)) for name in entities if name in mapper.mappings)
+    for entity, mapping in selected_mappings:
         table = mapping_table(mapping)
         if not table:
             raise ValueError(f"{entity} has no source table")
@@ -87,9 +88,21 @@ def resolve_entity_source_adapters(mapper: SemanticMapper, sources: list[dict[st
             continue
         declared_type = mapping.get("ingestion", {}).get("source_type")
         candidates = [item for item in usable if not declared_type or item.get("source_type") == declared_type]
-        source = next((item for item in candidates if source_profile_contains_table(item, table)), None)
+        source = None
+        inspect_errors = []
+        for candidate in candidates:
+            try:
+                adapter = adapter_for(candidate)
+                adapter.table_columns(table)
+                source = candidate
+                break
+            except (KeyError, ValueError):
+                continue
+            except Exception as error:
+                inspect_errors.append(f"{candidate.get('name') or candidate['id']}: {error}")
         if source is None:
-            raise ValueError(f"No enabled source contains {entity}.{table}")
+            detail = f" ({'; '.join(inspect_errors)})" if inspect_errors else ""
+            raise ValueError(f"No enabled source contains {entity}.{table}{detail}")
         adapters[entity] = adapter_for(source)
     return adapters
 

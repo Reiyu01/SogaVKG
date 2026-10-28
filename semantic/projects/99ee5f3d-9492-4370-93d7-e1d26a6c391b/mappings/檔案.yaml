@@ -1,0 +1,28 @@
+project_id: 99ee5f3d-9492-4370-93d7-e1d26a6c391b
+entity: 檔案
+label: 檔案
+source:
+  node_label: 檔案
+ingestion:
+  source_type: google_sheets
+  source_table: 檔案
+  primary_key: 編號
+  source_id: 661b3ce0-e7e7-47d4-9370-0ac101f7150f
+properties:
+  編號:
+    column: 編號
+    type: string
+  名稱:
+    column: 名稱
+    type: string
+  分類:
+    column: 分類
+    type: string
+  說明:
+    column: 說明
+    type: string
+  位置:
+    column: 位置
+    type: string
+display_property: 名稱
+relations: {}
