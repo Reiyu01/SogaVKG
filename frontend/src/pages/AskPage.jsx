@@ -137,7 +137,7 @@ export default function AskPage({ projectId }) {
     } finally { if (controller.current === current) controller.current = null; setBusy(false); }
   }
   return <section className="chat-page">
-    <PageHeader eyebrow="ASK YOUR DATA" title="AI 查詢" description="可以接續前一題追問；需要最新資料時，AI 會重新查詢來源。" actions={<button disabled={busy || !messages.length} onClick={() => { try { sessionStorage.removeItem(memoryKey(projectId)); } catch { /* Storage is optional. */ } setMessages([]); }}>清除對話</button>} />
+    <PageHeader eyebrow="AI query" title="AI 查詢" description="可以接續前一題追問；需要最新資料時，AI 會重新查詢來源。" actions={<button disabled={busy || !messages.length} onClick={() => { try { sessionStorage.removeItem(memoryKey(projectId)); } catch { /* Storage is optional. */ } setMessages([]); }}>清除對話</button>} />
     <div className="chat-history" ref={history}>
       {!messages.length && <><Empty title="從你的資料開始提問">可描述要查詢的資料類型、條件與希望取得的欄位；跨來源問題需要已設定的資料關係。</Empty>
         {suggestedQuestions(mappings.data?.mappings).map((text) => <button key={text} style={{ display: 'block', marginBottom: 10, textAlign: 'left' }} onClick={() => setQuestion(text)}>{text} ↗</button>)}

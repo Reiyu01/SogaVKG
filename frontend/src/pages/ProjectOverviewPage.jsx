@@ -14,7 +14,7 @@ export default function ProjectOverviewPage() {
     { title: '驗證並建立版本', detail: '檢查欄位與關係，保存可還原的版本快照。', done: data.draft_status === 'published', path: '/build?tab=publish' },
   ];
   return <div className="page">
-    <PageHeader eyebrow="PROJECT OVERVIEW" title={data.project.name} description={data.project.description || '在這裡掌握模型設定進度，接著開始圖譜探索或 AI 查詢。'} actions={<><Link className="button" to={`${base}/graph`}>探索圖譜</Link><Link className="button primary" to={`${base}/ask`}>開始查詢</Link></>} />
+    <PageHeader eyebrow="Project overview" title={data.project.name} description={data.project.description || '在這裡掌握模型設定進度，接著開始圖譜探索或 AI 查詢。'} actions={<><Link className="button" to={`${base}/graph`}>探索圖譜</Link><Link className="button primary" to={`${base}/ask`}>開始查詢</Link></>} />
     <div className="metrics">{[['資料來源', data.source_count], ['資料類型', data.entity_count], ['資料關聯', data.relation_count], ['目前版本', data.latest_mapping_version ? `v${data.latest_mapping_version.version}` : '尚未發布']].map(([label, value]) => <div className="card metric" key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
     <div className="card-grid">
       <section className="card"><div className="row-between"><h3>設定進度</h3><Badge>{tasks.filter((item) => item.done).length} / 3 完成</Badge></div><ol className="step-list">{tasks.map((task, i) => <li key={task.title}><span className="step-number">{task.done ? '✓' : i + 1}</span><div style={{ flex: 1 }}><Link to={`${base}${task.path}`}>{task.title}</Link><div className="muted">{task.detail}</div></div></li>)}</ol></section>

@@ -15,7 +15,7 @@ export default function UserGuidePage() {
   const projects = useResource('/builder/projects');
   const [selected, setSelected] = useState('');
   const projectId = selected || projects.data?.projects?.[0]?.id;
-  return <main className="page"><PageHeader eyebrow="GETTING STARTED" title="使用教學" description="由你的資料定義領域。先連接來源，再建立共用模型，就能從圖譜與自然語言探索資料。" />
+  return <main className="page"><PageHeader eyebrow="Getting started" title="使用教學" description="由你的資料定義領域。先連接來源，再建立共用模型，就能從圖譜與自然語言探索資料。" />
     <div className="card-grid">{[
       ['01', '建立專案', '為你的資料範圍命名。不同專案各自管理來源、流程、資料模型與版本。'],
       ['02', '連接結構化來源', '連接資料庫或試算表，選擇資料表，定義資料類型與欄位。'],

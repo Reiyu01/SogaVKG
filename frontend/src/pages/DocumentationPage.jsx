@@ -127,7 +127,7 @@ export default function DocumentationPage() {
 
   if (!document) return <main className="page"><Notice error={error} /><Link to="/guide">回使用教學</Link></main>;
   return <main className="page document-page">
-    <PageHeader eyebrow="USER DOCUMENTATION" title={document.title} description="資料表設計與資料導入使用同一套主鍵和關係規則。" actions={<Link className="button" to="/guide">回使用教學</Link>} />
+    <PageHeader eyebrow="User documentation" title={document.title} description="資料表設計與資料導入使用同一套主鍵和關係規則。" actions={<Link className="button" to="/guide">回使用教學</Link>} />
     <Notice error={error} />
     {loading ? <Loading text="載入教學文件…" /> : <Markdown source={source} />}
   </main>;

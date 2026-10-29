@@ -64,7 +64,7 @@ export default function ModelWorkspace() {
   const relationTarget = mappings.find((item) => item.entity === relation?.target);
 
   return <div className="page">
-    <PageHeader eyebrow="DATA MODEL" title="資料模型" description="以共用模型管理資料類型、關聯與概念對齊，適用於你的任何資料領域。" actions={<Link className="button primary" to="?tab=configure">新增／連接資料</Link>} />
+    <PageHeader eyebrow="Data model" title="資料模型" description="以共用模型管理資料類型、關聯與概念對齊，適用於你的任何資料領域。" actions={<Link className="button primary" to="?tab=configure">新增／連接資料</Link>} />
     <nav className="sub-tabs" aria-label="資料模型功能">{tabs.map(([value, label]) => <Link key={value} className={tab === value ? 'active' : ''} to={`?tab=${value}`}>{label}</Link>)}{tab === 'configure' && <Link className="active" to="?tab=configure">來源與欄位設定</Link>}</nav>
     <Notice error={error || resource.error || sources.error} onRetry={resource.error || sources.error ? () => { resource.reload(); sources.reload(); } : undefined} /><Notice>{notice}</Notice>
     {tab === 'configure' ? <BuildPage key={projectId} projectId={projectId} initialSourceId={params.get('source_id')} /> : tab === 'identity' ? <IdentityMappingsPage /> : tab === 'versions' ? <MappingVersionsPage /> : resource.loading || sources.loading ? <Loading /> : <>

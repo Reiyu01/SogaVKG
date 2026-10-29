@@ -191,10 +191,10 @@ export default function DataImportPage() {
   }
 
   if (projects.loading) return <main className="page"><Loading /></main>;
-  if (!projectId) return <main className="page"><PageHeader eyebrow="DATA IMPORT" title="資料導入" description="先上傳表格，再檢查資料並預覽 AI 建議。" /><Empty title="目前沒有可使用的專案">請先建立專案或請管理者將你加入專案。</Empty></main>;
+  if (!projectId) return <main className="page"><PageHeader eyebrow="Data import" title="資料導入" description="先上傳表格，再檢查資料並預覽 AI 建議。" /><Empty title="目前沒有可使用的專案">請先建立專案或請管理者將你加入專案。</Empty></main>;
 
   return <main className="page data-import-page">
-    <PageHeader eyebrow="DATA IMPORT" title="資料導入" description="和 AI 一起整理資料，查看建議修改前後的差異。" actions={<Link className="button" to="/guide/docs/data-import">操作教學</Link>} />
+    <PageHeader eyebrow="Data import" title="資料導入" description="和 AI 一起整理資料，查看建議修改前後的差異。" actions={<Link className="button" to="/guide/docs/data-import">操作教學</Link>} />
     <section className="card">
       <h2>選擇資料來源</h2>
       <div className="form-grid">

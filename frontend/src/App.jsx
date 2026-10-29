@@ -25,19 +25,14 @@ function ProjectApiRedirect() {
 
 function RoutedApp() {
   const { user, loading } = useAuth();
-  if (loading) return <div className="loading-state">正在確認登入狀態…</div>;
+  if (loading) return <div className="loading-state startup-loading" role="status"><span className="spinner" />正在確認登入狀態…</div>;
   if (!user) return <LoginPage />;
   return (
-      <div
-        style={{
-          display: 'flex',
-          width: '100%',
-          height: '100%',
-        }}
-      >
+      <div className="app-shell">
+        <a className="skip-link" href="#main-content">跳至主要內容</a>
         <Sidebar />
 
-        <Routes>
+        <div className="app-routes" id="main-content" tabIndex="-1"><Routes>
           <Route path="/" element={<Navigate to="/projects" replace />} />
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/guide" element={<UserGuidePage />} />
@@ -61,7 +56,7 @@ function RoutedApp() {
             <Route path="api" element={<ProjectApiRedirect />} />
           </Route>
           <Route path="*" element={<Navigate to="/projects" replace />} />
-        </Routes>
+        </Routes></div>
       </div>
   );
 }

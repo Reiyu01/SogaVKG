@@ -42,7 +42,7 @@ export default function SourcesPage() {
       setChecks((current) => ({ ...current, [editing.id]: '' })); setEditing(null);
     });
   }
-  return <div className="page"><PageHeader eyebrow="DATA CONNECTIONS" title="資料來源" description="管理專案可用的資料來源。系統上傳檔保存在平台暫存區，外部來源則由平台唯讀連線。" actions={<Link className="button primary" to={`/projects/${projectId}/build?tab=configure`}>新增來源與模型</Link>} />
+  return <div className="page"><PageHeader eyebrow="Data sources" title="資料來源" description="管理專案可用的資料來源。系統上傳檔保存在平台暫存區，外部來源則由平台唯讀連線。" actions={<Link className="button primary" to={`/projects/${projectId}/build?tab=configure`}>新增來源與模型</Link>} />
     <Notice error={error || sources.error || mappings.error} onRetry={sources.error || mappings.error ? () => { sources.reload(); mappings.reload(); } : undefined} /><Notice>{notice}</Notice>
     {sources.loading ? <Loading /> : sources.data?.sources?.length ? <div className="card-grid">{sources.data.sources.map((source) => <article className="card" key={source.id}>
       <div className="row-between"><Badge>{source.source_type === 'uploaded_file' ? '系統上傳檔' : source.source_type === 'prepared_dataset' ? '整理資料集' : source.source_type}</Badge><Badge tone={source.active ? 'good' : ''}>{source.active ? '已啟用' : '已停用'}</Badge></div><h3 style={{ marginTop: 16 }}>{source.name}</h3>

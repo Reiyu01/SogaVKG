@@ -52,7 +52,7 @@ export default function ProjectApiKeysPage() {
 
   const endpoint = new URL(apiUrl(`/api/v1/projects/${encodeURIComponent(projectId)}/query`), window.location.origin).toString();
   return <div className="page">
-    <PageHeader eyebrow="API INTEGRATION" title="外部系統 API" description="選擇有權存取的專案，為外部服務建立專案限定的查詢憑證。Key 只會在建立時顯示一次。" />
+    <PageHeader eyebrow="API integration" title="外部系統 API" description="選擇有權存取的專案，為外部服務建立專案限定的查詢憑證。Key 只會在建立時顯示一次。" />
     <Notice error={error || projects.error || resource.error} onRetry={projects.error ? projects.reload : resource.error ? resource.reload : undefined} />
     <Notice>{notice}</Notice>
     <section className="card" style={{ marginBottom: 20 }}>

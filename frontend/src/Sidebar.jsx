@@ -3,28 +3,94 @@ import { NavLink, useLocation } from 'react-router-dom';
 import { useAuth } from './auth';
 import { useResource } from './api';
 
+const sections = [
+  { title: '工作空間', items: [
+    { to: '/projects', label: '專案列表', icon: 'projects' },
+    { to: '/data-import', label: '資料導入', icon: 'import' },
+  ] },
+  { title: '整合與管理', items: [
+    { to: '/notifications', label: '通知', icon: 'notifications' },
+    { to: '/automation', label: '自動化流程', icon: 'automation' },
+    { to: '/api', label: 'API 整合', icon: 'api' },
+    { to: '/guide', label: '使用教學', icon: 'guide' },
+  ] },
+];
+
+function Icon({ name }) {
+  const paths = {
+    projects: <><rect x="3.5" y="3.5" width="7" height="7" rx="1.5" /><rect x="13.5" y="3.5" width="7" height="7" rx="1.5" /><rect x="3.5" y="13.5" width="7" height="7" rx="1.5" /><rect x="13.5" y="13.5" width="7" height="7" rx="1.5" /></>,
+    import: <><path d="M12 15V3m0 0L7.5 7.5M12 3l4.5 4.5" /><path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" /></>,
+    notifications: <><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /><path d="M10 21h4" /></>,
+    automation: <><circle cx="6" cy="5" r="2" /><circle cx="18" cy="19" r="2" /><circle cx="18" cy="5" r="2" /><path d="M8 5h5a5 5 0 0 1 5 5v7" /><path d="M6 7v10a2 2 0 0 0 2 2h8" /></>,
+    api: <><path d="M8 8 4 12l4 4M16 8l4 4-4 4M14 5l-4 14" /></>,
+    guide: <><circle cx="12" cy="12" r="9" /><path d="M9.6 9a2.5 2.5 0 1 1 4.2 1.8c-1.1 1-1.8 1.3-1.8 3" /><path d="M12 17.5h.01" /></>,
+    admin: <><path d="M12 3 14 5.2l3-.2.8 2.9 2.5 1.6-1 2.8 1 2.8-2.5 1.6-.8 2.9-3-.2L12 22l-2-2.2-3 .2-.8-2.9-2.5-1.6 1-2.8-1-2.8 2.5-1.6L7 5l3 .2L12 3Z" /><circle cx="12" cy="12" r="3" /></>,
+    menu: <><path d="M4 7h16M4 12h16M4 17h16" /></>,
+    collapse: <><path d="m14 6-6 6 6 6" /><path d="M4 4v16" /></>,
+    expand: <><path d="m10 6 6 6-6 6" /><path d="M20 4v16" /></>,
+    logout: <><path d="M10 17l5-5-5-5M15 12H3" /><path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6" /></>,
+    close: <><path d="m6 6 12 12M18 6 6 18" /></>,
+  };
+  return <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
+}
+
 export default function Sidebar() {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return localStorage.getItem('sogavkg:sidebar-collapsed') === 'true'; } catch { return false; }
+  });
+  const [mobileOpen, setMobileOpen] = useState(false);
   const { user, logout } = useAuth();
   const location = useLocation();
   const notifications = useResource('/notifications?limit=1');
-  useEffect(() => { notifications.reload(); }, [location.pathname, notifications.reload]);
+  useEffect(() => { notifications.reload(); setMobileOpen(false); }, [location.pathname, notifications.reload]);
+  useEffect(() => {
+    if (!mobileOpen) return undefined;
+    const closeOnEscape = (event) => { if (event.key === 'Escape') setMobileOpen(false); };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [mobileOpen]);
   useEffect(() => {
     const refresh = () => notifications.reload();
     window.addEventListener('sogavkg-notifications-updated', refresh);
     const timer = window.setInterval(notifications.reload, 30000);
     return () => { window.clearInterval(timer); window.removeEventListener('sogavkg-notifications-updated', refresh); };
   }, [notifications.reload]);
+  useEffect(() => {
+    try { localStorage.setItem('sogavkg:sidebar-collapsed', String(collapsed)); } catch { /* Keep navigation usable without storage. */ }
+  }, [collapsed]);
+
   const unreadCount = notifications.data?.unread_count || 0;
-  return <aside className={`sidebar ${collapsed ? 'collapsed' : ''}`} aria-label="全域導覽">
-    <div className="brand"><span className="brand-icon" aria-hidden="true">◇</span>{!collapsed && <span className="brand-name">Soga Knowledge</span>}</div>
-    <NavLink to="/projects" title="專案列表"><span aria-hidden="true">▦</span>{!collapsed && <span className="nav-label">專案列表</span>}</NavLink>
-    <NavLink to="/data-import" title="資料導入"><span aria-hidden="true">⇧</span>{!collapsed && <span className="nav-label">資料導入</span>}</NavLink>
-    <NavLink to="/notifications" title={`通知${unreadCount ? `（${unreadCount} 則未讀）` : ''}`}><span aria-hidden="true">♧</span>{!collapsed && <span className="nav-label">通知</span>}{unreadCount > 0 && <span className="sidebar-notification-count">{unreadCount > 99 ? '99+' : unreadCount}</span>}</NavLink>
-    <NavLink to="/automation" title="自動化 Flow"><span aria-hidden="true">⑂</span>{!collapsed && <span className="nav-label">自動化 Flow</span>}</NavLink>
-    <NavLink to="/api" title="API 整合"><span aria-hidden="true">⌘</span>{!collapsed && <span className="nav-label">API 整合</span>}</NavLink>
-    <NavLink to="/guide" title="使用教學"><span aria-hidden="true">?</span>{!collapsed && <span className="nav-label">使用教學</span>}</NavLink>
-    {user?.role === 'admin' && <NavLink to="/admin" title="管理者控制台"><span aria-hidden="true">⚙</span>{!collapsed && <span className="nav-label">管理者</span>}</NavLink>}
-    <div className="sidebar-footer"><button aria-label={collapsed ? '展開側欄' : '收合側欄'} onClick={() => setCollapsed(!collapsed)}>{collapsed ? '→' : '←'}</button>{!collapsed && <><small style={{ display: 'block', marginTop: 16 }}>{user?.display_name} · {user?.role === 'admin' ? '管理者' : '使用者'}</small><button style={{ marginTop: 8 }} onClick={logout}>登出</button></>}</div>
-  </aside>;
+  const initials = (user?.display_name || user?.email || 'U').trim().slice(0, 1).toLocaleUpperCase();
+  const navLink = ({ to, label, icon }) => <NavLink key={to} to={to} end={to === '/projects'} title={label} aria-label={label} onClick={() => setMobileOpen(false)}>
+    <Icon name={icon} /><span className="nav-label">{label}</span>
+    {to === '/notifications' && unreadCount > 0 && <span className="sidebar-notification-count">{unreadCount > 99 ? '99+' : unreadCount}</span>}
+  </NavLink>;
+
+  return <>
+    <header className="mobile-topbar">
+      <NavLink to="/projects" className="mobile-brand"><span className="brand-icon" aria-hidden="true">S</span><span>SogaVKG</span></NavLink>
+      <button className="mobile-menu-button" aria-label={mobileOpen ? '關閉導覽' : '開啟導覽'} aria-expanded={mobileOpen} onClick={() => setMobileOpen(!mobileOpen)}><Icon name={mobileOpen ? 'close' : 'menu'} /></button>
+    </header>
+    {mobileOpen && <button className="sidebar-backdrop" aria-label="關閉導覽" onClick={() => setMobileOpen(false)} />}
+    <aside className={`sidebar ${collapsed ? 'collapsed' : ''} ${mobileOpen ? 'mobile-open' : ''}`} aria-label="全域導覽">
+      <NavLink to="/projects" className="brand" title="SogaVKG 專案首頁" onClick={() => setMobileOpen(false)}>
+        <span className="brand-icon" aria-hidden="true">S</span>{(!collapsed || mobileOpen) && <span className="brand-name">SogaVKG<span>知識工作空間</span></span>}
+      </NavLink>
+      <nav className="sidebar-nav">
+        {sections.map((section) => <div className="sidebar-section" key={section.title}>
+          {(!collapsed || mobileOpen) && <div className="sidebar-section-title">{section.title}</div>}
+          {section.items.map(navLink)}
+        </div>)}
+        {user?.role === 'admin' && <div className="sidebar-section">
+          {(!collapsed || mobileOpen) && <div className="sidebar-section-title">系統</div>}
+          {navLink({ to: '/admin', label: '管理者控制台', icon: 'admin' })}
+        </div>}
+      </nav>
+      <div className="sidebar-footer">
+        <div className="sidebar-user"><span className="sidebar-avatar">{initials}</span>{(!collapsed || mobileOpen) && <span className="sidebar-user-info"><strong>{user?.display_name || user?.email}</strong><small>{user?.role === 'admin' ? '管理者' : '使用者'}</small></span>}</div>
+        <button className="sidebar-logout" onClick={logout} title="登出"><Icon name="logout" />{(!collapsed || mobileOpen) && <span>登出</span>}</button>
+        <button className="sidebar-toggle" aria-label={collapsed ? '展開側欄' : '收合側欄'} title={collapsed ? '展開側欄' : '收合側欄'} onClick={() => setCollapsed(!collapsed)}><Icon name={collapsed ? 'expand' : 'collapse'} />{!collapsed && <span>收合選單</span>}</button>
+      </div>
+    </aside>
+  </>;
 }
