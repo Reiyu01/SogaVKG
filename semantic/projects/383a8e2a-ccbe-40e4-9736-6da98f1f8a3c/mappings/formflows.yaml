@@ -1,0 +1,31 @@
+project_id: 383a8e2a-ccbe-40e4-9736-6da98f1f8a3c
+entity: FormFlows
+label: form_flows
+source:
+  node_label: FormFlows
+ingestion:
+  source_type: postgresql
+  source_table: form_flows
+  primary_key: id
+  source_id: d37c9ce4-2cae-4d3d-af4a-47fcc7c5a8da
+properties:
+  id:
+    column: id
+    type: number
+  form_id:
+    column: form_id
+    type: string
+  status:
+    column: status
+    type: string
+  created_at:
+    column: created_at
+    type: string
+  updated_at:
+    column: updated_at
+    type: string
+  contact_person:
+    column: contact_person
+    type: string
+display_property: null
+relations: {}

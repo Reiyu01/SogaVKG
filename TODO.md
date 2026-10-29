@@ -160,6 +160,35 @@
   - [x] Apply the same searchable-field allowlist to graph and instance-list search; do not fall back to searching every property when no searchable fields are configured.
   - [ ] Start with type-aware matching (text contains; numeric/date/identifier exact matching) and revisit explicit per-field modes if range or richer search behavior is needed.
 
+## AI query filter reliability and source reads
+
+目前 AI 查詢使用 ReAct 工具 `search_records`、`count_records`。`search_records` 接受 Mapping 語意欄位上的 filters，但 filter 結構尚未充分型別化；模型可能輸出 `$in` 或 `{欄位: 值}` 等其他格式。錯誤重試後也可能改用空 filters，形成無條件查詢。Google Sheets adapter 即使收到正確 filters，仍可能先讀完整工作表，再於平台內篩選。以下事項分別處理模型工具契約、查詢意圖、診斷能力與來源讀取成本。
+
+1. **固定 filter 結構與運算子**
+   - **問題：** `filters` 目前是寬鬆的 `list[dict]`；模型可能輸出 `{"功能":{"$in":[...]}}` 或 `{"項目":"課程管理"}`，但後端要求 `field`、`operator`、`value`。
+   - **處理：** 在 `backend/app/services/nl_query_graph.py` 定義明確的 filter 輸入模型／JSON Schema。每個條件必須有 `field`、`operator`、`value`；`operator` 僅接受平台支援的 `=`, `!=`, `IN`, `LIKE`, `>`, `>=`, `<`, `<=`。`field` 使用 Mapping 中的語意 property 名稱，再由既有 Mapping 驗證轉成來源欄位。明確描述多個 filters 為 AND，`IN` 為同欄位符合任一列值。
+   - **驗收：** 工具 schema 顯示 filter 必填欄位及合法運算子；格式錯誤或欄位不在 Mapping 時回傳可理解的驗證錯誤，不會被當成成功查詢。
+
+2. **分離條件搜尋與無條件列出，防止清空條件退回查詢**
+   - **問題：** `search_records(filters=[])` 是有效請求。模型在 filter 格式錯誤後可能刪除條件並成功讀取未篩選資料。
+   - **處理：** `search_records` 改為必須至少包含一項 filter；新增受限的 `list_records`，只在使用者明確要求瀏覽／列出資料時使用，預設最多回傳 20 筆並支援欄位投影及分頁。`count_records` 維持專責計數，可接受零項或多項條件。搜尋錯誤只回傳修正指引，不自動清空 filters 或改呼叫 `list_records`。
+   - **驗收：** 空 filters 的 `search_records` 在工具輸入驗證階段即被拒絕；有條件搜尋的格式錯誤不會產生無條件資料列結果；明確列出資料仍可取得有上限的頁面結果。
+
+3. **補足 LLM 查詢意圖及 filter 使用指引**
+   - **問題：** system prompt 和工具說明未明確要求模型將使用者提到的名稱、編號、狀態、日期等條件轉成 filters，也未清楚指示何時列出資料或計數。
+   - **處理：** 更新工具 docstring 與 system prompt：問題包含條件時使用 `search_records` 並保留所有條件；只有使用者明確要求瀏覽／列出資料時使用 `list_records`；總筆數問題使用 `count_records`；格式錯誤時應依驗證訊息修正格式，不得刪除條件。提供正確 JSON 範例，說明 AND 與 IN 語意，並提醒只選回答所需的欄位。避免在使用者沒有指定功能清單時自行加上過度限制的 `IN` 條件。
+   - **驗收：** 對明確條件問題，工具輸入包含相應 filters；一般列出問題不被強制套用虛構條件；計數問題使用計數工具而非撈取資料列。
+
+4. **補足查詢診斷與 filter 執行紀錄**
+   - **問題：** 單看工具呼叫或最終答案不易區分模型未提供條件、filter 格式錯誤、Mapping 欄位驗證失敗、來源執行錯誤或查無資料。
+   - **處理：** 在查詢 trace／技術細節中記錄工具名稱、原始 filters、正規化後的語意欄位／運算子／值、選取欄位、來源、結果筆數及錯誤。敏感值依現有稽核政策遮罩；不可記錄憑證或 API 金鑰。保留每次重試的工具呼叫，清楚標示失敗與成功結果。
+   - **驗收：** 查詢細節能指出每次呼叫的條件是否成功解析及套用、回傳幾筆，以及錯誤發生於驗證或來源讀取階段；不洩漏來源憑證或敏感金鑰。
+
+5. **降低 Google Sheets 篩選時的來源讀取量**
+   - **問題：** Google Sheets `query_rows` 目前沿用通用 adapter 行為，先讀取整張工作表再於平台內套用 filters；因此即使 LLM 條件正確，仍可能產生大量來源讀取與延遲。SQLite／PostgreSQL 則可將條件下推至資料庫。
+   - **處理：** 在 `backend/app/adapters/google_sheets_source_adapter.py` 為查詢實作欄位投影：只讀取回傳欄位與 filter 欄位，再於平台內篩選、分頁；維持 Mapping 欄位驗證、結果筆數上限及快取。記錄每次實際讀取的工作表、欄位、列數、耗時及快取命中狀態。若來源資料規模仍使整欄掃描不適用，再另行設計同步至本機資料庫的讀取模型及新鮮度政策；Google Sheets 本身不提供與 SQL 相同的任意條件查詢下推。
+   - **驗收：** Sheets 查詢不再下載與查詢無關的欄位；篩選結果與目前語意一致；來源讀取量與快取情形可觀測；大資料量讀取模型另有明確同步與資料新鮮度規則。
+
 
 ## Project model
 

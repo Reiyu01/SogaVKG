@@ -1,0 +1,43 @@
+project_id: 383a8e2a-ccbe-40e4-9736-6da98f1f8a3c
+entity: FindMy
+label: FindMy
+source:
+  node_label: FindMy
+ingestion:
+  source_type: postgresql
+  source_table: FindMy
+  primary_key: ID
+  source_id: d37c9ce4-2cae-4d3d-af4a-47fcc7c5a8da
+properties:
+  ID:
+    column: ID
+    type: number
+  major:
+    column: major
+    type: string
+  owner:
+    column: owner
+    type: string
+  ble_mac:
+    column: ble_mac
+    type: string
+  longitude:
+    column: longitude
+    type: number
+  latitude:
+    column: latitude
+    type: number
+  timestamp:
+    column: timestamp
+    type: string
+  created_at:
+    column: created_at
+    type: string
+  uid:
+    column: uid
+    type: string
+  location:
+    column: location
+    type: string
+display_property: null
+relations: {}
