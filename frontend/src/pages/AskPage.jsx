@@ -4,6 +4,7 @@ import { Badge, Empty, Loading, PageHeader } from '../ui';
 import { authenticatedFetch, useResource } from '../api';
 import { apiUrl } from '../config';
 import { suggestedQuestions } from '../modelInsights';
+import Markdown from '../ui/Markdown';
 
 const cellText = (value) => value == null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value);
 const memoryKey = (projectId) => `sogavkg:ask-memory:${projectId}`;
@@ -51,7 +52,7 @@ function Answer({ item }) {
   return <>
     <Badge tone={item.error || partial || data?.success === false ? 'warning' : 'good'}>{status}</Badge>
     {(item.error || data?.error) && <p role="alert" style={{ color: '#b42318', marginTop: 12 }}>{item.error || data.error}</p>}
-    {data?.reply && <p style={{ whiteSpace: 'pre-wrap', marginTop: 12 }}>{data.reply}</p>}
+    {data?.reply && <Markdown source={data.reply} className="chat-answer-markdown markdown-body" />}
     {data?.notice && <p className="muted">{data.notice}</p>}
     {partial && <p className="muted">以下為最後成功步驟的資料，可能尚未回答原始問題。</p>}
     {data?.result && (aggregation?.operation === 'row_count' ? <div className="card metric" style={{ marginTop: 14 }}><span>{aggregation.exact ? '符合條件的資料總筆數（精確）' : '符合條件的資料筆數'}</span><strong>{aggregation.value}</strong></div> : <><small>{aggregation?.operation === 'group_count' ? `已統計 ${data.result.count ?? rows.length} 筆來源資料` : `目前結果 ${data.result.count ?? rows.length} 筆`}</small>{rows.length ? <div className="table-scroll" style={{ marginTop: 10 }}><table><thead><tr>{fields.map((field) => <th key={field}>{field === 'related_count' ? '關聯資料筆數' : field}</th>)}</tr></thead><tbody>{rows.map((row, i) => <tr key={i}>{fields.map((field) => <td key={field}>{cellText(row[field])}</td>)}</tr>)}</tbody></table></div> : <p className="muted">此步驟沒有符合的資料，可確認搜尋名稱或調整條件。</p>}</>)}

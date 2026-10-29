@@ -291,9 +291,6 @@ async def auth_scope_middleware(request: Request, call_next):
             project_id = body.get("project_id") if isinstance(body, dict) else None
         except (ValueError, TypeError):
             project_id = None
-        async def receive():
-            return {"type": "http.request", "body": raw_body, "more_body": False}
-        request._receive = receive
     source_match = re.search(r"/sources/([^/]+)", path)
     if not project_id and source_match:
         source = state.get_source(source_match.group(1))
