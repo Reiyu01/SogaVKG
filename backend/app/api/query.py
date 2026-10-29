@@ -109,6 +109,25 @@ def get_nl_graph(project_id: str) -> NLQueryGraph:
     )
 
 
+def _audit_query_plan(response: dict[str, Any]) -> dict[str, Any]:
+    """Keep filter structure in durable audit history without storing values."""
+    translated = response.get("translated_query")
+    if not isinstance(translated, dict):
+        return {}
+    plan = json.loads(json.dumps(translated, ensure_ascii=False, default=str))
+    for call in plan.get("tool_calls", []):
+        if not isinstance(call, dict):
+            continue
+        for key in ("filters", "normalized_filters"):
+            filters = call.get(key)
+            if not isinstance(filters, list):
+                continue
+            for item in filters:
+                if isinstance(item, dict) and "value" in item:
+                    item["value"] = "[redacted]"
+    return plan
+
+
 def audit_query(project_id: str, query_kind: str, started: float, response: dict, plan: dict | None = None) -> None:
     result = response.get("result")
     if not isinstance(result, dict):
@@ -121,7 +140,7 @@ def audit_query(project_id: str, query_kind: str, started: float, response: dict
         "project_id": project_id, "query_kind": query_kind,
         "mapping_version_id": latest_version["id"] if latest_version else None,
         "sources": lineage.get("entities", []),
-        "plan": plan or response.get("translated_query", {}),
+        "plan": plan if plan is not None else _audit_query_plan(response),
         "result_count": result.get("count"),
         "duration_ms": round((monotonic() - started) * 1000),
         "error": response.get("error"),

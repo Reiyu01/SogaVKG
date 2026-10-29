@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from decimal import Decimal, InvalidOperation
@@ -13,7 +14,9 @@ from threading import Lock
 from typing import Any
 from urllib.parse import quote
 
-from app.adapters.source_adapter import SourceAdapter
+from app.adapters.source_adapter import SourceAdapter, _matches_source_filter
+
+logger = logging.getLogger(__name__)
 
 
 class GoogleSheetsSourceAdapter(SourceAdapter):
@@ -26,6 +29,7 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
     _snapshot_cache: dict[tuple[str, str], tuple[float, dict[str, tuple[list[str], list[dict[str, Any]]]]]] = {}
     _header_cache: dict[tuple[str, str], tuple[float, dict[str, list[str]]]] = {}
     _excel_cache: dict[tuple[str, str], tuple[float, dict[str, tuple[list[str], list[dict[str, Any]]]]]] = {}
+    _query_snapshot_cache: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]]]] = {}
     _snapshot_lock = Lock()
 
     def __init__(self, config: dict[str, Any], spreadsheet: Any | None = None):
@@ -37,6 +41,9 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         self._schema: dict[str, Any] | None = None
         self._tables: dict[str, tuple[list[str], list[dict[str, Any]]]] = {}
         self._headers: dict[str, list[str]] = {}
+        self._worksheets: dict[str, Any] = {}
+        self._last_header_cache_hit = False
+        self.last_query_metrics: dict[str, Any] | None = None
 
     def _cache_key(self) -> tuple[str, str]:
         return (self.config["spreadsheet_id"], self.config.get("credential_ref", ""))
@@ -166,7 +173,9 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
     def _worksheet(self, table: str):
         if self._excel_file:
             raise KeyError(table)
-        return self.spreadsheet.worksheet(table)
+        if table not in self._worksheets:
+            self._worksheets[table] = self.spreadsheet.worksheet(table)
+        return self._worksheets[table]
 
     @staticmethod
     def _is_rate_limited(error: Exception) -> bool:
@@ -185,6 +194,192 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
                         raise ValueError("Google Sheets 讀取額度暫時用盡；請稍候約一分鐘後重試。") from error
                     raise
                 time.sleep(2 ** attempt)
+
+    @staticmethod
+    def _column_label(index: int) -> str:
+        from gspread.utils import rowcol_to_a1
+
+        return "".join(character for character in rowcol_to_a1(1, index) if character.isalpha())
+
+    def _read_projected_rows(
+        self,
+        table: str,
+        columns: set[str],
+        start_row: int,
+        end_row: int,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Read only requested columns in one Sheets batchGet call and cache that projection."""
+        headers = self._load_headers(table)
+        available = set(headers)
+        if not columns or not columns <= available:
+            raise ValueError(f"Unknown or empty query projection: {sorted(columns - available)}")
+
+        started = time.perf_counter()
+        if self._excel_file:
+            source_rows = self._excel_tables[table][1]
+            source_rows = source_rows[start_row - 2:end_row - 1]
+            rows = [{column: row.get(column) for column in columns} for row in source_rows]
+            metrics = {
+                "read_mode": "cached_excel_snapshot", "cache_hit": True,
+                "read_requests": 0, "columns": sorted(columns), "rows_read": 0,
+                "rows_scanned": len(rows), "cells_read": 0,
+                "duration_ms": round((time.perf_counter() - started) * 1000),
+            }
+            return rows, metrics
+
+        self._restore_snapshot()
+        if table in self._tables:
+            source_rows = self._tables[table][1]
+            source_rows = source_rows[start_row - 2:end_row - 1]
+            rows = [{column: row.get(column) for column in columns} for row in source_rows]
+            metrics = {
+                "read_mode": "full_snapshot_cache", "cache_hit": True,
+                "read_requests": 0, "columns": sorted(columns), "rows_read": 0,
+                "rows_scanned": len(rows), "cells_read": 0,
+                "duration_ms": round((time.perf_counter() - started) * 1000),
+            }
+            return rows, metrics
+
+        if not self._injected_spreadsheet:
+            cache_key = (*self._cache_key(), table, tuple(sorted(columns)), start_row, end_row)
+            with self._snapshot_lock:
+                cached = self._query_snapshot_cache.get(cache_key)
+                if cached and cached[0] > time.monotonic():
+                    rows = [dict(row) for row in cached[1]]
+                    metrics = {
+                        "read_mode": "projected_snapshot_cache", "cache_hit": True,
+                        "read_requests": int(not self._last_header_cache_hit), "columns": sorted(columns), "rows_read": 0,
+                        "rows_scanned": len(rows), "cells_read": 0,
+                        "duration_ms": round((time.perf_counter() - started) * 1000),
+                    }
+                    return rows, metrics
+
+        if end_row < start_row:
+            rows = []
+            cells_read = 0
+        else:
+            from gspread.utils import numericise
+
+            worksheet = self._worksheet(table)
+            indexes = {header: headers.index(header) + 1 for header in columns}
+            ranges = [
+                f"{self._column_label(indexes[column])}{start_row}:{self._column_label(indexes[column])}{end_row}"
+                for column in sorted(columns)
+            ]
+            try:
+                value_ranges = self._read_with_retry(
+                    lambda: worksheet.batch_get(ranges, value_render_option="FORMATTED_VALUE")
+                )
+            except Exception as error:
+                raise ValueError(f"工作表「{table}」查詢讀取失敗：{error}") from error
+
+            column_values = [list(value_ranges[index]) if index < len(value_ranges) else [] for index in range(len(ranges))]
+            rows_read = max((len(values) for values in column_values), default=0)
+            cells_read = sum(len(values) for values in column_values)
+            rows = []
+            ordered_columns = sorted(columns)
+            for row_index in range(rows_read):
+                row = {}
+                for column, values in zip(ordered_columns, column_values):
+                    cell = values[row_index][0] if row_index < len(values) and values[row_index] else ""
+                    row[column] = numericise(cell, default_blank="")
+                rows.append(row)
+
+        metrics = {
+            "read_mode": "projected_sheet_ranges", "cache_hit": False,
+            "read_requests": int(not self._last_header_cache_hit) + int(end_row >= start_row),
+            "columns": sorted(columns), "rows_read": len(rows),
+            "rows_scanned": len(rows), "cells_read": cells_read,
+        }
+        if not self._injected_spreadsheet and end_row >= start_row:
+            with self._snapshot_lock:
+                expired = [key for key, value in self._query_snapshot_cache.items() if value[0] <= time.monotonic()]
+                for key in expired:
+                    self._query_snapshot_cache.pop(key, None)
+                self._query_snapshot_cache[cache_key] = (
+                    time.monotonic() + self._snapshot_ttl_seconds,
+                    [dict(row) for row in rows],
+                )
+        metrics["duration_ms"] = round((time.perf_counter() - started) * 1000)
+        return rows, metrics
+
+    def query_rows(
+        self,
+        table: str,
+        *,
+        columns: set[str],
+        filters: list[dict[str, Any]] | None = None,
+        order_by: tuple[str, str] | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        query_started = time.perf_counter()
+        headers = self._load_headers(table)
+        header_read_requests = int(not self._last_header_cache_hit)
+        available = set(headers)
+        requested = set(columns) | {item["column"] for item in (filters or [])}
+        if order_by:
+            requested.add(order_by[0])
+        if not columns or not requested <= available or limit < 1 or offset < 0:
+            raise ValueError("Invalid query projection, filter, order, limit, or offset")
+        if order_by and order_by[1] not in {"ASC", "DESC"}:
+            raise ValueError("Order direction must be ASC or DESC")
+
+        # Unfiltered listing can read just the requested page. A filtered search
+        # must scan the relevant columns because Sheets has no SQL WHERE pushdown.
+        page_only = not filters and not order_by
+        start_row = 2 + offset if page_only else 2
+        last_row = len(self._excel_tables[table][1]) + 1 if self._excel_file else self._worksheet(table).row_count
+        end_row = min(last_row, start_row + limit - 1) if page_only else last_row
+        rows, metrics = self._read_projected_rows(table, requested, start_row, end_row)
+        metrics["read_requests"] += header_read_requests
+        for item in filters or []:
+            rows = [row for row in rows if _matches_source_filter(row.get(item["column"]), item["operator"], item.get("value"))]
+        if order_by:
+            column, direction = order_by
+            rows.sort(key=lambda row: (row.get(column) is None, row.get(column)), reverse=direction == "DESC")
+        page = rows[:limit] if page_only else rows[offset:offset + limit]
+        result = [{column: row.get(column) for column in columns} for row in page]
+        metrics.update({
+            "table": table, "filters": len(filters or []), "rows_returned": len(result),
+            "offset": offset, "limit": limit,
+            "duration_ms": round((time.perf_counter() - query_started) * 1000),
+        })
+        self.last_query_metrics = metrics
+        logger.info(
+            "Google Sheets query worksheet=%s columns=%d rows_read=%d cells_read=%d cache_hit=%s requests=%d duration_ms=%d",
+            table, len(requested), metrics["rows_read"], metrics["cells_read"], metrics["cache_hit"], metrics["read_requests"], self.last_query_metrics["duration_ms"],
+        )
+        return result
+
+    def count_rows(
+        self,
+        table: str,
+        *,
+        primary_key: str,
+        filters: list[dict[str, Any]] | None = None,
+        key_column: str | None = None,
+        keys: set[Any] | None = None,
+    ) -> int:
+        query_started = time.perf_counter()
+        requested = {primary_key} | {item["column"] for item in (filters or [])}
+        last_row = len(self._excel_tables[table][1]) + 1 if self._excel_file else self._worksheet(table).row_count
+        rows, metrics = self._read_projected_rows(table, requested, 2, last_row)
+        if key_column is not None and keys is not None:
+            rows = [row for row in rows if row.get(key_column) in keys]
+        rows = [row for row in rows if row.get(primary_key) is not None and str(row[primary_key]).strip()]
+        for item in filters or []:
+            rows = [row for row in rows if _matches_source_filter(row.get(item["column"]), item["operator"], item.get("value"))]
+        self.last_query_metrics = {
+            **metrics, "table": table, "filters": len(filters or []), "rows_returned": 0,
+            "matched_count": len(rows), "operation": "count",
+            "duration_ms": round((time.perf_counter() - query_started) * 1000),
+        }
+        logger.info(
+            "Google Sheets count worksheet=%s columns=%d rows_read=%d cells_read=%d cache_hit=%s requests=%d duration_ms=%d",
+            table, len(requested), metrics["rows_read"], metrics["cells_read"], metrics["cache_hit"], metrics["read_requests"], self.last_query_metrics["duration_ms"],
+        )
+        return len(rows)
 
     def _load_table(self, table: str) -> tuple[list[str], list[dict[str, Any]]]:
         if table in self._tables:
@@ -211,21 +406,26 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
 
     def _load_headers(self, table: str) -> list[str]:
         if table in self._headers:
+            self._last_header_cache_hit = True
             return self._headers[table]
         self._restore_snapshot()
         if table in self._tables:
+            self._last_header_cache_hit = True
             return self._tables[table][0]
         if self._excel_file:
             if table not in self._excel_tables:
                 raise KeyError(table)
             self._headers[table] = self._excel_tables[table][0]
+            self._last_header_cache_hit = True
             return self._headers[table]
         cache_key = self._cache_key()
         with self._snapshot_lock:
             cached = self._header_cache.get(cache_key)
             if cached and cached[0] > time.monotonic() and table in cached[1]:
                 self._headers[table] = cached[1][table]
+                self._last_header_cache_hit = True
                 return self._headers[table]
+        self._last_header_cache_hit = False
         worksheet = self._worksheet(table)
         headers = [str(value) if value is not None else "" for value in self._read_with_retry(lambda: worksheet.row_values(1))]
         while headers and not headers[-1].strip():

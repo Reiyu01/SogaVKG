@@ -301,13 +301,15 @@ class TransformingSourceAdapter(SourceAdapter):
         self.source_type = adapter.source_type
         self.supports_updates = adapter.supports_updates
 
-    def _transform(self, table: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _transform(self, table: str, rows: list[dict[str, Any]], only_columns: set[str] | None = None) -> list[dict[str, Any]]:
         rules = self.transformations.get(table, [])
         result = []
         for source_row in rows:
             row = dict(source_row)
             for item in rules:
                 column, operation = item.get("column"), item.get("operation")
+                if only_columns is not None and column not in only_columns:
+                    continue
                 if column not in row:
                     raise ValueError(f"Unknown source column for saved transformation: {column!r}")
                 value = row[column]
@@ -332,6 +334,35 @@ class TransformingSourceAdapter(SourceAdapter):
 
     def read_rows(self, table: str) -> list[dict[str, Any]]:
         return self._transform(table, self.adapter.read_rows(table))
+
+    @property
+    def last_query_metrics(self) -> dict[str, Any] | None:
+        return getattr(self.adapter, "last_query_metrics", None)
+
+    def query_rows(self, table: str, *, columns: set[str], filters: list[dict[str, Any]] | None = None,
+                   order_by: tuple[str, str] | None = None, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+        filters = filters or []
+        requested = set(columns) | {item["column"] for item in filters}
+        if order_by:
+            requested.add(order_by[0])
+        transformed_columns = {item.get("column") for item in self.transformations.get(table, [])}
+        if transformed_columns & requested:
+            # A filter/order on a transformed value must run after cleanup to
+            # preserve query semantics, so use the full-row safe fallback.
+            if hasattr(self.adapter, "last_query_metrics"):
+                self.adapter.last_query_metrics = None
+            return SourceAdapter.query_rows(
+                self, table, columns=columns, filters=filters,
+                order_by=order_by, limit=limit, offset=offset,
+            )
+
+        fetch_columns = set(columns)
+        rows = self.adapter.query_rows(
+            table, columns=fetch_columns, filters=filters,
+            order_by=order_by, limit=limit, offset=offset,
+        )
+        transformed = self._transform(table, rows, only_columns=fetch_columns)
+        return [{column: row.get(column) for column in columns} for row in transformed]
 
     def fetch_rows(self, table: str, *, columns: set[str] | None = None, key_column: str | None = None, keys: set[Any] | None = None, limit: int = 500) -> list[dict[str, Any]]:
         rules = self.transformations.get(table, [])
