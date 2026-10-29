@@ -20,7 +20,7 @@ class PostgreSQLSourceAdapter(SourceAdapter):
         credential_ref = self.config.get("credential_ref")
         password = self.config.get("password") or os.getenv(credential_ref or "")
         if not password:
-            raise ValueError("PostgreSQL requires a development password or credential_ref naming an environment variable")
+            raise ValueError("PostgreSQL source has no saved password; enter it in the source settings or configure a credential_ref environment variable")
         engine = postgres_engine(
             str(self.config["host"]), int(self.config.get("port", 5432)), str(self.config["database"]),
             str(self.config["username"]), password,
@@ -36,7 +36,7 @@ class PostgreSQLSourceAdapter(SourceAdapter):
         credential_ref = self.config.get("credential_ref")
         password = self.config.get("password") or os.getenv(credential_ref or "")
         if not password:
-            raise ValueError("PostgreSQL requires a development password or credential_ref naming an environment variable")
+            raise ValueError("PostgreSQL source has no saved password; enter it in the source settings or configure a credential_ref environment variable")
         return psycopg.connect(host=self.config["host"], port=self.config.get("port", 5432), dbname=self.config["database"], user=self.config["username"], password=password, row_factory=dict_row)
 
     def inspect_schema(self) -> dict[str, Any]:
@@ -87,7 +87,7 @@ class PostgreSQLSourceAdapter(SourceAdapter):
             credential_ref = self.config.get("credential_ref")
             password = self.config.get("password") or os.getenv(credential_ref or "")
             if not password:
-                raise ValueError("PostgreSQL requires a development password or credential_ref naming an environment variable")
+                raise ValueError("PostgreSQL source has no saved password; enter it in the source settings or configure a credential_ref environment variable")
             engine = postgres_engine(
                 str(self.config["host"]), int(self.config.get("port", 5432)), str(self.config["database"]),
                 str(self.config["username"]), password,

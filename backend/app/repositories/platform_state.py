@@ -57,6 +57,14 @@ class PlatformStateRepository:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS source_credentials (
+                    source_id TEXT NOT NULL,
+                    project_id TEXT NOT NULL,
+                    credential_type TEXT NOT NULL,
+                    encrypted_value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (source_id, credential_type)
+                );
                 CREATE TABLE IF NOT EXISTS ingestion_jobs (
                     id TEXT PRIMARY KEY,
                     project_id TEXT,
@@ -987,8 +995,50 @@ class PlatformStateRepository:
             )
         return self.get_source(source["id"])  # type: ignore[return-value]
 
+    def save_source_credential(self, source_id: str, project_id: str, credential_type: str, encrypted_value: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connection() as connection:
+            connection.execute(
+                """INSERT INTO source_credentials (source_id, project_id, credential_type, encrypted_value, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(source_id, credential_type) DO UPDATE SET
+                    project_id = excluded.project_id, encrypted_value = excluded.encrypted_value, updated_at = excluded.updated_at""",
+                (source_id, project_id, credential_type, encrypted_value, now),
+            )
+
+    def update_source_config(self, source_id: str, config: dict[str, Any]) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                "UPDATE source_profiles SET config_json = ?, updated_at = ? WHERE id = ?",
+                (_json_dumps(config), datetime.now(timezone.utc).isoformat(), source_id),
+            )
+
+    def get_source_credential(self, source_id: str, project_id: str, credential_type: str) -> str | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT encrypted_value FROM source_credentials WHERE source_id = ? AND project_id = ? AND credential_type = ?",
+                (source_id, project_id, credential_type),
+            ).fetchone()
+        return row["encrypted_value"] if row else None
+
+    def has_source_credential(self, source_id: str, project_id: str, credential_type: str | None = None) -> bool:
+        with self._connection() as connection:
+            if credential_type:
+                row = connection.execute("SELECT 1 FROM source_credentials WHERE source_id = ? AND project_id = ? AND credential_type = ?", (source_id, project_id, credential_type)).fetchone()
+            else:
+                row = connection.execute("SELECT 1 FROM source_credentials WHERE source_id = ? AND project_id = ? LIMIT 1", (source_id, project_id)).fetchone()
+        return row is not None
+
+    def delete_source_credential(self, source_id: str, credential_type: str | None = None) -> None:
+        with self._connection() as connection:
+            if credential_type:
+                connection.execute("DELETE FROM source_credentials WHERE source_id = ? AND credential_type = ?", (source_id, credential_type))
+            else:
+                connection.execute("DELETE FROM source_credentials WHERE source_id = ?", (source_id,))
+
     def delete_source(self, source_id: str) -> bool:
         with self._connection() as connection:
+            connection.execute("DELETE FROM source_credentials WHERE source_id = ?", (source_id,))
             cursor = connection.execute("DELETE FROM source_profiles WHERE id = ?", (source_id,))
         return cursor.rowcount > 0
 

@@ -27,7 +27,7 @@ def source_profile_contains_table(source: dict[str, Any], table: str) -> bool:
 def source_profile_tables(source: dict[str, Any]) -> set[str]:
     """Inspect a source and retain its real failure for explicit mappings."""
     try:
-        schema = create_source_adapter(source["source_type"], source["config"]).inspect_schema()
+        schema = create_source_adapter(source["source_type"], source_config_with_runtime_password(source)).inspect_schema()
         return {item["name"] for item in schema["tables"]}
     except Exception as error:
         name = source.get("name") or source.get("id", "unknown")

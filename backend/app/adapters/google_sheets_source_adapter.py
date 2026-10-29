@@ -46,7 +46,9 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         self.last_query_metrics: dict[str, Any] | None = None
 
     def _cache_key(self) -> tuple[str, str]:
-        return (self.config["spreadsheet_id"], self.config.get("credential_ref", ""))
+        service_account = self.config.get("service_account_info") or {}
+        credential_key = self.config.get("credential_ref") or service_account.get("client_email", "")
+        return (self.config["spreadsheet_id"], credential_key)
 
     def _open_spreadsheet(self):
         try:
@@ -54,14 +56,17 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
             from google.oauth2.service_account import Credentials
         except ImportError as error:
             raise RuntimeError("Google Sheets support requires gspread and google-auth; install backend requirements first") from error
+        service_account = self.config.get("service_account_info")
         credential_ref = self.config.get("credential_ref")
-        encoded_credentials = os.getenv(credential_ref or "")
-        if not credential_ref or not encoded_credentials:
-            raise ValueError("Google Sheets credential_ref must name an environment variable containing service-account JSON")
-        try:
-            service_account = json.loads(encoded_credentials)
-        except json.JSONDecodeError as error:
-            raise ValueError("Google Sheets credential_ref does not contain valid JSON") from error
+        if not service_account and credential_ref:
+            encoded_credentials = os.getenv(credential_ref)
+            if encoded_credentials:
+                try:
+                    service_account = json.loads(encoded_credentials)
+                except json.JSONDecodeError as error:
+                    raise ValueError("Google Sheets credential_ref does not contain valid JSON") from error
+        if not isinstance(service_account, dict):
+            raise ValueError("請在資料來源設定 Service Account JSON 憑證，或設定有效的 credential_ref 環境變數。")
         credentials = Credentials.from_service_account_info(
             service_account,
             scopes=[

@@ -25,7 +25,11 @@ from typing import Any
 from app.services.mapping_service import MappingService
 from app.services.data_quality import preview_mappings_by_source
 from app.services.source_resolution import resolve_entity_source_adapters
-from app.services.runtime_credentials import remember_source_password, forget_source_password, source_config_with_runtime_password
+from app.services.runtime_credentials import (
+    forget_source_password, source_config_with_runtime_password,
+    store_source_credential, redact_legacy_source_secrets, source_has_stored_credential,
+    ensure_credential_encryption_available,
+)
 from app.services.entity_alignment import preview_entity_alignment
 from app.adapters.source_adapter import create_source_adapter
 from app.repositories.platform_state import PlatformStateRepository
@@ -558,27 +562,52 @@ def restore_mapping_version(project_id: str, version: int):
 
 @router.get("/sources")
 def list_sources(project_id: str | None = None):
-    return {"sources": state_repository.list_sources(project_id)}
+    return {"sources": [redact_legacy_source_secrets(source) for source in state_repository.list_sources(project_id)]}
 
 
 @router.post("/sources")
 def save_source(request: SourceProfileRequest):
     if request.project_id and state_repository.get_project(request.project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
+    existing = state_repository.get_source(request.source_id) if request.source_id else None
+    if request.source_id and existing is None:
+        raise HTTPException(status_code=404, detail="Source profile not found")
+    if existing and existing.get("project_id") != request.project_id:
+        raise HTTPException(status_code=400, detail="A source profile cannot be moved between projects")
+    if existing and existing["source_type"] != request.source_type:
+        raise HTTPException(status_code=400, detail="Create a new source profile to change its source type")
+    secret_value = None
+    secret_type = None
     if request.source_type == "sqlite":
         config = {"path": str(resolve_sqlite_path(request.config.get("path")))}
     elif request.source_type == "postgresql":
         required = {"host", "database", "username"}
         if missing := required - request.config.keys():
             raise HTTPException(status_code=400, detail=f"PostgreSQL config is missing: {', '.join(sorted(missing))}")
-        if not request.config.get("credential_ref") and not request.config.get("password"):
-            raise HTTPException(status_code=400, detail="PostgreSQL config requires a credential_ref or a development password")
+        secret_value = request.config.get("password") or None
+        secret_type = "postgres_password"
+        if not request.config.get("credential_ref") and not secret_value and not (existing and source_has_stored_credential(existing)):
+            raise HTTPException(status_code=400, detail="請提供 PostgreSQL 密碼，或設定伺服器 credential_ref 環境變數名稱。")
         config = {key: request.config[key] for key in ("host", "port", "database", "username", "credential_ref") if key in request.config}
     elif request.source_type == "google_sheets":
-        required = {"spreadsheet_id", "credential_ref"}
+        required = {"spreadsheet_id"}
         if missing := required - request.config.keys():
             raise HTTPException(status_code=400, detail=f"Google Sheets config is missing: {', '.join(sorted(missing))}")
-        config = {key: request.config[key] for key in required}
+        secret_value = request.config.get("service_account_json") or None
+        secret_type = "google_service_account"
+        if secret_value:
+            try:
+                parsed = json.loads(secret_value) if isinstance(secret_value, str) else secret_value
+            except (TypeError, json.JSONDecodeError) as error:
+                raise HTTPException(status_code=400, detail="Service Account 憑證必須是有效的 JSON。") from error
+            if not isinstance(parsed, dict) or parsed.get("type") != "service_account" or not parsed.get("client_email") or not parsed.get("private_key"):
+                raise HTTPException(status_code=400, detail="請提供完整的 Google Service Account JSON 憑證檔。")
+            secret_value = json.dumps(parsed, ensure_ascii=False)
+        if not request.config.get("credential_ref") and not secret_value and not (existing and source_has_stored_credential(existing)):
+            raise HTTPException(status_code=400, detail="請上傳 Service Account JSON 憑證，或設定伺服器 credential_ref 環境變數名稱。")
+        config = {"spreadsheet_id": request.config["spreadsheet_id"]}
+        if request.config.get("credential_ref"):
+            config["credential_ref"] = request.config["credential_ref"]
     elif request.source_type == "uploaded_file":
         upload_id = request.config.get("upload_id")
         if not upload_id or not request.project_id:
@@ -592,14 +621,7 @@ def save_source(request: SourceProfileRequest):
                   "upload_name": metadata.get("name")}
     else:
         raise HTTPException(status_code=400, detail=f"Unsupported source type: {request.source_type}")
-    if request.source_id:
-        existing = state_repository.get_source(request.source_id)
-        if existing is None:
-            raise HTTPException(status_code=404, detail="Source profile not found")
-        if existing.get("project_id") != request.project_id:
-            raise HTTPException(status_code=400, detail="A source profile cannot be moved between projects")
-        if existing["source_type"] != request.source_type:
-            raise HTTPException(status_code=400, detail="Create a new source profile to change its source type")
+    if existing:
         for setting in ("transformations", "sync_policy"):
             if setting in request.config:
                 config[setting] = request.config[setting]
@@ -613,6 +635,13 @@ def save_source(request: SourceProfileRequest):
         source_id = request.source_id
     else:
         source_id = str(uuid.uuid4())
+    if secret_value:
+        if not request.project_id:
+            raise HTTPException(status_code=400, detail="儲存來源密碼或 Google 憑證時必須指定 project_id。")
+        try:
+            ensure_credential_encryption_available()
+        except RuntimeError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
     source = state_repository.save_source({
         "id": source_id,
         "project_id": request.project_id,
@@ -620,15 +649,18 @@ def save_source(request: SourceProfileRequest):
         "source_type": request.source_type,
         "config": config,
     })
+    if secret_value and secret_type:
+        try:
+            store_source_credential(source, secret_type, secret_value if isinstance(secret_value, str) else json.dumps(secret_value, ensure_ascii=False))
+        except (RuntimeError, ValueError) as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
     if request.source_type == "uploaded_file":
         metadata_path = upload_directory(PROJECT_IMPORT_ROOT, request.project_id, config["upload_id"]) / "metadata.json"
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
         metadata["source_id"] = source["id"]
         metadata["registered_at"] = datetime.now(timezone.utc).isoformat()
         metadata_path.write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
-    if request.source_type == "postgresql" and request.config.get("password"):
-        remember_source_password(source["id"], request.config["password"])
-    return source
+    return redact_legacy_source_secrets(source)
 
 
 @router.put("/sources/{source_id}")
@@ -640,15 +672,14 @@ def update_source(source_id: str, request: SourceProfileRequest):
         raise HTTPException(status_code=400, detail="A source profile cannot be moved between projects")
     if request.source_type != existing["source_type"]:
         raise HTTPException(status_code=400, detail="Create a new source profile to change its source type")
-    config = {**existing["config"], **request.config}
-    switching_to_reference = bool(request.config.get("credential_ref")) and not request.config.get("password")
-    if request.source_type == "postgresql" and not config.get("password") and not switching_to_reference:
-        password = source_config_with_runtime_password(existing).get("password")
-        if password:
-            config["password"] = password
-    saved = save_source(request.model_copy(update={"source_id": source_id, "config": config}))
+    switching_to_reference = bool(request.config.get("credential_ref")) and not request.config.get("password") and not request.config.get("service_account_json")
+    saved = save_source(request.model_copy(update={"source_id": source_id}))
     if switching_to_reference:
-        forget_source_password(source_id)
+        if request.source_type == "postgresql":
+            forget_source_password(source_id)
+        elif request.source_type == "google_sheets":
+            state_repository.delete_source_credential(source_id, "google_service_account")
+        return redact_legacy_source_secrets(state_repository.get_source(source_id) or saved)
     return saved
 
 
@@ -1108,7 +1139,7 @@ def set_source_active(source_id: str, active: bool):
     source = state_repository.set_source_active(source_id, active)
     if source is None:
         raise HTTPException(status_code=404, detail="Source profile not found")
-    return source
+    return redact_legacy_source_secrets(source)
 
 @router.get("/mappings")
 def get_mappings(project_id: str):

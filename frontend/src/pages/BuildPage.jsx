@@ -185,7 +185,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
   const [sourceType, setSourceType] = useState(restoredDraft?.sourceType || 'sqlite');
   const [sourcePath, setSourcePath] = useState(restoredDraft?.sourcePath || '');
   const [postgresConfig, setPostgresConfig] = useState({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '', ...(restoredDraft?.postgresConfig || {}) });
-  const [googleSheetsConfig, setGoogleSheetsConfig] = useState({ spreadsheet_id: '', credential_ref: '', ...(restoredDraft?.googleSheetsConfig || {}) });
+  const [googleSheetsConfig, setGoogleSheetsConfig] = useState({ spreadsheet_id: '', credential_ref: '', service_account_json: '', ...(restoredDraft?.googleSheetsConfig || {}), service_account_json: '' });
   const [sourceId, setSourceId] = useState(initialSourceId || restoredDraft?.sourceId || null);
   const [sources, setSources] = useState([]);
   const [projects, setProjects] = useState([]);
@@ -212,7 +212,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
       sourceId,
       // Never persist a raw database password in browser storage.
       postgresConfig: { host: postgresConfig.host, port: postgresConfig.port, database: postgresConfig.database, username: postgresConfig.username, credential_ref: postgresConfig.credential_ref },
-      googleSheetsConfig,
+      googleSheetsConfig: { spreadsheet_id: googleSheetsConfig.spreadsheet_id, credential_ref: googleSheetsConfig.credential_ref },
       schema,
       selectedTables,
       entities,
@@ -301,6 +301,8 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
       const source = await res.json();
       setSources((items) => [source, ...items.filter((item) => item.id !== source.id)]);
       setSourceId(source.id);
+      setPostgresConfig((current) => ({ ...current, password: '' }));
+      setGoogleSheetsConfig((current) => ({ ...current, service_account_json: '' }));
       if (source.source_type === 'sqlite') setSourcePath(source.config.path);
       return source;
     } catch (err) {
@@ -321,7 +323,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
     setSourceType('sqlite');
     setSourcePath('');
     setPostgresConfig({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '' });
-    setGoogleSheetsConfig({ spreadsheet_id: '', credential_ref: '' });
+    setGoogleSheetsConfig({ spreadsheet_id: '', credential_ref: '', service_account_json: '' });
     setSourceId(null);
     setSchema(null);
     setSelectedTables([]);
@@ -724,7 +726,7 @@ async function startBuild() {
                   setSourceType(source.source_type);
                   setSourcePath(source.config.path || '');
                   if (source.source_type === 'postgresql') setPostgresConfig({ host: source.config.host || '', port: String(source.config.port || 5432), database: source.config.database || '', username: source.config.username || '', credential_ref: source.config.credential_ref || '', password: '' });
-                  if (source.source_type === 'google_sheets') setGoogleSheetsConfig({ spreadsheet_id: source.config.spreadsheet_id || '', credential_ref: source.config.credential_ref || '' });
+                  if (source.source_type === 'google_sheets') setGoogleSheetsConfig({ spreadsheet_id: source.config.spreadsheet_id || '', credential_ref: source.config.credential_ref || '', service_account_json: '' });
                 }} style={{ display: 'block', width: '100%', marginTop: 6, padding: '9px 11px', border: '1px solid #d8d8d8', borderRadius: 7 }}>
                   <option value="">新增或本次臨時使用資料來源</option>
                   {sources.filter((source) => source.active).map((source) => <option key={source.id} value={source.id}>{source.name}（{source.source_type === 'uploaded_file' ? '系統上傳檔' : source.source_type === 'prepared_dataset' ? '已整理資料集' : source.source_type}）</option>)}
@@ -817,16 +819,27 @@ async function startBuild() {
             <Input label="Database" value={postgresConfig.database} onChange={(value) => setPostgresConfig({ ...postgresConfig, database: value })} />
             <Input label="Username" value={postgresConfig.username} onChange={(value) => setPostgresConfig({ ...postgresConfig, username: value })} />
             <Input label="Credential reference" value={postgresConfig.credential_ref} onChange={(value) => setPostgresConfig({ ...postgresConfig, credential_ref: value })} />
-            <Input label="Password（開發模式）" type="password" value={postgresConfig.password} onChange={(value) => setPostgresConfig({ ...postgresConfig, password: value })} />
-            <p style={{ marginTop: -6, color: '#667085', fontSize: 12 }}>可直接輸入開發密碼；它只保留在後端記憶體，重啟後需重填。正式環境請填 Credential reference，例如 <code>VKG_POSTGRES_PASSWORD</code>。</p>
-            <button onClick={saveSourceProfile} disabled={sourceSaving || !postgresConfig.host || !postgresConfig.database || !postgresConfig.username || (!postgresConfig.credential_ref && !postgresConfig.password)} style={{ marginTop: -4, marginBottom: 16, border: '1px solid #185fa5', borderRadius: 8, padding: '8px 12px', color: '#185fa5', background: '#fff', cursor: 'pointer' }}>{sourceSaving ? '儲存中...' : sourceId ? '更新資料來源' : '儲存為資料來源'}</button>
+            <Input label="PostgreSQL 密碼" type="password" value={postgresConfig.password} onChange={(value) => setPostgresConfig({ ...postgresConfig, password: value })} />
+            <p style={{ marginTop: -6, color: '#667085', fontSize: 12 }}>密碼會由平台加密後儲存於資料庫，API 不會回傳密碼。若已選取既有來源且不更換密碼，可留白。</p>
+            <button onClick={saveSourceProfile} disabled={sourceSaving || !postgresConfig.host || !postgresConfig.database || !postgresConfig.username || (!postgresConfig.credential_ref && !postgresConfig.password && !sourceId)} style={{ marginTop: -4, marginBottom: 16, border: '1px solid #185fa5', borderRadius: 8, padding: '8px 12px', color: '#185fa5', background: '#fff', cursor: 'pointer' }}>{sourceSaving ? '儲存中...' : sourceId ? '更新資料來源' : '儲存為資料來源'}</button>
             </>}
 
             {sourceType === 'google_sheets' && <>
             <Input label="Google 試算表／Drive Excel 檔案 ID" value={googleSheetsConfig.spreadsheet_id} onChange={(value) => setGoogleSheetsConfig({ ...googleSheetsConfig, spreadsheet_id: value })} />
-            <Input label="Credential reference" value={googleSheetsConfig.credential_ref} onChange={(value) => setGoogleSheetsConfig({ ...googleSheetsConfig, credential_ref: value })} />
-            <p style={{ marginTop: -6, color: '#667085', fontSize: 12 }}>支援原生 Google 試算表與 Google Drive 上的 .xlsx（唯讀，單檔上限 50 MB；不支援舊版 .xls）。填入含 service-account JSON 的伺服器環境變數名稱，例如 <code>VKG_GOOGLE_SERVICE_ACCOUNT_JSON</code>。請將檔案分享給該 service account 的 email；讀取 .xlsx 需在 Google Cloud 啟用 Drive API。</p>
-            <button onClick={saveSourceProfile} disabled={sourceSaving || !googleSheetsConfig.spreadsheet_id || !googleSheetsConfig.credential_ref} style={{ marginTop: -4, marginBottom: 16, border: '1px solid #185fa5', borderRadius: 8, padding: '8px 12px', color: '#185fa5', background: '#fff', cursor: 'pointer' }}>{sourceSaving ? '儲存中...' : '儲存為資料來源'}</button>
+            <Input label="Credential reference（伺服器環境變數，可留白）" value={googleSheetsConfig.credential_ref} onChange={(value) => setGoogleSheetsConfig({ ...googleSheetsConfig, credential_ref: value })} />
+            <label style={{ display: 'block', marginBottom: 12 }}>Google Service Account JSON<input type="file" accept=".json,application/json" onChange={async (event) => {
+              const file = event.target.files?.[0];
+              if (!file) return;
+              try {
+                const text = await file.text();
+                const parsed = JSON.parse(text);
+                if (parsed.type !== 'service_account' || !parsed.client_email || !parsed.private_key) throw new Error('請選擇有效的 Service Account JSON 憑證檔。');
+                setGoogleSheetsConfig((current) => ({ ...current, service_account_json: text }));
+                setSchemaError(null);
+              } catch (error) { setSchemaError(error.message || '無法讀取憑證檔。'); }
+            }} /></label>
+            <p style={{ marginTop: -6, color: '#667085', fontSize: 12 }}>憑證會加密儲存於平台資料庫。支援原生 Google 試算表與 Drive Excel；請將檔案分享給 Service Account 的 email。</p>
+            <button onClick={saveSourceProfile} disabled={sourceSaving || !googleSheetsConfig.spreadsheet_id || (!googleSheetsConfig.credential_ref && !googleSheetsConfig.service_account_json && !sourceId)} style={{ marginTop: -4, marginBottom: 16, border: '1px solid #185fa5', borderRadius: 8, padding: '8px 12px', color: '#185fa5', background: '#fff', cursor: 'pointer' }}>{sourceSaving ? '儲存中...' : sourceId ? '更新資料來源' : '儲存為資料來源'}</button>
             </>}
 
             {/* 尚未支援的資料來源 */}
