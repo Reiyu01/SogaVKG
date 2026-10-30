@@ -56,7 +56,13 @@ class PostgreSQLSourceAdapter(SourceAdapter):
         return {"source_type": self.source_type, "tables": tables}
 
     def table_columns(self, table: str) -> set[str]:
-        return {item["name"] for item in next(item for item in self.inspect_schema()["tables"] if item["name"] == table)["columns"]}
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = %s",
+                (table,),
+            )
+            return {item["column_name"] for item in cursor.fetchall()}
 
     def read_rows(self, table: str) -> list[dict[str, Any]]:
         with self._connection() as connection, connection.cursor() as cursor:
@@ -143,8 +149,12 @@ class PostgreSQLSourceAdapter(SourceAdapter):
         with self._connection() as connection, connection.cursor() as cursor:
             cursor.execute(f"SELECT {quote_identifier(column)} AS value FROM {quote_identifier(table)}"); return {item["value"] for item in cursor.fetchall()}
 
-    def find_rows(self, table: str, column: str | None = None, value: Any = None, limit: int = 300) -> list[dict[str, Any]]:
-        sql = f"SELECT * FROM {quote_identifier(table)}"; params: list[Any] = []
+    def find_rows(self, table: str, column: str | None = None, value: Any = None, limit: int = 300, *, columns: set[str] | None = None) -> list[dict[str, Any]]:
+        available = self.table_columns(table)
+        selected = columns or available
+        if not selected <= available:
+            raise ValueError(f"Unknown projected column(s) for {table}: {sorted(selected - available)}")
+        sql = f"SELECT {', '.join(quote_identifier(item) for item in sorted(selected))} FROM {quote_identifier(table)}"; params: list[Any] = []
         if column is not None: sql += f" WHERE {quote_identifier(column)} = %s"; params.append(value)
         sql += " LIMIT %s"; params.append(limit)
         with self._connection() as connection, connection.cursor() as cursor:

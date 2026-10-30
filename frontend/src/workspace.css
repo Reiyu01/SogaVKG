@@ -245,7 +245,8 @@
 .skip-link:focus { transform: translateY(0); }
 .graph-canvas-workspace { position: relative; min-width: 0; overflow: hidden; }
 .graph-detail-backdrop { position: absolute; inset: 0; z-index: 30; width: 100%; height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; }
-.graph-detail-backdrop:hover { background: transparent; }
+.graph-detail-backdrop:hover:not(:disabled),
+.graph-detail-backdrop:active:not(:disabled) { border-color: transparent; background: transparent; transform: none; }
 .graph-detail-panel { position: absolute; z-index: 31; top: 8px; right: 8px; bottom: 8px; overflow-y: auto; padding: 24px; background: #fff; box-shadow: -8px 0 32px #14243b22; }
 .graph-detail-panel--instance { width: min(430px, calc(100% - 16px)); }
 .graph-detail-panel--concept { width: min(620px, calc(100% - 16px)); }

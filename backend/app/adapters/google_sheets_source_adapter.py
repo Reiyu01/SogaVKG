@@ -531,35 +531,58 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
     def values(self, table: str, column: str) -> set[Any]:
         return {row.get(column) for row in self._rows(table)}
 
-    def find_rows(self, table: str, column: str | None = None, value: Any = None, limit: int = 300) -> list[dict[str, Any]]:
-        rows = self._rows(table)
-        if column is not None:
-            # Graph node IDs travel through URL query parameters, which turn
-            # numeric sheet values into strings (e.g. 1 -> "1"). Compare
-            # their textual forms as a fallback so the original row can still
-            # be located when a node is expanded or edited.
-            def same_key(candidate: Any) -> bool:
-                if candidate == value:
-                    return True
-                if candidate is None or value is None:
-                    return False
-                if str(candidate).strip() == str(value).strip():
-                    return True
-                # Sheets may return an integer-looking numeric cell as 184.0,
-                # while the graph URL carries its ID as the string "184".
-                numeric = (int, float, Decimal)
-                if isinstance(candidate, bool) or isinstance(value, bool):
-                    return False
-                if isinstance(candidate, numeric) != isinstance(value, numeric):
-                    try:
-                        left, right = Decimal(str(candidate).strip()), Decimal(str(value).strip())
-                        return left.is_finite() and right.is_finite() and left == right
-                    except (InvalidOperation, ValueError):
-                        return False
+    @staticmethod
+    def _same_key(candidate: Any, value: Any) -> bool:
+        if candidate == value:
+            return True
+        if candidate is None or value is None:
+            return False
+        if str(candidate).strip() == str(value).strip():
+            return True
+        numeric = (int, float, Decimal)
+        if isinstance(candidate, bool) or isinstance(value, bool):
+            return False
+        if isinstance(candidate, numeric) != isinstance(value, numeric):
+            try:
+                left, right = Decimal(str(candidate).strip()), Decimal(str(value).strip())
+                return left.is_finite() and right.is_finite() and left == right
+            except (InvalidOperation, ValueError):
                 return False
+        return False
 
-            rows = [row for row in rows if same_key(row.get(column))]
-        return rows[:limit]
+    def fetch_rows(self, table: str, *, columns: set[str] | None = None, key_column: str | None = None, keys: set[Any] | None = None, limit: int = 500) -> list[dict[str, Any]]:
+        if limit < 1 or limit > 5_000:
+            raise ValueError("Federated source reads require a limit between 1 and 5000")
+        headers = self._load_headers(table)
+        requested = set(columns or headers)
+        if key_column:
+            requested.add(key_column)
+        if not requested or not requested <= set(headers):
+            raise ValueError(f"Unknown projected column(s) for {table}: {sorted(requested - set(headers))}")
+        if key_column is not None and keys is not None and not keys:
+            return []
+        last_row = len(self._excel_tables[table][1]) + 1 if self._excel_file else self._worksheet(table).row_count
+        rows, metrics = self._read_projected_rows(table, requested, 2, last_row)
+        if key_column is not None and keys is not None:
+            rows = [row for row in rows if any(self._same_key(row.get(key_column), key) for key in keys)]
+        result = [{column: row.get(column) for column in (columns or requested)} for row in rows[:limit]]
+        self.last_query_metrics = {**metrics, "table": table, "operation": "key_lookup", "rows_returned": len(result), "limit": limit}
+        return result
+
+    def find_rows(self, table: str, column: str | None = None, value: Any = None, limit: int = 300, *, columns: set[str] | None = None) -> list[dict[str, Any]]:
+        headers = self._load_headers(table)
+        requested = set(columns or headers)
+        if column:
+            requested.add(column)
+        if not requested <= set(headers):
+            raise ValueError(f"Unknown projected column(s) for {table}: {sorted(requested - set(headers))}")
+        last_row = len(self._excel_tables[table][1]) + 1 if self._excel_file else self._worksheet(table).row_count
+        rows, metrics = self._read_projected_rows(table, requested, 2, last_row)
+        if column is not None:
+            rows = [row for row in rows if self._same_key(row.get(column), value)]
+        result = [{key: row.get(key) for key in (columns or requested)} for row in rows[:limit]]
+        self.last_query_metrics = {**metrics, "table": table, "operation": "find", "rows_returned": len(result), "limit": limit}
+        return result
 
     def duplicate_keys(self, table: str, primary_key: str) -> dict[str, Any]:
         counts = Counter(row.get(primary_key) for row in self._rows(table) if row.get(primary_key) not in (None, ""))

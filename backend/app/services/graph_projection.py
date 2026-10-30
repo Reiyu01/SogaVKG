@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from decimal import Decimal, InvalidOperation
 
 from app.adapters.source_adapter import SQLiteSourceAdapter, SourceAdapter
 from app.semantic.mapper import SemanticMapper
@@ -67,12 +68,28 @@ class GraphProjectionService:
                 return str(row[column])
         return str(row.get(GraphProjectionService._primary_key(mapping), entity))
 
-    def _rows(self, adapter: SourceAdapter, mapping: dict[str, Any], limit: int) -> list[dict[str, Any]]:
+    def _node_columns(self, entity: str, mapping: dict[str, Any]) -> set[str]:
+        columns = {item.get("column") for item in mapping.get("properties", {}).values() if item.get("column")}
+        columns.add(self._primary_key(mapping))
+        for relation in self._relations(entity, mapping).values():
+            foreign_key = relation.get("ingestion", {}).get("foreign_key")
+            if foreign_key:
+                columns.add(foreign_key)
+        for source_entity, source_mapping in self.mapper.mappings.items():
+            for relation in self._relations(source_entity, source_mapping).values():
+                if relation.get("target", {}).get("entity") == entity:
+                    target_key = relation.get("ingestion", {}).get("target_key")
+                    if target_key:
+                        columns.add(target_key)
+        return columns
+
+    def _rows(self, entity: str, adapter: SourceAdapter, mapping: dict[str, Any], limit: int) -> list[dict[str, Any]]:
         table = self._mapping_table(mapping)
         primary_key = self._primary_key(mapping)
         if not table:
             raise ValueError("Mapping does not define ingestion.source_table")
-        return [row for row in adapter.read_rows(table) if row.get(primary_key) is not None][:limit]
+        rows = adapter.query_rows(table, columns=self._node_columns(entity, mapping), limit=limit)
+        return [row for row in rows if row.get(primary_key) is not None]
 
     def _as_node(self, entity: str, mapping: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
         source_id = row[self._primary_key(mapping)]
@@ -118,7 +135,7 @@ class GraphProjectionService:
     def entity_nodes(self, entity: str, limit: int = 12) -> dict[str, Any]:
         """Load only a small first layer after its Entity node is selected."""
         mapping = self.mapper.get_entity(entity)
-        rows = self._rows(self.source_for_entity(entity), mapping, max(1, min(limit, 30)))
+        rows = self._rows(entity, self.source_for_entity(entity), mapping, max(1, min(limit, 30)))
         return {"nodes": [self._as_node(entity, mapping, row) for row in rows], "edges": []}
 
     def search(self, keyword: str, entity: str | None = None, limit: int = 30) -> dict[str, Any]:
@@ -157,13 +174,15 @@ class GraphProjectionService:
             raise ValueError(f"{entity} has no source table")
         nodes: dict[str, dict[str, Any]] = {}
         edges: dict[str, dict[str, Any]] = {}
-        rows = self.source_for_entity(entity).find_rows(table, primary_key, source_id, limit=1)
+        rows = self.source_for_entity(entity).find_rows(table, primary_key, source_id, limit=1, columns=self._node_columns(entity, mapping))
         if not rows:
             raise ValueError(f"{entity} record {source_id!r} was not found")
         source = rows[0]
         source_node = self._node_id(entity, source[primary_key])
 
-        def add_relation(row: dict[str, Any], row_entity: str, relation_name: str, relation: dict[str, Any], *, outgoing: bool) -> None:
+        lookups: dict[tuple[str, str], dict[str, Any]] = {}
+
+        def collect_relation(row_entity: str, relation_name: str, relation: dict[str, Any], *, outgoing: bool) -> None:
             target_entity = relation.get("target", {}).get("entity")
             if target_entity not in self.mapper.mappings:
                 return
@@ -174,28 +193,58 @@ class GraphProjectionService:
             other_mapping = self.mapper.get_entity(other_entity)
             target_mapping = self.mapper.get_entity(target_entity)
             target_key = relation.get("ingestion", {}).get("target_key") or self._primary_key(target_mapping)
-            match_value = row.get(foreign_key) if outgoing else source.get(target_key)
+            match_value = source.get(foreign_key) if outgoing else source.get(target_key)
             if match_value is None:
                 return
             other_table = self._mapping_table(other_mapping)
-            matched_rows = self.source_for_entity(other_entity).find_rows(other_table, target_key if outgoing else foreign_key, match_value, max(1, min(limit, 300)))
-            for matched in matched_rows:
-                other_node = self._as_node(other_entity, other_mapping, matched)
-                nodes[other_node["id"]] = other_node
-                if outgoing:
-                    edge_source, edge_target = source_node, other_node["id"]
-                else:
-                    edge_source = self._node_id(row_entity, matched[self._primary_key(self.mapper.get_entity(row_entity))])
-                    edge_target = source_node
-                edge_id = f"{edge_source}:{relation_name}:{edge_target}"
-                edges[edge_id] = {"id": edge_id, "source": edge_source, "target": edge_target, "type": relation.get("label") or relation_name}
+            lookup_column = target_key if outgoing else foreign_key
+            lookup = lookups.setdefault((other_entity, lookup_column), {"table": other_table, "keys": set(), "relations": []})
+            lookup["keys"].add(match_value)
+            lookup["relations"].append((row_entity, relation_name, relation, outgoing, match_value))
 
         for relation_name, relation in self._relations(entity, mapping).items():
-            add_relation(source, entity, relation_name, relation, outgoing=True)
+            collect_relation(entity, relation_name, relation, outgoing=True)
         for upstream_entity, upstream_mapping in self.mapper.mappings.items():
             for relation_name, relation in self._relations(upstream_entity, upstream_mapping).items():
                 if relation.get("target", {}).get("entity") == entity:
-                    add_relation(source, upstream_entity, relation_name, relation, outgoing=False)
+                    collect_relation(upstream_entity, relation_name, relation, outgoing=False)
+
+        def same_key(left: Any, right: Any) -> bool:
+            if left == right:
+                return True
+            if left is None or right is None:
+                return False
+            if str(left).strip() == str(right).strip():
+                return True
+            try:
+                a, b = Decimal(str(left).strip()), Decimal(str(right).strip())
+                return a.is_finite() and b.is_finite() and a == b
+            except (InvalidOperation, ValueError):
+                return False
+
+        for (other_entity, lookup_column), lookup in lookups.items():
+            other_mapping = self.mapper.get_entity(other_entity)
+            columns = self._node_columns(other_entity, other_mapping) | {lookup_column}
+            matched_rows = self.source_for_entity(other_entity).fetch_rows(
+                lookup["table"], columns=columns, key_column=lookup_column,
+                keys=lookup["keys"], limit=max(1, min(limit * len(lookup["keys"]), 5000)),
+            )
+            for row_entity, relation_name, relation, outgoing, match_value in lookup["relations"]:
+                target_mapping = self.mapper.get_entity(relation.get("target", {}).get("entity"))
+                relation_column = (
+                    relation.get("ingestion", {}).get("target_key") or self._primary_key(target_mapping)
+                    if outgoing else relation.get("ingestion", {}).get("foreign_key")
+                )
+                for matched in [row for row in matched_rows if same_key(row.get(relation_column), match_value)][:max(1, min(limit, 300))]:
+                    other_node = self._as_node(other_entity, other_mapping, matched)
+                    nodes[other_node["id"]] = other_node
+                    if outgoing:
+                        edge_source, edge_target = source_node, other_node["id"]
+                    else:
+                        edge_source = self._node_id(row_entity, matched[self._primary_key(self.mapper.get_entity(row_entity))])
+                        edge_target = source_node
+                    edge_id = f"{edge_source}:{relation_name}:{edge_target}"
+                    edges[edge_id] = {"id": edge_id, "source": edge_source, "target": edge_target, "type": relation.get("label") or relation_name}
         return {"nodes": list(nodes.values()), "edges": list(edges.values())}
 
     def project(self, limit: int = 120) -> dict[str, Any]:
@@ -210,7 +259,7 @@ class GraphProjectionService:
 
         rows_by_entity: dict[str, list[dict[str, Any]]] = {}
         for entity, mapping in mappings.items():
-            rows = self._rows(self.source_for_entity(entity), mapping, per_entity)
+            rows = self._rows(entity, self.source_for_entity(entity), mapping, per_entity)
             rows_by_entity[entity] = rows
             primary_key = self._primary_key(mapping)
             for row in rows:

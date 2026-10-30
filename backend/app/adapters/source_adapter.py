@@ -23,7 +23,7 @@ class SourceAdapter(ABC):
     def values(self, table: str, column: str) -> set[Any]: ...
 
     @abstractmethod
-    def find_rows(self, table: str, column: str | None = None, value: Any = None, limit: int = 300) -> list[dict[str, Any]]: ...
+    def find_rows(self, table: str, column: str | None = None, value: Any = None, limit: int = 300, *, columns: set[str] | None = None) -> list[dict[str, Any]]: ...
 
     @abstractmethod
     def duplicate_keys(self, table: str, primary_key: str) -> dict[str, Any]: ...
@@ -246,8 +246,12 @@ class SQLiteSourceAdapter(SourceAdapter):
         with self._connection() as connection:
             return {row[0] for row in connection.execute(f"SELECT {quote_identifier(column)} FROM {quote_identifier(table)}")}
 
-    def find_rows(self, table: str, column: str | None = None, value: Any = None, limit: int = 300) -> list[dict[str, Any]]:
-        sql = f"SELECT * FROM {quote_identifier(table)}"; params: list[Any] = []
+    def find_rows(self, table: str, column: str | None = None, value: Any = None, limit: int = 300, *, columns: set[str] | None = None) -> list[dict[str, Any]]:
+        available = self.table_columns(table)
+        selected = columns or available
+        if not selected <= available:
+            raise ValueError(f"Unknown projected column(s) for {table}: {sorted(selected - available)}")
+        sql = f"SELECT {', '.join(quote_identifier(item) for item in sorted(selected))} FROM {quote_identifier(table)}"; params: list[Any] = []
         if column is not None: sql += f" WHERE {quote_identifier(column)} = ?"; params.append(value)
         sql += " LIMIT ?"; params.append(limit)
         with self._connection() as connection:
@@ -388,11 +392,18 @@ class TransformingSourceAdapter(SourceAdapter):
             return self.adapter.count_rows(table, primary_key=primary_key, filters=filters, key_column=key_column, keys=keys)
         return SourceAdapter.count_rows(self, table, primary_key=primary_key, filters=filters, key_column=key_column, keys=keys)
 
-    def find_rows(self, table: str, column: str | None = None, value: Any = None, limit: int = 300) -> list[dict[str, Any]]:
+    def find_rows(self, table: str, column: str | None = None, value: Any = None, limit: int = 300, *, columns: set[str] | None = None) -> list[dict[str, Any]]:
+        rules = self.transformations.get(table, [])
+        transformed = {item.get("column") for item in rules}
+        requested = set(columns or self.table_columns(table)) | ({column} if column else set())
+        if not (requested & transformed):
+            rows = self.adapter.find_rows(table, column, value, limit, columns=requested)
+            return self._transform(table, rows, only_columns=requested)
         rows = self.read_rows(table)
         if column is not None:
             rows = [row for row in rows if row.get(column) == value]
-        return rows[:limit]
+        rows = rows[:limit]
+        return [{key: row.get(key) for key in columns} for row in rows] if columns is not None else rows
 
     def duplicate_keys(self, table: str, primary_key: str) -> dict[str, Any]:
         if primary_key not in {item.get("column") for item in self.transformations.get(table, [])}:

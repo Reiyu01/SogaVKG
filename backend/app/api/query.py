@@ -61,7 +61,7 @@ def get_mapper(project_id: str | None = None) -> SemanticMapper:
     return mapper
 
 
-def get_projection_service(project_id: str) -> GraphProjectionService:
+def get_projection_service(project_id: str, entities: set[str] | None = None) -> GraphProjectionService:
     """Resolve the project's active source adapters for read-only projection."""
     if state_repository.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -73,7 +73,7 @@ def get_projection_service(project_id: str) -> GraphProjectionService:
         )
     mapper = get_mapper(project_id)
     try:
-        return GraphProjectionService(mapper, resolve_entity_source_adapters(mapper, sources), state_repository.list_entity_alignments(project_id))
+        return GraphProjectionService(mapper, resolve_entity_source_adapters(mapper, sources, entities=entities), state_repository.list_entity_alignments(project_id))
     except (FileNotFoundError, ValueError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
@@ -362,7 +362,7 @@ def update_projection_record(entity: str, request: GraphRecordUpdateRequest, pro
 @router.get("/graph/projection/entity")
 def get_projection_entity(project_id: str, entity: str, limit: int = 12):
     try:
-        return get_projection_service(project_id).entity_nodes(entity, limit)
+        return get_projection_service(project_id, {entity}).entity_nodes(entity, limit)
     except (sqlite3.Error, ValueError) as error:
         raise HTTPException(status_code=400, detail=f"Could not expand entity: {error}") from error
 
@@ -370,6 +370,16 @@ def get_projection_entity(project_id: str, entity: str, limit: int = 12):
 @router.get("/graph/projection/neighbors")
 def get_projection_neighbors(project_id: str, entity: str, source_id: str, limit: int = 300):
     try:
-        return get_projection_service(project_id).neighbors(entity, source_id, limit)
+        mapper = get_mapper(project_id)
+        related_entities = {entity}
+        if entity in mapper.mappings:
+            for relation in mapper.get_entity(entity).get("relations", {}).values():
+                target = relation.get("target", {}).get("entity")
+                if target in mapper.mappings:
+                    related_entities.add(target)
+        for source_entity, source_mapping in mapper.mappings.items():
+            if any(relation.get("target", {}).get("entity") == entity for relation in source_mapping.get("relations", {}).values()):
+                related_entities.add(source_entity)
+        return get_projection_service(project_id, related_entities).neighbors(entity, source_id, limit)
     except (sqlite3.Error, ValueError) as error:
         raise HTTPException(status_code=400, detail=f"Could not expand node: {error}") from error
