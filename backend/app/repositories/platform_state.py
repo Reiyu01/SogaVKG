@@ -65,6 +65,24 @@ class PlatformStateRepository:
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (source_id, credential_type)
                 );
+                CREATE TABLE IF NOT EXISTS user_source_profiles (
+                    id TEXT PRIMARY KEY,
+                    owner_user_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    source_type TEXT NOT NULL,
+                    config_json TEXT NOT NULL,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_user_source_profiles_owner ON user_source_profiles(owner_user_id, updated_at DESC);
+                CREATE TABLE IF NOT EXISTS user_source_credentials (
+                    source_id TEXT PRIMARY KEY,
+                    owner_user_id TEXT NOT NULL,
+                    credential_type TEXT NOT NULL,
+                    encrypted_value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS ingestion_jobs (
                     id TEXT PRIMARY KEY,
                     project_id TEXT,
@@ -136,6 +154,20 @@ class PlatformStateRepository:
                     created_at TEXT NOT NULL,
                     UNIQUE(project_id, version)
                 );
+                CREATE TABLE IF NOT EXISTS reusable_resources (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description TEXT,
+                    owner_user_id TEXT NOT NULL,
+                    visibility_scope TEXT NOT NULL CHECK(visibility_scope IN ('private','project','organization')),
+                    visibility_project_id TEXT,
+                    source_project_id TEXT,
+                    package_json TEXT NOT NULL,
+                    version INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_reusable_resources_scope ON reusable_resources(visibility_scope, visibility_project_id, updated_at DESC);
                 CREATE TABLE IF NOT EXISTS entity_alignments (
                     id TEXT PRIMARY KEY,
                     project_id TEXT NOT NULL,
@@ -397,6 +429,55 @@ class PlatformStateRepository:
         with self._connection() as connection:
             row = connection.execute("SELECT 1 FROM projects LEFT JOIN project_members ON project_members.project_id=projects.id WHERE projects.id=? AND (projects.owner_user_id=? OR project_members.user_id=?)", (project_id, user_id, user_id)).fetchone()
         return row is not None
+
+    def save_reusable_resource(self, resource: dict[str, Any]) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        resource_id = resource.get("id") or str(uuid.uuid4())
+        with self._connection() as connection:
+            existing = connection.execute("SELECT owner_user_id, version FROM reusable_resources WHERE id=?", (resource_id,)).fetchone()
+            if existing and existing["owner_user_id"] != resource["owner_user_id"]:
+                raise PermissionError("Only the resource owner can update it")
+            version = (existing["version"] + 1) if existing else 1
+            if existing:
+                connection.execute("UPDATE reusable_resources SET name=?,description=?,visibility_scope=?,visibility_project_id=?,source_project_id=?,package_json=?,version=?,updated_at=? WHERE id=?",
+                    (resource["name"], resource.get("description"), resource["visibility_scope"], resource.get("visibility_project_id"), resource.get("source_project_id"), _json_dumps(resource["package"]), version, now, resource_id))
+            else:
+                connection.execute("INSERT INTO reusable_resources (id,name,description,owner_user_id,visibility_scope,visibility_project_id,source_project_id,package_json,version,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (resource_id, resource["name"], resource.get("description"), resource["owner_user_id"], resource["visibility_scope"], resource.get("visibility_project_id"), resource.get("source_project_id"), _json_dumps(resource["package"]), version, now, now))
+        return self.get_reusable_resource(resource_id)  # type: ignore[return-value]
+
+    def get_reusable_resource(self, resource_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM reusable_resources WHERE id=?", (resource_id,)).fetchone()
+        if not row:
+            return None
+        item = dict(row)
+        item["package"] = json.loads(item.pop("package_json"))
+        return item
+
+    def delete_reusable_resource(self, resource_id: str) -> bool:
+        with self._connection() as connection:
+            cursor = connection.execute("DELETE FROM reusable_resources WHERE id=?", (resource_id,))
+        return cursor.rowcount > 0
+
+    def list_reusable_resources(self, user_id: str, *, is_admin: bool = False, accessible_project_ids: list[str] | None = None) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            if is_admin:
+                rows = connection.execute("SELECT * FROM reusable_resources ORDER BY updated_at DESC").fetchall()
+            else:
+                clauses = ["owner_user_id = ?", "visibility_scope = 'organization'"]
+                params: list[Any] = [user_id]
+                project_ids = list(dict.fromkeys(accessible_project_ids or []))
+                if project_ids:
+                    clauses.append("(visibility_scope = 'project' AND visibility_project_id IN (" + ",".join("?" for _ in project_ids) + "))")
+                    params.extend(project_ids)
+                rows = connection.execute("SELECT * FROM reusable_resources WHERE " + " OR ".join(clauses) + " ORDER BY updated_at DESC", params).fetchall()
+        visible = []
+        for row in rows:
+            item = dict(row)
+            item["package"] = json.loads(item.pop("package_json"))
+            visible.append(item)
+        return visible
 
     def create_api_key(self, key: dict[str, Any]) -> None:
         with self._connection() as connection:
@@ -994,6 +1075,53 @@ class PlatformStateRepository:
                 ),
             )
         return self.get_source(source["id"])  # type: ignore[return-value]
+
+    def list_user_sources(self, owner_user_id: str) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute("SELECT * FROM user_source_profiles WHERE owner_user_id=? ORDER BY updated_at DESC", (owner_user_id,)).fetchall()
+        return [self._user_source_from_row(row) for row in rows]
+
+    def get_user_source(self, source_id: str, owner_user_id: str | None = None) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            if owner_user_id:
+                row = connection.execute("SELECT * FROM user_source_profiles WHERE id=? AND owner_user_id=?", (source_id, owner_user_id)).fetchone()
+            else:
+                row = connection.execute("SELECT * FROM user_source_profiles WHERE id=?", (source_id,)).fetchone()
+        return self._user_source_from_row(row) if row else None
+
+    def save_user_source(self, source: dict[str, Any]) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        source_id = source.get("id") or str(uuid.uuid4())
+        with self._connection() as connection:
+            existing = connection.execute("SELECT owner_user_id FROM user_source_profiles WHERE id=?", (source_id,)).fetchone()
+            if existing and existing["owner_user_id"] != source["owner_user_id"]:
+                raise PermissionError("Only the source owner can update it")
+            connection.execute("INSERT INTO user_source_profiles (id,owner_user_id,name,source_type,config_json,active,created_at,updated_at) VALUES (?,?,?,?,?,1,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,source_type=excluded.source_type,config_json=excluded.config_json,updated_at=excluded.updated_at",
+                (source_id, source["owner_user_id"], source["name"], source["source_type"], _json_dumps(source["config"]), now, now))
+        return self.get_user_source(source_id, source["owner_user_id"])  # type: ignore[return-value]
+
+    def save_user_source_credential(self, source_id: str, owner_user_id: str, credential_type: str, encrypted_value: str) -> None:
+        with self._connection() as connection:
+            connection.execute("INSERT INTO user_source_credentials (source_id,owner_user_id,credential_type,encrypted_value,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET owner_user_id=excluded.owner_user_id,credential_type=excluded.credential_type,encrypted_value=excluded.encrypted_value,updated_at=excluded.updated_at",
+                (source_id, owner_user_id, credential_type, encrypted_value, datetime.now(timezone.utc).isoformat()))
+
+    def get_user_source_credential(self, source_id: str, owner_user_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM user_source_credentials WHERE source_id=? AND owner_user_id=?", (source_id, owner_user_id)).fetchone()
+        return dict(row) if row else None
+
+    def delete_user_source(self, source_id: str, owner_user_id: str) -> bool:
+        with self._connection() as connection:
+            connection.execute("DELETE FROM user_source_credentials WHERE source_id=? AND owner_user_id=?", (source_id, owner_user_id))
+            cursor = connection.execute("DELETE FROM user_source_profiles WHERE id=? AND owner_user_id=?", (source_id, owner_user_id))
+        return cursor.rowcount > 0
+
+    @staticmethod
+    def _user_source_from_row(row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        item["config"] = json.loads(item.pop("config_json"))
+        item["active"] = bool(item["active"])
+        return item
 
     def save_source_credential(self, source_id: str, project_id: str, credential_type: str, encrypted_value: str) -> None:
         now = datetime.now(timezone.utc).isoformat()

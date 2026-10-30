@@ -276,6 +276,11 @@ async def auth_scope_middleware(request: Request, call_next):
     if user["role"] == "admin":
         request.state.user = user
         return await call_next(request)
+    if path == "/resource-library" or path.startswith("/resource-library/"):
+        # Resource endpoints apply their own owner, visibility-scope, and
+        # referenced-project checks after authentication.
+        request.state.user = user
+        return await call_next(request)
     project_match = re.match(r"^/builder/projects/([^/]+)(?:/|$)", path)
     project_id = (project_match.group(1) if project_match else None) or request.query_params.get("project_id")
     if path == "/builder/projects" and request.method == "GET":

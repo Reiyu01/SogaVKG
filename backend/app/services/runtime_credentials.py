@@ -48,6 +48,37 @@ def store_source_credential(source: dict[str, Any], credential_type: str, value:
     _state.save_source_credential(source["id"], source["project_id"], credential_type, encrypted)
 
 
+def store_user_source_credential(source: dict[str, Any], credential_type: str, value: str) -> None:
+    owner_user_id = source.get("owner_user_id")
+    if not owner_user_id:
+        raise ValueError("通用資料來源必須有明確擁有者才能保存憑證。")
+    payload = json.dumps({"source_id": source["id"], "owner_user_id": owner_user_id, "credential_type": credential_type, "value": value}, ensure_ascii=False).encode()
+    _state.save_user_source_credential(source["id"], owner_user_id, credential_type, _fernet().encrypt(payload).decode())
+
+
+def user_source_config_with_runtime_secret(source: dict[str, Any]) -> dict[str, Any]:
+    """Resolve a user-owned connector secret only in memory for its owner."""
+    config = dict(source["config"])
+    row = _state.get_user_source_credential(source["id"], source["owner_user_id"])
+    if not row:
+        raise RuntimeError("此通用資料來源沒有已保存的連線憑證。")
+    try:
+        payload = json.loads(_fernet().decrypt(row["encrypted_value"].encode()).decode())
+    except (InvalidToken, ValueError, json.JSONDecodeError) as error:
+        raise RuntimeError("資料來源憑證無法解密；請確認平台加密金鑰。") from error
+    expected_type = _credential_type(source)
+    if payload.get("source_id") != source["id"] or payload.get("owner_user_id") != source["owner_user_id"] or payload.get("credential_type") != expected_type:
+        raise RuntimeError("資料來源憑證的擁有者或類型不符。")
+    if source.get("source_type") == "postgresql":
+        config["password"] = payload["value"]
+    elif source.get("source_type") == "google_sheets":
+        try:
+            config["service_account_info"] = json.loads(payload["value"])
+        except json.JSONDecodeError as error:
+            raise RuntimeError("Google Service Account 憑證不是有效 JSON。") from error
+    return config
+
+
 def _decrypt(source: dict[str, Any], credential_type: str) -> str | None:
     if not source.get("project_id"):
         return None

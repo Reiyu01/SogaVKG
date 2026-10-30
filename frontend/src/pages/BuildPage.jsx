@@ -37,10 +37,7 @@ function mapColumnType(type = '') {
 }
 
 function mappingKey(entity) {
-  // A Builder run represents one source-backed model, so table name is enough.
-  // Keeping sourceId in this UI key caused the checkbox state to drift when a
-  // saved source was selected after schema discovery.
-  return entity.sourceTable;
+  return `${entity.sourceId || 'adhoc'}::${entity.sourceTable}`;
 }
 
 function applyEntityTemplate(sourceEntity, definition, allTemplateRelations = [], availableEntities = []) {
@@ -115,6 +112,15 @@ function readBuildDraft(projectId) {
   } catch {
     return null;
   }
+}
+
+function restoredSelectionKeys(draft) {
+  const selected = draft?.selectedTables || [];
+  return selected.map((key) => {
+    if (String(key).includes('::')) return key;
+    const entity = (draft?.entities || []).find((item) => item.sourceTable === key);
+    return entity ? mappingKey(entity) : key;
+  });
 }
 
 
@@ -195,7 +201,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
   const [schemaLoading, setSchemaLoading] = useState(false);
   const [schemaError, setSchemaError] = useState(null);
 
-  const [selectedTables, setSelectedTables] = useState(initialSourceId ? [] : restoredDraft?.selectedTables || []);
+  const [selectedTables, setSelectedTables] = useState(initialSourceId ? [] : restoredSelectionKeys(restoredDraft));
   const [entities, setEntities] = useState(initialSourceId ? [] : restoredDraft?.entities || []);
   const [existingMappings, setExistingMappings] = useState([]);
   const [mappingTemplates, setMappingTemplates] = useState([]);
@@ -231,7 +237,22 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
   const [validation, setValidation] = useState(null);
   const [preview, setPreview] = useState(null);
   const [publishing, setPublishing] = useState(false);
+  const [saveToResourceLibrary, setSaveToResourceLibrary] = useState(false);
+  const [resourceVisibilityScope, setResourceVisibilityScope] = useState('private');
+  const [resourceSaveError, setResourceSaveError] = useState('');
   const publishLock = useRef(false);
+
+  async function savePublishedResource() {
+    if (!fixedProjectId) return;
+    const response = await authenticatedFetch(apiUrl('/resource-library/from-project'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project_id: fixedProjectId, name: knowledgeName.trim() || '未命名資料模型', visibility_scope: resourceVisibilityScope, ...(resourceVisibilityScope === 'project' ? { visibility_project_id: fixedProjectId } : {}) }),
+    });
+    if (!response.ok) throw new Error(await response.text());
+    setResourceSaveError('');
+    window.sessionStorage.removeItem(`sogavkg:builder-draft:${fixedProjectId}`);
+    navigate(`/projects/${fixedProjectId}/graph`);
+  }
 
   useEffect(() => {
     authenticatedFetch(apiUrl('/builder/projects'))
@@ -517,6 +538,15 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
         ) {
             clearInterval(timer);
             if (result.status === 'done' && fixedProjectId) {
+              if (saveToResourceLibrary) {
+                try {
+                  await savePublishedResource();
+                } catch (error) {
+                  setResourceSaveError(`圖譜已發布，但保存至資源庫失敗：${error.message}`);
+                  return;
+                }
+                return;
+              }
               window.sessionStorage.removeItem(`sogavkg:builder-draft:${fixedProjectId}`);
               setHasRestoredDraft(false);
               navigate(`/projects/${fixedProjectId}/graph`);
@@ -530,7 +560,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
     }, 1200);
 
     return () => clearInterval(timer);
-    }, [jobId, fixedProjectId, navigate]);
+    }, [jobId, fixedProjectId, navigate, saveToResourceLibrary, resourceVisibilityScope, knowledgeName]);
 
 async function startBuild() {
   if (publishLock.current) return;
@@ -605,11 +635,12 @@ async function startBuild() {
           },
         ])),
       }));
+    const selectedSourceIds = [...new Set(selectedEntities.map((entity) => entity.sourceId || activeSourceId).filter(Boolean))];
 
     const mappingRes = await authenticatedFetch(apiUrl('/builder/mappings'), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: projectId, mappings, ...(activeSourceId ? { replace_source_id: activeSourceId } : {}) }),
+        body: JSON.stringify({ project_id: projectId, mappings, ...(selectedSourceIds.length === 1 ? { replace_source_id: selectedSourceIds[0] } : {}) }),
     });
 
     if (!mappingRes.ok) {
@@ -1241,7 +1272,6 @@ async function startBuild() {
         (entity) =>
         selectedTables.includes(mappingKey(entity))
     );
-
     if (selectedEntities.length === 0) {
         return (
         <Card title="資料類型與欄位">
@@ -2243,6 +2273,10 @@ async function startBuild() {
         (entity) =>
         selectedTables.includes(mappingKey(entity))
     );
+    const visibleSourceNames = [...new Set(selectedEntities.map((entity) => {
+      const source = sources.find((item) => item.id === entity.sourceId);
+      return source?.name || (entity.sourceType === 'uploaded_file' ? '上傳檔案' : entity.sourceType || sourceType);
+    }))];
 
     return (
         <Card title="確認並發布資料模型">
@@ -2278,7 +2312,7 @@ async function startBuild() {
             </div>
 
             <div style={{ fontSize: 13, marginBottom: 4 }}>
-            資料來源：{sourceId ? (sources.find((source) => source.id === sourceId)?.name || sourceType) : `${sourceType}（本次使用）`}
+            資料來源：{visibleSourceNames.join('、') || (sourceId ? (sources.find((source) => source.id === sourceId)?.name || sourceType) : `${sourceType}（本次使用）`)}
             </div>
 
             <div style={{ fontSize: 13, marginBottom: 4 }}>
@@ -2289,6 +2323,15 @@ async function startBuild() {
             Entities：{selectedEntities.length}
             </div>
         </div>
+
+        {fixedProjectId && <div style={{ marginBottom: 18, padding: 14, border: '1px solid #d8dee8', borderRadius: 8 }}>
+          <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start' }}>
+            <input type="checkbox" checked={saveToResourceLibrary} onChange={(event) => setSaveToResourceLibrary(event.target.checked)} />
+            <span><strong>同時保存至資源庫</strong><small style={{ display: 'block', color: '#667085', marginTop: 3 }}>保存 Mapping 和不含密碼的來源描述，稍後可套用到其他專案。</small></span>
+          </label>
+          {saveToResourceLibrary && <label style={{ display: 'block', margin: '12px 0 0 27px' }}>可見範圍<select value={resourceVisibilityScope} onChange={(event) => setResourceVisibilityScope(event.target.value)} style={{ display: 'block', marginTop: 5 }}><option value="private">私人（只有我和管理者）</option><option value="project">此專案成員</option><option value="organization">組織內所有登入使用者</option></select></label>}
+        </div>}
+        {resourceSaveError && <div role="alert" style={{ marginBottom: 12, color: '#993c1d' }}>{resourceSaveError} <button onClick={async () => { try { await savePublishedResource(); } catch (error) { setResourceSaveError(`保存失敗：${error.message}`); } }}>重試保存</button></div>}
 
         <div
             style={{

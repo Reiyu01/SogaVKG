@@ -12,6 +12,7 @@ import UserGuidePage from './pages/UserGuidePage';
 import ProjectApiKeysPage from './pages/ProjectApiKeysPage';
 import DataImportPage from './pages/DataImportPage';
 import NotificationsPage from './pages/NotificationsPage';
+import ResourceLibraryPage from './pages/ResourceLibraryPage';
 import DocumentationPage from './pages/DocumentationPage';
 import { AuthProvider, useAuth } from './auth';
 import { AdminPage, LoginPage } from './pages/AccountPages';
@@ -50,6 +51,7 @@ function RoutedApp() {
           <Route path="/guide/docs/:docId" element={<DocumentationPage />} />
           <Route path="/api" element={<ProjectApiKeysPage />} />
           <Route path="/data-import" element={<DataImportPage />} />
+          <Route path="/resources" element={<ResourceLibraryPage />} />
           <Route path="/notifications" element={<NotificationsPage />} />
           <Route path="/automation" element={<Suspense fallback={<div className="loading-state">載入自動化 Flow…</div>}><AutomationFlowsPage /></Suspense>} />
           <Route path="/admin" element={<AdminPage />} />

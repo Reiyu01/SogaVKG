@@ -7,6 +7,7 @@ const sections = [
   { title: '工作空間', items: [
     { to: '/projects', label: '專案列表', icon: 'projects' },
     { to: '/data-import', label: '資料導入', icon: 'import' },
+    { to: '/resources', label: '資源庫', icon: 'resources' },
   ] },
   { title: '整合與管理', items: [
     { to: '/notifications', label: '通知', icon: 'notifications' },
@@ -20,6 +21,7 @@ function Icon({ name }) {
   const paths = {
     projects: <><rect x="3.5" y="3.5" width="7" height="7" rx="1.5" /><rect x="13.5" y="3.5" width="7" height="7" rx="1.5" /><rect x="3.5" y="13.5" width="7" height="7" rx="1.5" /><rect x="13.5" y="13.5" width="7" height="7" rx="1.5" /></>,
     import: <><path d="M12 15V3m0 0L7.5 7.5M12 3l4.5 4.5" /><path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" /></>,
+    resources: <><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4H20v14H6.5A2.5 2.5 0 0 1 4 15.5z" /><path d="M4 7h13M8 10h8M8 13h6" /></>,
     notifications: <><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /><path d="M10 21h4" /></>,
     automation: <><circle cx="6" cy="5" r="2" /><circle cx="18" cy="19" r="2" /><circle cx="18" cy="5" r="2" /><path d="M8 5h5a5 5 0 0 1 5 5v7" /><path d="M6 7v10a2 2 0 0 0 2 2h8" /></>,
     api: <><path d="M8 8 4 12l4 4M16 8l4 4-4 4M14 5l-4 14" /></>,
