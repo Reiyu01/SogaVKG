@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Background, Controls, ReactFlow, useEdgesState, useNodesState } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { Badge, Empty, Loading, Notice } from './ui';
-import { request } from './api';
+import { request, useUnsavedChanges } from './api';
 
 const stateKey = (projectId) => `sogavkg:graph-view:${projectId}`;
 const palette = ['#185fa5', '#13734d', '#8056b3', '#a26419', '#247f8c', '#a44572'];
@@ -24,6 +24,7 @@ function InstancePanel({ node, projectId, onClose, onSave }) {
   const panel = useRef(null);
   const editable = new Set(node.data.editable_fields || []);
   const changed = Object.entries(draft).filter(([key, value]) => String(node.data.properties?.[key] ?? '') !== value);
+  useUnsavedChanges(changed.length > 0);
   const close = useCallback(() => {
     if (!busy && (!changed.length || window.confirm('有尚未儲存的欄位變更，確定關閉？'))) onClose();
   }, [busy, changed.length, onClose]);
@@ -58,7 +59,7 @@ function InstancePanel({ node, projectId, onClose, onSave }) {
       onSave(node.id, result.data, result.label); setDraft({}); setEditing(false);
     } catch (e) { setError(e.message); } finally { setBusy(false); }
   }
-  return <><div onClick={close} style={{ position: 'fixed', inset: 0, zIndex: 30, background: '#14243b55' }} /><aside ref={panel} role="dialog" aria-modal="true" aria-label="資料詳細資訊" style={{ position: 'fixed', top: 0, right: 0, zIndex: 31, width: 'min(430px, 100vw)', height: '100dvh', overflowY: 'auto', padding: 24, background: '#fff', boxShadow: '-8px 0 32px #14243b22' }}>
+  return <><button type="button" className="instance-panel-backdrop" aria-label="關閉資料詳細資訊" onClick={close} /><aside ref={panel} role="dialog" aria-modal="true" aria-label="資料詳細資訊" style={{ position: 'fixed', top: 0, right: 0, zIndex: 31, width: 'min(430px, 100vw)', height: '100dvh', overflowY: 'auto', padding: 24, background: '#fff', boxShadow: '-8px 0 32px #14243b22' }}>
     <div className="row-between"><Badge>{node.data.entity}</Badge><button ref={closeButton} disabled={busy} onClick={close}>關閉</button></div>
     <h2 style={{ marginTop: 20 }}>{node.data.displayName}</h2><p className="muted">來源：{node.data.sourceName || '自動解析來源'}</p>
     {!editable.size && <p className="muted">此來源或資料類型目前沒有可編輯的欄位。</p>}
@@ -88,6 +89,7 @@ function LazyProjectedGraph({ projectId }) {
   const [tableOpen, setTableOpen] = useState(false);
   const [table, setTable] = useState({ data: [] });
   const [tableLoading, setTableLoading] = useState(false);
+  const [hiddenColumns, setHiddenColumns] = useState({});
   const [keyword, setKeyword] = useState('');
   const [locate, setLocate] = useState('');
   const [viewport, setViewport] = useState(null);
@@ -233,14 +235,14 @@ function LazyProjectedGraph({ projectId }) {
     try { sessionStorage.removeItem(stateKey(projectId)); } catch { /* Optional cache. */ }
     setReady(false); setReload((value) => value + 1);
   }
-  return <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: 0 }}>
-    <div style={{ padding: '12px 18px', background: '#fff', borderBottom: '1px solid #e1e7ef' }}>
+  return <div className="graph-workspace" aria-busy={!ready} style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: 0 }}>
+    <div className="graph-toolbar" style={{ padding: '12px 18px', background: '#fff', borderBottom: '1px solid #e1e7ef' }}>
       <div className="row-between"><div><strong>知識圖譜</strong><small style={{ marginLeft: 12 }}>目前載入 {nodes.length} 個節點 · {edges.length} 條連線</small></div><div className="actions">
         {[['network', '網路'], ['tree', '分層'], ['radial', '環狀']].map(([value, label]) => <button key={value} aria-pressed={activeLayout === value} className={activeLayout === value ? 'primary' : ''} onClick={() => arrange(value)}>{label}</button>)}
         <button onClick={() => { setTableOpen(!tableOpen); if (!tableEntity) setTableEntity(nodes[0]?.data.entity || ''); }}>實例列表</button><button onClick={() => flow?.fitView({ padding: .25 })}>適合視窗</button><button onClick={reset}>重新載入</button>
       </div></div>
       <div className="row-between" style={{ marginTop: 8 }}><small role="status">{status}</small><div className="actions"><select aria-label="定位節點" value={locate} onChange={(event) => { setLocate(event.target.value); const node = nodes.find((item) => item.id === event.target.value); if (node) flow?.fitView({ nodes: [node], maxZoom: 1.3, padding: .5 }); }}><option value="">定位節點…</option>{nodes.map((node) => <option key={node.id} value={node.id}>{node.data.displayName} · {node.data.entity}</option>)}</select></div></div>
-      <form onSubmit={searchGraph} className="actions" style={{ marginTop: 10, alignItems: 'center' }} aria-label="搜尋圖譜實例">
+      <form onSubmit={searchGraph} className="actions" style={{ marginTop: 10, alignItems: 'center' }} aria-label="搜尋圖譜實例" aria-busy={searchBusy}>
         <input aria-label="搜尋圖譜實例" placeholder="搜尋未載入的實例…" value={graphSearch} onChange={(event) => setGraphSearch(event.target.value)} />
         <select aria-label="搜尋資料類型" value={searchEntity} onChange={(event) => setSearchEntity(event.target.value)}><option value="">所有資料類型</option>{Object.keys(metadata).map((entity) => <option key={entity} value={entity}>{entity}</option>)}</select>
         <button type="submit" disabled={searchBusy}>{searchBusy ? '搜尋中…' : '搜尋圖譜'}</button>
@@ -253,9 +255,9 @@ function LazyProjectedGraph({ projectId }) {
     <div style={{ flex: 1, minHeight: 160 }}>
       {!ready ? <Loading text="正在載入圖譜…" /> : !nodes.length ? <Empty title="還沒有可探索的資料類型">請先到資料模型建立 Entity。</Empty> : <ReactFlow nodes={nodes} edges={edges} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onNodeClick={click} onInit={setFlow} onMoveEnd={(_, value) => setViewport(value)} fitView={!viewport} fitViewOptions={{ padding: .25, maxZoom: 1.1 }}><Controls /><Background /></ReactFlow>}
     </div>
-    {tableOpen && <section style={{ height: '38%', minHeight: 180, overflow: 'auto', background: '#fff', borderTop: '1px solid #d7dfeb', padding: 18 }}>
+    {tableOpen && <section className="graph-table-panel">
       <div className="row-between"><div className="actions"><select aria-label="列表資料類型" value={tableEntity} onChange={(event) => { setTableEntity(event.target.value); setKeyword(''); }}><option value="">選擇資料類型</option>{Object.keys(metadata).map((entity) => <option key={entity}>{entity}</option>)}</select><input aria-label="搜尋實例" placeholder="搜尋映射欄位" value={keyword} onChange={(event) => setKeyword(event.target.value)} /><small>最多顯示 50 筆 · 已載入 {table.data.length} 筆</small></div><button onClick={() => setTableOpen(false)}>關閉列表</button></div>
-      {tableLoading ? <Loading /> : !table.data.length ? <Empty title="沒有符合的資料">可清除搜尋條件或選擇其他資料類型。</Empty> : <div className="table-scroll"><table><thead><tr><th>操作</th>{Object.keys(table.data[0]).map((field) => <th key={field}>{field}</th>)}</tr></thead><tbody>{table.data.map((row, index) => <tr key={index}><td><button onClick={() => setSelected({ id: `${tableEntity}:${row[table.primary_key]}`, data: { kind: 'record', entity: tableEntity, source_id: row[table.primary_key], displayName: String(row[table.display_column] ?? row[table.primary_key]), properties: row, editable_fields: table.editable_fields, sourceName: metadata[tableEntity]?.name } })}>檢視／編輯</button></td>{Object.keys(table.data[0]).map((field) => <td key={field}>{row[field] == null ? '—' : typeof row[field] === 'object' ? JSON.stringify(row[field]) : String(row[field])}</td>)}</tr>)}</tbody></table></div>}
+      {tableLoading ? <Loading /> : !table.data.length ? <Empty title="沒有符合的資料">可清除搜尋條件或選擇其他資料類型。</Empty> : <><details className="graph-column-picker"><summary>顯示欄位</summary><div>{Object.keys(table.data[0]).map((field) => <label key={field}><input type="checkbox" checked={!(hiddenColumns[tableEntity] || []).includes(field)} onChange={(event) => setHiddenColumns((current) => ({ ...current, [tableEntity]: event.target.checked ? (current[tableEntity] || []).filter((item) => item !== field) : [...(current[tableEntity] || []), field] }))} />{field}</label>)}</div></details><div className="table-scroll"><table><thead><tr><th>操作</th>{Object.keys(table.data[0]).filter((field) => !(hiddenColumns[tableEntity] || []).includes(field)).map((field) => <th key={field}>{field}</th>)}</tr></thead><tbody>{table.data.map((row, index) => <tr key={index}><td><button onClick={() => setSelected({ id: `${tableEntity}:${row[table.primary_key]}`, data: { kind: 'record', entity: tableEntity, source_id: row[table.primary_key], displayName: String(row[table.display_column] ?? row[table.primary_key]), properties: row, editable_fields: table.editable_fields, sourceName: metadata[tableEntity]?.name } })}>檢視／編輯</button></td>{Object.keys(table.data[0]).filter((field) => !(hiddenColumns[tableEntity] || []).includes(field)).map((field) => <td key={field}>{row[field] == null ? '—' : typeof row[field] === 'object' ? JSON.stringify(row[field]) : String(row[field])}</td>)}</tr>)}</tbody></table></div></>}
     </section>}
     {selected && <InstancePanel key={selected.id} node={selected} projectId={projectId} onClose={() => setSelected(null)} onSave={save} />}
   </div>;

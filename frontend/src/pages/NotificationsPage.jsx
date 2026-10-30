@@ -45,14 +45,14 @@ export default function NotificationsPage() {
 
   return <main className="page notification-page">
     <PageHeader eyebrow="Notifications" title="通知" description="集中查看你有權限的專案與系統功能通知。" actions={<button onClick={markAllRead} disabled={!resource.data?.unread_count}>全部標示已讀</button>} />
-    <Notice error={error || resource.error || projects.error} />
+    <Notice error={error || resource.error || projects.error} onRetry={projects.error ? projects.reload : resource.error ? resource.reload : undefined} />
     <section className="card notification-controls">
-      <label>專案<select value={projectId} onChange={(event) => setProjectId(event.target.value)}><option value="">所有可存取專案</option>{(projects.data?.projects || []).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
+      <label>專案<select disabled={!!projects.error} value={projectId} onChange={(event) => setProjectId(event.target.value)}><option value="">所有可存取專案</option>{(projects.data?.projects || []).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
       <label>來源<select value={sourceModule} onChange={(event) => setSourceModule(event.target.value)}><option value="">所有功能</option>{Object.entries(modules).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
       <label className="notification-unread-filter"><input type="checkbox" checked={unreadOnly} onChange={(event) => setUnreadOnly(event.target.checked)} />只看未讀</label>
       <span className="notification-total">未讀 {resource.data?.unread_count ?? '…'}</span>
     </section>
-    {resource.loading || projects.loading ? <Loading text="載入通知…" /> : !items.length ? <Empty title={unreadOnly ? '沒有未讀通知' : '目前沒有通知'}>其他功能產生的通知會集中顯示在這裡。</Empty> : <section className="notification-list" aria-label="通知清單">
+    {resource.loading || projects.loading ? <Loading text="載入通知…" /> : !resource.error && !projects.error && !items.length ? <Empty title={unreadOnly ? '沒有未讀通知' : '目前沒有通知'}>其他功能產生的通知會集中顯示在這裡。</Empty> : items.length ? <section className="notification-list" aria-label="通知清單">
       {items.map((item) => <article className={`notification-item ${item.status === 'unread' ? 'unread' : ''}`} key={item.id}>
         <button className="notification-item-open" onClick={() => readAndOpen(item)}>
           <span className="notification-item-icon" aria-hidden="true">{item.status === 'unread' ? '●' : '○'}</span>
@@ -63,6 +63,6 @@ export default function NotificationsPage() {
           <span className="notification-item-arrow" aria-hidden="true">›</span>
         </button>
       </article>)}
-    </section>}
+    </section> : null}
   </main>;
 }

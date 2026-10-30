@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { addEdge, Background, Controls, Handle, MiniMap, Position, ReactFlow, useEdgesState, useNodesState } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { request, useResource } from '../api';
+import { request, useResource, useUnsavedChanges } from '../api';
 import { Empty, Notice, Loading } from '../ui';
 
 const catalog = [
@@ -93,11 +93,13 @@ export default function AutomationFlowsPage() {
   const googleResource = useResource(projectId ? `/builder/projects/${encodeURIComponent(projectId)}/automation-flows/google/connection` : '/builder/projects/none/automation-flows/google/connection');
   const flows = flowsResource.data?.flows || [];
   const currentProject = projectsResource.data?.projects?.find((project) => project.id === projectId);
+  const resourceError = projectsResource.error || (projectId && (flowsResource.error || mappingsResource.error || googleResource.error || approvalsResource.error || (selectedId && runsResource.error)));
   const activeNode = nodes.find((node) => node.id === activeNodeId);
   const nodeConfig = activeNode?.data?.config || {};
   const chosenEntityId = nodeConfig.entity_id || nodeConfig.entity || '';
   const chosenMapping = useMemo(() => mappingsResource.data?.mappings?.find((mapping) => mapping.entity === chosenEntityId), [mappingsResource.data, chosenEntityId]);
   const filteredCatalog = catalog.map((group) => ({ ...group, nodes: group.nodes.filter((item) => !search || `${item[1]} ${item[2]} ${group.category}`.toLowerCase().includes(search.toLowerCase())) })).filter((group) => group.nodes.length);
+  useUnsavedChanges(dirty);
 
   useEffect(() => {
     if (projectId && projectsResource.data && !projectsResource.data.projects.some((project) => project.id === projectId)) setProjectId('');
@@ -237,9 +239,9 @@ export default function AutomationFlowsPage() {
       <div className="automation-heading"><strong>{currentProject?.name || '選擇專案'}</strong>{draft && <input aria-label="Flow 名稱" value={draft.name} onChange={(event) => { setDraft({ ...draft, name: event.target.value }); setDirty(true); }} />}</div>
       <div className="actions"><span className="automation-google-state">{googleResource.data?.connected ? `Google · ${googleResource.data.email}` : 'Google 未連結'}</span><button onClick={() => setPanel(panel === 'google' ? '' : 'google')} disabled={!projectId}>{googleResource.data?.connected ? 'Google 設定' : '連接 Google'}</button><button onClick={() => { if (!draft) createFlow(); setPanel('catalog'); setAddPosition(null); }} disabled={!projectId}>＋ 新增節點</button><button onClick={validate} disabled={!draft || busy}>驗證</button><button onClick={runFlow} disabled={!selectedId || dirty || busy}>{busy ? '執行中…' : '執行'}</button>{flows.some((flow) => flow.id === selectedId && flow.enabled) && nodes.some((node) => node.data.nodeType === 'webhook_trigger') && <button onClick={revealWebhookToken}>Webhook 設定</button>}{flows.some((flow) => flow.id === selectedId && nodes.some((node) => ['schedule_trigger', 'webhook_trigger', 'data_change_trigger'].includes(node.data.nodeType))) && <button disabled={dirty || busy} onClick={toggleFlowEnabled}>{flows.find((flow) => flow.id === selectedId)?.enabled ? '停用' : '啟用'}</button>}<button className="primary" onClick={save} disabled={!draft || busy}>儲存</button></div>
     </header>
-    <Notice error={error}>{notice}</Notice>
+    <Notice error={error || resourceError} onRetry={resourceError ? () => { projectsResource.reload(); flowsResource.reload(); mappingsResource.reload(); googleResource.reload(); approvalsResource.reload(); runsResource.reload(); } : undefined}>{notice}</Notice>
     {projectsResource.loading ? <Loading /> : !selectedProjectOptions.length ? <Empty title="沒有可用專案">建立專案或請管理者將你加入專案後，即可設計自動化 Flow。</Empty> : !projectId ? <Empty title="選擇專案">Flow 會在所選專案的權限範圍內讀取圖譜資料。</Empty> : <div className="automation-workspace">
-      <aside className="automation-flow-list"><div className="automation-flow-list-head"><strong>Flows</strong><button title="新增 Flow" aria-label="新增 Flow" onClick={createFlow}>＋</button></div>{flowsResource.loading && <small>載入中…</small>}{!flowsResource.loading && !flows.length && <small>尚未建立 Flow</small>}{flows.map((flow) => <button key={flow.id} className={selectedId === flow.id ? 'selected' : ''} onClick={() => loadFlow(flow)}><span>{flow.name}</span><small>{flow.enabled ? '● 已啟用' : '草稿'} · {flow.definition.nodes.length} 個節點</small></button>)}
+      <aside className="automation-flow-list"><div className="automation-flow-list-head"><strong>Flows</strong><button title="新增 Flow" aria-label="新增 Flow" onClick={createFlow}>＋</button></div>{flowsResource.loading && <small>載入中…</small>}{!flowsResource.loading && !flowsResource.error && !flows.length && <small>尚未建立 Flow</small>}{flows.map((flow) => <button key={flow.id} className={selectedId === flow.id ? 'selected' : ''} onClick={() => loadFlow(flow)}><span>{flow.name}</span><small>{flow.enabled ? '● 已啟用' : '草稿'} · {flow.definition.nodes.length} 個節點</small></button>)}
         <div className="automation-history"><strong>最近執行</strong>{runsResource.data?.runs?.slice(0, 6).map((item) => <button key={item.id} onClick={() => { setRun(item); setRunRevision((value) => value + 1); }}><span>{item.status === 'completed' ? '完成' : item.status === 'failed' ? '失敗' : item.status}</span><small>{new Date(item.created_at).toLocaleString()}</small></button>)}</div>
         <div className="automation-history"><strong>待人工確認</strong>{approvalsResource.data?.approvals?.filter((item) => item.status === 'pending').slice(0, 8).map((item) => <article key={item.id}><span>{item.payload.records?.length || 0} 筆資料等待確認</span><div><button onClick={() => decideApproval(item.id, true)}>核准</button><button className="danger" onClick={() => decideApproval(item.id, false)}>拒絕</button></div></article>)}</div>
       </aside>

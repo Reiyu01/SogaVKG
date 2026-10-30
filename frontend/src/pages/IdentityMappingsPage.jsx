@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { apiUrl } from '../config';
-import { authenticatedFetch, invalidateProjectView } from '../api';
+import { authenticatedFetch, invalidateProjectView, useUnsavedChanges } from '../api';
+import { Notice } from '../ui';
 
 const inputStyle = { display: 'block', boxSizing: 'border-box', width: '100%', marginTop: 6, padding: '9px 10px', border: '1px solid #d0d5dd', borderRadius: 7, background: '#fff' };
 const primaryButton = { border: 0, borderRadius: 7, padding: '9px 14px', background: '#185fa5', color: '#fff', cursor: 'pointer' };
+const EMPTY_ALIGNMENT_FORM = { source_entity: '', target_entity: '', source_column: '', target_column: '', label: '同一概念', normalization_rule: 'exact' };
 
 function fieldsFor(mapping) {
   if (!mapping) return [];
@@ -18,14 +20,16 @@ export default function IdentityMappingsPage() {
   const [mappings, setMappings] = useState([]);
   const [alignments, setAlignments] = useState([]);
   const [auditEvents, setAuditEvents] = useState([]);
-  const [form, setForm] = useState({ source_entity: '', target_entity: '', source_column: '', target_column: '', label: '同一概念', normalization_rule: 'exact' });
+  const [form, setForm] = useState(EMPTY_ALIGNMENT_FORM);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [preview, setPreview] = useState(null);
   const [error, setError] = useState('');
+  useUnsavedChanges(JSON.stringify(form) !== JSON.stringify(EMPTY_ALIGNMENT_FORM));
 
   const load = useCallback(async () => {
+    setLoading(true);
     try {
       const [mappingsResponse, alignmentsResponse, auditResponse] = await Promise.all([
         authenticatedFetch(apiUrl(`/builder/mappings?project_id=${encodeURIComponent(projectId)}`)),
@@ -96,7 +100,7 @@ export default function IdentityMappingsPage() {
         const withoutSamePair = current.filter((alignment) => !(alignment.source_entity === body.source_entity && alignment.target_entity === body.target_entity));
         return [...withoutSamePair, body];
       });
-      setForm({ source_entity: '', target_entity: '', source_column: '', target_column: '', label: '同一概念', normalization_rule: 'exact' }); setPreview(null);
+      setForm(EMPTY_ALIGNMENT_FORM); setPreview(null);
       invalidateProjectView(projectId);
       load();
     } catch (requestError) {
@@ -120,7 +124,7 @@ export default function IdentityMappingsPage() {
   return <div style={{ width: '100%', boxSizing: 'border-box' }}>
     <h2 style={{ marginTop: 0 }}>概念對齊</h2>
     <p style={{ color: '#667085', maxWidth: 760 }}>將兩個來源的 Entity 視為同一概念。這只建立概念層連結，不會複製資料或建立逐筆資料的 identity edges。</p>
-    {error && <p role="alert" style={{ color: '#b42318', padding: '10px 12px', background: '#fef3f2', borderRadius: 7 }}>{error}</p>}
+    <Notice error={error} onRetry={load} />
     <section style={{ maxWidth: 820, marginTop: 24, padding: 20, border: '1px solid #d0d5dd', borderRadius: 10 }}>
       <h3 style={{ marginTop: 0 }}>新增概念對齊</h3>
       {loading ? <p style={{ color: '#667085' }}>載入資料模型中…</p> : mappings.length < 2 ? <p style={{ color: '#667085' }}>至少需要兩個已建立的 Entity；請先在「資料模型」新增 Mapping。</p> : <form onSubmit={save}>

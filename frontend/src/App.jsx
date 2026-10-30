@@ -1,5 +1,5 @@
-import { lazy, Suspense } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useParams } from 'react-router-dom';
+import { Component, lazy, Suspense } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, Link, useLocation, useParams } from 'react-router-dom';
 
 import Sidebar from './Sidebar';
 import ProjectsPage from './pages/ProjectsPage';
@@ -15,6 +15,7 @@ import NotificationsPage from './pages/NotificationsPage';
 import DocumentationPage from './pages/DocumentationPage';
 import { AuthProvider, useAuth } from './auth';
 import { AdminPage, LoginPage } from './pages/AccountPages';
+import { NotFoundPage } from './ui';
 const DocumentPipelinesPage = lazy(() => import('./pages/DocumentPipelinesPage'));
 const AutomationFlowsPage = lazy(() => import('./pages/AutomationFlowsPage'));
 
@@ -23,8 +24,18 @@ function ProjectApiRedirect() {
   return <Navigate to={`/api?project_id=${encodeURIComponent(projectId)}`} replace />;
 }
 
+class FrontendErrorBoundary extends Component {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (this.state.failed) return <main className="page"><section className="error-boundary" role="alert"><h1>頁面載入時發生問題</h1><p>目前頁面無法正常顯示。重新載入頁面，或回到專案列表繼續操作。</p><div className="actions"><button className="primary" onClick={() => window.location.reload()}>重新載入頁面</button><Link className="button" to="/projects">返回專案列表</Link></div></section></main>;
+    return this.props.children;
+  }
+}
+
 function RoutedApp() {
   const { user, loading } = useAuth();
+  const location = useLocation();
   if (loading) return <div className="loading-state startup-loading" role="status"><span className="spinner" />正在確認登入狀態…</div>;
   if (!user) return <LoginPage />;
   return (
@@ -32,7 +43,7 @@ function RoutedApp() {
         <a className="skip-link" href="#main-content">跳至主要內容</a>
         <Sidebar />
 
-        <div className="app-routes" id="main-content" tabIndex="-1"><Routes>
+        <div className="app-routes" id="main-content" tabIndex="-1"><FrontendErrorBoundary key={location.pathname}><Routes>
           <Route path="/" element={<Navigate to="/projects" replace />} />
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/guide" element={<UserGuidePage />} />
@@ -55,8 +66,8 @@ function RoutedApp() {
             <Route path="ask" element={<ProjectAskPage />} />
             <Route path="api" element={<ProjectApiRedirect />} />
           </Route>
-          <Route path="*" element={<Navigate to="/projects" replace />} />
-        </Routes></div>
+          <Route path="*" element={<NotFoundPage />} />
+        </Routes></FrontendErrorBoundary></div>
       </div>
   );
 }

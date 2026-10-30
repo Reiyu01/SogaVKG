@@ -191,6 +191,7 @@ export default function DataImportPage() {
   }
 
   if (projects.loading) return <main className="page"><Loading /></main>;
+  if (projects.error) return <main className="page"><PageHeader eyebrow="資料整理" title="資料導入" description="選擇專案後，可上傳表格或使用已設定的來源。" /><Notice error={projects.error} onRetry={projects.reload} /></main>;
   if (!projectId) return <main className="page"><PageHeader eyebrow="Data import" title="資料導入" description="先上傳表格，再檢查資料並預覽 AI 建議。" /><Empty title="目前沒有可使用的專案">請先建立專案或請管理者將你加入專案。</Empty></main>;
 
   return <main className="page data-import-page">
@@ -222,13 +223,13 @@ export default function DataImportPage() {
           <label>資料表／工作表<select value={selectedTable?.name || ''} disabled={!sourceSchema} onChange={(event) => { setTableName(event.target.value); setAnalysis(null); setConsent(false); }}>{(tables || []).map((item) => <option value={item.name} key={item.name}>{item.name}（{item.row_count ?? '未知'} 列{selectedSource?.config?.transformations?.[item.name] ? ' · 已保存整理規則' : ''}）</option>)}</select></label>
         </div>
         {sourceSchema?.tables?.length > 1 && <p className="muted">此來源有 {sourceSchema.tables.length} 張表，可逐張導入。</p>}
-        {sources.loading && <Loading text="載入專案資料來源…" />}{sources.error && <Notice error>{sources.error}</Notice>}{error && !sourceSchema && <Notice error>{error}</Notice>}
+        {sources.loading && <Loading text="載入專案資料來源…" />}{sources.error && <Notice error={sources.error} onRetry={sources.reload} />}{error && !sourceSchema && <Notice error>{error}</Notice>}
       </>}
       {selectedTable?.header_issues && (selectedTable.header_issues.blank_headers.length || selectedTable.header_issues.duplicate_headers.length) ? <Notice error>{`欄名需要先修正：空白欄 ${selectedTable.header_issues.blank_headers.length} 個；重複欄名 ${selectedTable.header_issues.duplicate_headers.join('、') || '無'}`}</Notice> : null}
       <div className="data-import-consent"><label><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} />同意將欄位名稱與資料統計送至 AI 分析</label><details><summary>樣本資料隱私設定</summary><label><input type="checkbox" checked={includeSamples} onChange={(event) => setIncludeSamples(event.target.checked)} />另外提供少量樣本值，讓 AI 更了解欄位內容</label></details></div>
       <div className="actions" style={{ marginTop: 16 }}><button className="primary" disabled={!selectedTable || !consent || busy || Boolean(selectedTable?.header_issues?.blank_headers?.length || selectedTable?.header_issues?.duplicate_headers?.length)} onClick={analyze}>{busy ? '分析中…' : '取得 AI 建議'}</button></div>
     </section>
-    <Notice error={error || imports.error || projects.error} />
+    <Notice error={error || imports.error} onRetry={imports.error ? imports.reload : undefined} />
     {analysis && <section className="data-import-result" aria-label="AI 資料整理結果">
       <div className="data-import-chat">
         <div className="data-import-avatar" aria-hidden="true">AI</div>

@@ -18,18 +18,20 @@ export default function ProjectWorkspace() {
   const status = overview.data?.draft_status;
   return <div className="workspace">
     <div className="project-bar"><label><span className="eyebrow" style={{ display: 'block', margin: 0 }}>目前專案</span>
-      <select aria-label="切換專案" value={projectId} onChange={(event) => { if (window.dispatchEvent(new Event('before-project-switch', { cancelable: true }))) navigate(`/projects/${event.target.value}`); }}>
+      <select aria-label="切換專案" value={projectId} disabled={projects.loading || !!projects.error} onChange={(event) => { if (window.dispatchEvent(new Event('before-project-switch', { cancelable: true }))) navigate(`/projects/${event.target.value}`); }}>
         {!projects.data?.projects?.some((item) => item.id === projectId) && <option value={projectId}>{overview.data?.project?.name || '載入專案…'}</option>}
         {projects.data?.projects?.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
       </select></label>
+      {projects.error && <div className="project-switch-error" role="status">專案清單載入失敗，暫時無法切換。<button onClick={projects.reload}>重試</button></div>}
       {status && <Badge tone={status === 'published' ? 'good' : 'warning'}>{{ no_draft: '尚未設定資料模型', unpublished: '有未發布變更', published: '已建立版本快照' }[status]}</Badge>}
       {overview.data?.latest_mapping_version && <small>版本 v{overview.data.latest_mapping_version.version}</small>}
     </div>
     <nav className="project-tabs" aria-label="專案功能">
       <NavLink to={base} end>概覽</NavLink><NavLink to={`${base}/sources`}>資料來源</NavLink><NavLink to={`${base}/pipelines`}>文件流程</NavLink><NavLink to={`${base}/build`}>資料模型</NavLink><NavLink to={`${base}/graph`}>知識圖譜</NavLink><NavLink to={`${base}/ask`}>AI 查詢</NavLink>
     </nav>
-    {overview.error ? <Notice error={overview.error} onRetry={overview.reload} /> : <main className="workspace-content" key={projectId}>
+    {overview.error && <Notice error={`專案狀態載入失敗：${overview.error}`} onRetry={overview.reload} />}
+    <main className="workspace-content" key={projectId}>
       {isGraphPage ? <Suspense fallback={<Loading text="正在載入圖譜工作區…" />}><LazyProjectedGraph projectId={projectId} /></Suspense> : <Outlet />}
-    </main>}
+    </main>
   </div>;
 }

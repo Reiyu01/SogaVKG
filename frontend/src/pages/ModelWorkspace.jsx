@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom';
 import BuildPage from './BuildPage';
 import IdentityMappingsPage from './IdentityMappingsPage';
@@ -23,13 +23,15 @@ export default function ModelWorkspace() {
   const mappings = resource.data?.mappings || [];
   const [editing, setEditing] = useState(null);
   const [relation, setRelation] = useState(null);
+  const relationBaseline = useRef(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [validation, setValidation] = useState(null);
   const [changedEntities, setChangedEntities] = useState(() => new Set());
   const reloadModel = resource.reload, reloadSources = sources.reload;
-  useUnsavedChanges((tab === 'entities' && !!editing && JSON.stringify(editing) !== JSON.stringify(mappings.find((item) => item.entity === editing.entity))) || (tab === 'relations' && !!relation?.name));
+  useUnsavedChanges((tab === 'entities' && !!editing && JSON.stringify(editing) !== JSON.stringify(mappings.find((item) => item.entity === editing.entity))) || (tab === 'relations' && !!relation && JSON.stringify(relation) !== relationBaseline.current));
+  function editRelation(value) { relationBaseline.current = JSON.stringify(value); setRelation(value); }
   useEffect(() => {
     const refresh = () => { reloadModel(); reloadSources(); setValidation(null); };
     window.addEventListener('project-updated', refresh);
@@ -93,16 +95,16 @@ export default function ModelWorkspace() {
         </form></section>}
       </>}
       {tab === 'relations' && <>
-        <div className="card row-between"><div><h3>資料關聯</h3><p className="muted">透過連結欄位建立資料間的關係，提供圖譜展開與 AI 跨來源查詢。</p><Link to="?tab=identity">兩個來源描述同一概念？改用概念對齊 →</Link></div><button className="primary" disabled={mappings.length < 1 || busy} onClick={() => setRelation({ source: mappings[0]?.entity || '', name: '', label: '', target: '', foreignKey: '', targetKey: '', display: '' })}>新增資料關聯</button></div>
+        <div className="card row-between"><div><h3>資料關聯</h3><p className="muted">透過連結欄位建立資料間的關係，提供圖譜展開與 AI 跨來源查詢。</p><Link to="?tab=identity">兩個來源描述同一概念？改用概念對齊 →</Link></div><button className="primary" disabled={mappings.length < 1 || busy} onClick={() => editRelation({ source: mappings[0]?.entity || '', name: '', label: '', target: '', foreignKey: '', targetKey: '', display: '' })}>新增資料關聯</button></div>
         {relations.length ? <div className="card table-scroll" style={{ marginTop: 18 }}><table><thead><tr><th>來源</th><th>關係</th><th>目標</th><th>連結欄位</th><th>操作</th></tr></thead><tbody>{relations.map(({ mapping, name, definition }) => <tr key={`${mapping.entity}:${name}`}>
           <td>{mapping.label || mapping.entity}<div><small>{sourceName(mapping)}</small></div></td><td>{definition.label || name}</td><td>{definition.target?.entity}</td><td>{definition.ingestion?.foreign_key} → {definition.ingestion?.target_key || '目標主鍵'}</td>
-          <td><div className="actions"><button disabled={busy} onClick={() => setRelation({ originalName: name, source: mapping.entity, name, label: definition.label || name, target: definition.target?.entity, foreignKey: definition.ingestion?.foreign_key, targetKey: definition.ingestion?.target_key || mappings.find((m) => m.entity === definition.target?.entity)?.ingestion?.primary_key, display: definition.display?.property || '' })}>編輯</button><button className="danger" disabled={busy} onClick={() => { if (window.confirm(`移除 ${mapping.entity} 的「${definition.label || name}」關係？原始資料不會刪除。`)) perform(async () => { const next = structuredClone(mapping); delete next.relations[name]; await saveMapping(next); }); }}>移除</button></div></td>
+          <td><div className="actions"><button disabled={busy} onClick={() => editRelation({ originalName: name, source: mapping.entity, name, label: definition.label || name, target: definition.target?.entity, foreignKey: definition.ingestion?.foreign_key, targetKey: definition.ingestion?.target_key || mappings.find((m) => m.entity === definition.target?.entity)?.ingestion?.primary_key, display: definition.display?.property || '' })}>編輯</button><button className="danger" disabled={busy} onClick={() => { if (window.confirm(`移除 ${mapping.entity} 的「${definition.label || name}」關係？原始資料不會刪除。`)) perform(async () => { const next = structuredClone(mapping); delete next.relations[name]; await saveMapping(next); }); }}>移除</button></div></td>
         </tr>)}</tbody></table></div> : <Empty title="尚未設定資料關聯">選擇來源與目標資料類型，指定對應的連結欄位。</Empty>}
         {relation && <section className="card" style={{ marginTop: 20 }}><h3>{relation.originalName ? '編輯' : '新增'}資料關聯</h3><form onSubmit={(event) => { event.preventDefault(); perform(async () => {
           if (!relation.originalName && relationSource.relations?.[relation.name]) throw new Error('此關係識別名稱已存在，請選擇其他名稱。');
           const next = structuredClone(relationSource);
           next.relations = { ...next.relations, [relation.name]: { ...(next.relations?.[relation.name] || {}), label: relation.label || relation.name, target: { entity: relation.target }, ingestion: { foreign_key: relation.foreignKey, target_key: relation.targetKey }, ...(relation.display ? { display: { property: relation.display } } : { display: {} }) } };
-          await saveMapping(next); setRelation(null);
+          await saveMapping(next); setRelation(null); relationBaseline.current = null;
         }); }}>
           <div className="form-grid">
             <label>來源資料類型<select required disabled={!!relation.originalName} value={relation.source} onChange={(e) => setRelation({ ...relation, source: e.target.value, foreignKey: '' })}>{mappings.map((m) => <option key={m.entity} value={m.entity}>{m.label || m.entity} · {sourceName(m)}</option>)}</select></label>
@@ -113,7 +115,7 @@ export default function ModelWorkspace() {
             <label>關係顯示名稱<input value={relation.label} onChange={(e) => setRelation({ ...relation, label: e.target.value })} placeholder="依你的領域命名" /></label>
             <label>目標顯示欄位（選填）<select value={relation.display} onChange={(e) => setRelation({ ...relation, display: e.target.value })}><option value="">預設</option>{Object.keys(relationTarget?.properties || {}).map((field) => <option key={field}>{field}</option>)}</select></label>
           </div><Notice>儲存後會更新共用 Mapping；「檢查與發布」會確認本次異動與直接關聯來源的欄位存在，不會重新掃描所有資料列。</Notice>
-          <div className="actions"><button className="primary" disabled={busy}>儲存關係</button><button type="button" disabled={busy} onClick={() => setRelation(null)}>取消</button></div>
+          <div className="actions"><button className="primary" disabled={busy}>儲存關係</button><button type="button" disabled={busy} onClick={() => { setRelation(null); relationBaseline.current = null; }}>取消</button></div>
         </form></section>}
       </>}
       {tab === 'publish' && <section className="card"><h3>驗證模型與關係</h3><p className="muted">{changedEntities.size ? `檢查本次異動（${[...changedEntities].join('、')}）及其直接關聯來源的欄位；不掃描無關來源或全表資料。` : '檢查專案內 Entity、欄位 Mapping、關聯與概念對齊設定；不重新掃描來源資料。'}發布會保存設定版本。</p>

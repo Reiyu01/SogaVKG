@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Background, Controls, ReactFlow, useEdgesState, useNodesState } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useParams } from 'react-router-dom';
-import { request, useResource } from '../api';
+import { request, useResource, useUnsavedChanges } from '../api';
 import { Badge, Empty, Notice, PageHeader } from '../ui';
 
 const stages = [
@@ -22,7 +22,7 @@ function newPipeline(name = '文件擷取流程') { return { id: newId(), name, 
 
 function PipelineRunHistory({ projectId, pipelineId, onSelect }) {
   const resource = useResource(`/builder/projects/${projectId}/pipelines/${pipelineId}/runs`);
-  return <section className="card"><h3>執行紀錄</h3>{resource.loading ? <p className="muted">載入執行紀錄…</p> : !resource.data?.runs?.length ? <p className="muted">尚無執行紀錄。</p> : <div className="table-scroll"><table><thead><tr><th>時間</th><th>文件</th><th>狀態</th><th>候選資料</th><th>操作</th></tr></thead><tbody>{resource.data.runs.map((item) => <tr key={item.id}><td>{new Date(item.created_at).toLocaleString()}</td><td>{item.input.files.map((file) => file.name).join(', ')}</td><td>{item.status}</td><td>{item.record_count}</td><td><button onClick={() => onSelect(item)}>檢視</button></td></tr>)}</tbody></table></div>}</section>;
+  return <section className="card"><h3>執行紀錄</h3><Notice error={resource.error} onRetry={resource.reload} />{resource.loading ? <p className="muted">載入執行紀錄…</p> : !resource.error && !resource.data?.runs?.length ? <p className="muted">尚無執行紀錄。</p> : resource.data?.runs?.length > 0 && <div className="table-scroll"><table><thead><tr><th>時間</th><th>文件</th><th>狀態</th><th>候選資料</th><th>操作</th></tr></thead><tbody>{resource.data.runs.map((item) => <tr key={item.id}><td>{new Date(item.created_at).toLocaleString()}</td><td>{item.input.files.map((file) => file.name).join(', ')}</td><td>{item.status}</td><td>{item.record_count}</td><td><button onClick={() => onSelect(item)}>檢視</button></td></tr>)}</tbody></table></div>}</section>;
 }
 
 export default function DocumentPipelinesPage() {
@@ -42,13 +42,21 @@ export default function DocumentPipelinesPage() {
   const [notice, setNotice] = useState('');
   const [historyRevision, setHistoryRevision] = useState(0);
   const pipeline = items.find((item) => item.id === selectedId);
+  const loadError = resource.error || mappingsResource.error;
+  const liveDefinition = { nodes: nodes.map(({ style: _style, ...node }) => node), edges };
+  const dirty = Boolean(draft && (!pipeline || draft.name !== pipeline.name || JSON.stringify({ ...draft.definition, ...liveDefinition }) !== JSON.stringify(pipeline.definition)));
+  useUnsavedChanges(dirty);
+
+  function canReplaceDraft() { return !dirty || window.dispatchEvent(new Event('before-project-switch', { cancelable: true })); }
 
   function loadPipeline(item) {
+    if (item.id !== selectedId && !canReplaceDraft()) return;
     setSelectedId(item.id); setDraft({ id: item.id, name: item.name, definition: structuredClone(item.definition) });
     setNodes(item.definition.nodes.map((node) => ({ ...node, style: nodeStyle })));
     setEdges(item.definition.edges); setActiveNode(null); setRun(null); setError('');
   }
   function createDraft() {
+    if (draft && !canReplaceDraft()) return;
     try {
       const item = newPipeline(); setSelectedId(item.id); setDraft(item);
       setNodes(item.definition.nodes.map((node) => ({ ...node, style: nodeStyle })));
@@ -107,9 +115,9 @@ export default function DocumentPipelinesPage() {
 
   return <div className="page pipeline-page">
     <PageHeader eyebrow="Document workflow" title="文件處理流程" description="用流程圖定義文件如何解析與抽取。每次執行都保留候選結果，經人工審核後才加入專案資料模型。" actions={<button className="primary" onClick={createDraft}>新增流程</button>} />
-    <Notice error={error} />{notice && <Notice>{notice}</Notice>}
+    <Notice error={error || loadError} onRetry={loadError ? () => { resource.reload(); mappingsResource.reload(); } : undefined}>{notice}</Notice>
     <div className="pipeline-layout">
-      <aside className="card pipeline-list"><h3>專案流程</h3>{resource.loading && <p className="muted">載入流程…</p>}{!resource.loading && !items.length && <p className="muted">尚未建立流程</p>}{items.map((item) => <button key={item.id} className={selectedId === item.id ? 'pipeline-list-active' : ''} onClick={() => loadPipeline(item)}><strong>{item.name}</strong><small>{item.definition.nodes.length} 個步驟</small></button>)}</aside>
+      <aside className="card pipeline-list"><h3>專案流程</h3>{resource.loading && <p className="muted">載入流程…</p>}{!resource.loading && !resource.error && !items.length && <p className="muted">尚未建立流程</p>}{items.map((item) => <button key={item.id} className={selectedId === item.id ? 'pipeline-list-active' : ''} onClick={() => loadPipeline(item)}><strong>{item.name}</strong><small>{item.definition.nodes.length} 個步驟</small></button>)}</aside>
       <section className="pipeline-main">
         {!draft ? <Empty title="建立文件處理流程">建立一條流程，將文件內容轉成可審核的候選資料。</Empty> : <>
           <div className="card pipeline-toolbar"><label>流程名稱<input value={draft.name} maxLength={120} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label><button className="primary" disabled={busy} onClick={save}>{busy ? '處理中…' : '儲存流程'}</button></div>

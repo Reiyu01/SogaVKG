@@ -5,9 +5,9 @@ import { useResource } from '../api';
 import { suggestedQuestions } from '../modelInsights';
 
 function ProjectExamples({ projectId }) {
-  const { data, loading, error } = useResource(`/builder/mappings?project_id=${projectId}`);
+  const { data, loading, error, reload } = useResource(`/builder/mappings?project_id=${projectId}`);
   if (loading) return <Loading />;
-  if (error) return <Notice error={error} />;
+  if (error) return <Notice error={error} onRetry={reload} />;
   const questions = suggestedQuestions(data?.mappings);
   return questions.length ? <div className="actions">{questions.map((question) => <Link className="button" key={question} to={`/projects/${projectId}/ask?question=${encodeURIComponent(question)}`}>{question}</Link>)}</div> : <p className="muted">這個專案尚未設定資料模型，完成後會顯示對應的提問建議。</p>;
 }
