@@ -8,6 +8,7 @@ from time import monotonic
 from typing import Any
 import hashlib
 import json
+import yaml
 
 from app.core.config import (
     MAPPING_DIR,
@@ -245,6 +246,7 @@ def get_graph(project_id: str):
                 ),
                 "source_profile_id": mapping.get("ingestion", {}).get("source_id"),
                 "source_name": sources.get(mapping.get("ingestion", {}).get("source_id"), {}).get("name", "自動解析來源"),
+                "created_at": (mapping.get("metadata") or {}).get("created_at"),
                 "properties": list(
                     mapping.get(
                         "properties",
@@ -293,6 +295,24 @@ def get_graph(project_id: str):
              "sources": [(item["id"], item["updated_at"]) for item in sources.values()]},
             sort_keys=True, default=str,
         ).encode()).hexdigest(),
+    }
+
+
+@router.get("/graph/concepts/{entity}/mapping")
+def get_graph_concept_mapping(project_id: str, entity: str):
+    """Return one concept's saved Mapping and readable YAML for its graph details panel."""
+    if state_repository.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    mapper = get_mapper(project_id)
+    mapping = mapper.mappings.get(entity)
+    if mapping is None:
+        raise HTTPException(status_code=404, detail=f"Unknown mapped Entity: {entity}")
+    return {
+        "entity": entity,
+        "label": mapping.get("label", entity),
+        "created_at": (mapping.get("metadata") or {}).get("created_at"),
+        "mapping": mapping,
+        "yaml": yaml.safe_dump(mapping, allow_unicode=True, sort_keys=False, default_flow_style=False),
     }
 
 

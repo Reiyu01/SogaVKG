@@ -59,7 +59,7 @@ function InstancePanel({ node, projectId, onClose, onSave }) {
       onSave(node.id, result.data, result.label); setDraft({}); setEditing(false);
     } catch (e) { setError(e.message); } finally { setBusy(false); }
   }
-  return <><button type="button" className="instance-panel-backdrop" aria-label="關閉資料詳細資訊" onClick={close} /><aside ref={panel} role="dialog" aria-modal="true" aria-label="資料詳細資訊" style={{ position: 'fixed', top: 0, right: 0, zIndex: 31, width: 'min(430px, 100vw)', height: '100dvh', overflowY: 'auto', padding: 24, background: '#fff', boxShadow: '-8px 0 32px #14243b22' }}>
+  return <><button type="button" className="graph-detail-backdrop" aria-label="關閉資料詳細資訊" onClick={close} /><aside ref={panel} className="graph-detail-panel graph-detail-panel--instance" role="dialog" aria-modal="true" aria-label="資料詳細資訊">
     <div className="row-between"><Badge>{node.data.entity}</Badge><button ref={closeButton} disabled={busy} onClick={close}>關閉</button></div>
     <h2 style={{ marginTop: 20 }}>{node.data.displayName}</h2><p className="muted">來源：{node.data.sourceName || '自動解析來源'}</p>
     {!editable.size && <p className="muted">此來源或資料類型目前沒有可編輯的欄位。</p>}
@@ -77,6 +77,56 @@ function InstancePanel({ node, projectId, onClose, onSave }) {
   </aside></>;
 }
 
+function ConceptMappingPanel({ concept, projectId, onClose }) {
+  const [details, setDetails] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [copied, setCopied] = useState(false);
+  const closeButton = useRef(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const params = new URLSearchParams({ project_id: projectId });
+    request(`/query/graph/concepts/${encodeURIComponent(concept.entity)}/mapping?${params}`, { signal: controller.signal })
+      .then((result) => { if (!controller.signal.aborted) setDetails(result); })
+      .catch((cause) => { if (!controller.signal.aborted) setError(cause.message); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [concept.entity, projectId]);
+  useEffect(() => { closeButton.current?.focus(); }, []);
+  useEffect(() => {
+    const handleKey = (event) => { if (event.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', handleKey);
+    return () => document.removeEventListener('keydown', handleKey);
+  }, [onClose]);
+  async function copyYaml() {
+    if (!details?.yaml) return;
+    try { await navigator.clipboard.writeText(details.yaml); setCopied(true); setTimeout(() => setCopied(false), 1600); }
+    catch { setError('無法存取剪貼簿，請直接選取 YAML 複製。'); }
+  }
+  const mapping = details?.mapping || {};
+  const ingestion = mapping.ingestion || {};
+  const propertyCount = Object.keys(mapping.properties || {}).length;
+  const relationCount = Object.keys(mapping.relations || {}).length;
+  return <><button type="button" className="graph-detail-backdrop" aria-label="關閉概念節點資訊" onClick={onClose} /><aside className="graph-detail-panel graph-detail-panel--concept" role="dialog" aria-modal="true" aria-label="概念節點詳細資訊與 Mapping YAML">
+    <div className="row-between"><Badge>概念節點</Badge><button ref={closeButton} onClick={onClose}>關閉</button></div>
+    <h2 style={{ marginTop: 20 }}>{concept.label || concept.entity}</h2>
+    <p className="muted">Entity key：<code>{concept.entity}</code></p>
+    {loading ? <Loading text="正在讀取 Mapping…" /> : error ? <Notice error={error} /> : <>
+      <section className="card" style={{ margin: '18px 0' }}><h3>節點資訊</h3>
+        <dl style={{ display: 'grid', gridTemplateColumns: 'minmax(110px, auto) 1fr', gap: '9px 14px', margin: 0 }}>
+          <dt className="muted">建立時間</dt><dd style={{ margin: 0 }}>{details.created_at || '未記錄（此 Mapping 建立於時間記錄功能加入之前）'}</dd>
+          <dt className="muted">來源</dt><dd style={{ margin: 0 }}>{concept.sourceName || '未標示來源'}</dd>
+          <dt className="muted">來源資料表</dt><dd style={{ margin: 0 }}>{ingestion.source_table || mapping.source?.table || '—'}</dd>
+          <dt className="muted">主鍵</dt><dd style={{ margin: 0 }}>{ingestion.primary_key || '—'}</dd>
+          <dt className="muted">欄位／關係</dt><dd style={{ margin: 0 }}>{propertyCount} 個欄位 · {relationCount} 個關係</dd>
+        </dl>
+      </section>
+      <div className="row-between" style={{ margin: '20px 0 8px' }}><h3 style={{ margin: 0 }}>Mapping YAML</h3><button onClick={copyYaml}>{copied ? '已複製' : '複製 YAML'}</button></div>
+      <pre className="graph-detail-yaml">{details.yaml}</pre>
+    </>}
+  </aside></>;
+}
+
 function LazyProjectedGraph({ projectId }) {
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
@@ -85,6 +135,7 @@ function LazyProjectedGraph({ projectId }) {
   const [error, setError] = useState('');
   const [status, setStatus] = useState('載入資料模型…');
   const [selected, setSelected] = useState(null);
+  const [conceptDetails, setConceptDetails] = useState(null);
   const [tableEntity, setTableEntity] = useState('');
   const [tableOpen, setTableOpen] = useState(false);
   const [table, setTable] = useState({ data: [] });
@@ -108,7 +159,7 @@ function LazyProjectedGraph({ projectId }) {
   useEffect(() => {
     const controller = new AbortController(); lifecycle.current = controller;
     const pending = expanding.current;
-    setReady(false); setError(''); setSelected(null);
+    setReady(false); setError(''); setSelected(null); setConceptDetails(null);
     request(`/query/graph?project_id=${projectId}`, { signal: controller.signal }).then((graph) => {
       if (controller.signal.aborted) return;
       const sourceNames = [...new Set(graph.nodes.map((item) => item.source_name))];
@@ -118,12 +169,12 @@ function LazyProjectedGraph({ projectId }) {
       try { saved = JSON.parse(sessionStorage.getItem(stateKey(projectId))); } catch { /* Ignore corrupt cache. */ }
       if (saved?.revision === graph.model_revision && saved.nodes?.length) {
         setNodes(saved.nodes.map(displayNode)); setEdges(saved.edges || []); setViewport(saved.viewport); setActiveLayout(saved.activeLayout || 'network'); setTableEntity(saved.tableEntity || ''); setTableOpen(!!saved.tableOpen);
-        setStatus('已還原展開狀態。重新載入可取得最新來源資料。');
+        setStatus('已還原展開狀態。右鍵概念節點可查看詳細資訊與 Mapping YAML。');
       } else {
-        setNodes(graph.nodes.map((entity, index) => displayNode({ id: `entity:${entity.id}`, position: { x: 70 + index % 4 * 245, y: 70 + Math.floor(index / 4) * 150 }, data: { kind: 'entity', entity: entity.id, displayName: entity.label, sourceName: meta[entity.id].name }, style: { width: 210, border: `2px solid ${meta[entity.id].color}`, borderRadius: 12, background: '#f7fbff' } })));
+        setNodes(graph.nodes.map((entity, index) => displayNode({ id: `entity:${entity.id}`, position: { x: 70 + index % 4 * 245, y: 70 + Math.floor(index / 4) * 150 }, data: { kind: 'entity', entity: entity.id, displayName: entity.label, sourceName: meta[entity.id].name, created_at: entity.created_at }, style: { width: 210, border: `2px solid ${meta[entity.id].color}`, borderRadius: 12, background: '#f7fbff' } })));
         setEdges(graph.edges.map((edge, index) => ({ id: `schema:${index}`, source: `entity:${edge.source}`, target: `entity:${edge.target}`, label: edge.label, style: { stroke: '#94a3b8', strokeDasharray: edge.identity_mapping ? '5 4' : undefined } })));
         setViewport(null); setTableEntity(''); setTableOpen(false); setActiveLayout('network');
-        setStatus('點選資料類型展開實例，點選實例檢視資料與關係。');
+        setStatus('點選資料類型展開實例；右鍵概念節點查看詳細資訊與 Mapping YAML。');
       }
       setReady(true);
     }).catch((e) => { if (!controller.signal.aborted) { setError(e.message); setReady(true); } });
@@ -183,6 +234,10 @@ function LazyProjectedGraph({ projectId }) {
     if (tableOpen) { setTableEntity(node.data.entity); setKeyword(''); }
     if (node.data.kind !== 'entity') setSelected(node);
     await expandNode(node);
+  }
+  function openConceptDetails(event, node) {
+    event.preventDefault();
+    if (node.data.kind === 'entity') setConceptDetails({ entity: node.data.entity, label: node.data.displayName, sourceName: node.data.sourceName });
   }
   async function searchGraph(event) {
     event?.preventDefault();
@@ -252,14 +307,15 @@ function LazyProjectedGraph({ projectId }) {
       <div className="actions" aria-label="來源圖例" style={{ marginTop: 7 }}>{[...new Map(Object.values(metadata).map((item) => [item.name, item])).values()].map((item) => <small key={item.name}><span style={{ color: item.color }}>●</span> {item.name}</small>)}</div>
       {error && <Notice error={error} onRetry={reset} />}
     </div>
-    <div style={{ flex: 1, minHeight: 160 }}>
-      {!ready ? <Loading text="正在載入圖譜…" /> : !nodes.length ? <Empty title="還沒有可探索的資料類型">請先到資料模型建立 Entity。</Empty> : <ReactFlow nodes={nodes} edges={edges} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onNodeClick={click} onInit={setFlow} onMoveEnd={(_, value) => setViewport(value)} fitView={!viewport} fitViewOptions={{ padding: .25, maxZoom: 1.1 }}><Controls /><Background /></ReactFlow>}
+    <div className="graph-canvas-workspace" style={{ flex: 1, minHeight: 160 }}>
+      {!ready ? <Loading text="正在載入圖譜…" /> : !nodes.length ? <Empty title="還沒有可探索的資料類型">請先到資料模型建立 Entity。</Empty> : <ReactFlow nodes={nodes} edges={edges} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onNodeClick={click} onNodeContextMenu={openConceptDetails} onInit={setFlow} onMoveEnd={(_, value) => setViewport(value)} fitView={!viewport} fitViewOptions={{ padding: .25, maxZoom: 1.1 }}><Controls /><Background /></ReactFlow>}
+      {selected && <InstancePanel key={selected.id} node={selected} projectId={projectId} onClose={() => setSelected(null)} onSave={save} />}
+      {conceptDetails && <ConceptMappingPanel key={conceptDetails.entity} concept={conceptDetails} projectId={projectId} onClose={() => setConceptDetails(null)} />}
     </div>
     {tableOpen && <section className="graph-table-panel">
       <div className="row-between"><div className="actions"><select aria-label="列表資料類型" value={tableEntity} onChange={(event) => { setTableEntity(event.target.value); setKeyword(''); }}><option value="">選擇資料類型</option>{Object.keys(metadata).map((entity) => <option key={entity}>{entity}</option>)}</select><input aria-label="搜尋實例" placeholder="搜尋映射欄位" value={keyword} onChange={(event) => setKeyword(event.target.value)} /><small>最多顯示 50 筆 · 已載入 {table.data.length} 筆</small></div><button onClick={() => setTableOpen(false)}>關閉列表</button></div>
       {tableLoading ? <Loading /> : !table.data.length ? <Empty title="沒有符合的資料">可清除搜尋條件或選擇其他資料類型。</Empty> : <><details className="graph-column-picker"><summary>顯示欄位</summary><div>{Object.keys(table.data[0]).map((field) => <label key={field}><input type="checkbox" checked={!(hiddenColumns[tableEntity] || []).includes(field)} onChange={(event) => setHiddenColumns((current) => ({ ...current, [tableEntity]: event.target.checked ? (current[tableEntity] || []).filter((item) => item !== field) : [...(current[tableEntity] || []), field] }))} />{field}</label>)}</div></details><div className="table-scroll"><table><thead><tr><th>操作</th>{Object.keys(table.data[0]).filter((field) => !(hiddenColumns[tableEntity] || []).includes(field)).map((field) => <th key={field}>{field}</th>)}</tr></thead><tbody>{table.data.map((row, index) => <tr key={index}><td><button onClick={() => setSelected({ id: `${tableEntity}:${row[table.primary_key]}`, data: { kind: 'record', entity: tableEntity, source_id: row[table.primary_key], displayName: String(row[table.display_column] ?? row[table.primary_key]), properties: row, editable_fields: table.editable_fields, sourceName: metadata[tableEntity]?.name } })}>檢視／編輯</button></td>{Object.keys(table.data[0]).filter((field) => !(hiddenColumns[tableEntity] || []).includes(field)).map((field) => <td key={field}>{row[field] == null ? '—' : typeof row[field] === 'object' ? JSON.stringify(row[field]) : String(row[field])}</td>)}</tr>)}</tbody></table></div></>}
     </section>}
-    {selected && <InstancePanel key={selected.id} node={selected} projectId={projectId} onClose={() => setSelected(null)} onSave={save} />}
   </div>;
 }
 export default memo(LazyProjectedGraph);

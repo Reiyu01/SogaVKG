@@ -1,4 +1,5 @@
 from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any
 
 import yaml
@@ -50,6 +51,8 @@ class MappingService:
     def save_mapping(
         self,
         mapping: dict[str, Any],
+        *,
+        assign_created_at: bool = True,
     ) -> Path:
 
         entity = mapping.get("entity")
@@ -62,13 +65,36 @@ class MappingService:
         file_name = f"{entity.lower()}.yaml"
         file_path = self.mapping_dir / file_name
 
+        # The concept's creation time belongs to its first Mapping record.
+        # Updating its label, columns, or relations must never reset that time.
+        current = None
+        file_existed = file_path.exists()
+        if file_existed:
+            with open(file_path, "r", encoding="utf-8") as f:
+                current = yaml.safe_load(f) or {}
+        current_metadata = (current or {}).get("metadata") or {}
+        current_created_at = current_metadata.get("created_at") if isinstance(current_metadata, dict) else None
+        supplied_metadata = mapping.get("metadata")
+        metadata = dict(supplied_metadata) if isinstance(supplied_metadata, dict) else {}
+        if current_created_at:
+            metadata["created_at"] = current_created_at
+        elif metadata.get("created_at"):
+            pass  # Preserve timestamps carried by mapping-version snapshots.
+        elif assign_created_at and not file_existed:
+            metadata["created_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        saved_mapping = dict(mapping)
+        if metadata:
+            saved_mapping["metadata"] = metadata
+        else:
+            saved_mapping.pop("metadata", None)
+
         with open(
             file_path,
             "w",
             encoding="utf-8",
         ) as f:
             yaml.safe_dump(
-                mapping,
+                saved_mapping,
                 f,
                 allow_unicode=True,
                 sort_keys=False,
@@ -92,7 +118,32 @@ class MappingService:
 
     def replace_all(self, mappings: list[dict[str, Any]]) -> None:
         """Replace the editable draft with an immutable version's contents."""
+        existing = {mapping.get("entity"): mapping for mapping in self.list_mappings()}
+        prepared = []
+        for mapping in mappings:
+            item = dict(mapping)
+            entity = item.get("entity")
+            supplied_metadata = item.get("metadata")
+            metadata = dict(supplied_metadata) if isinstance(supplied_metadata, dict) else {}
+            existing_metadata = (existing.get(entity) or {}).get("metadata") or {}
+            existing_created_at = existing_metadata.get("created_at") if isinstance(existing_metadata, dict) else None
+            if existing_created_at:
+                metadata["created_at"] = existing_created_at
+            elif metadata.get("created_at"):
+                pass
+            elif entity not in existing:
+                # A new Entity introduced by this batch receives its timestamp.
+                pass
+            else:
+                # Legacy mappings have no reliable historical creation time;
+                # do not claim that a batch edit is their creation date.
+                metadata.pop("created_at", None)
+            if metadata:
+                item["metadata"] = metadata
+            else:
+                item.pop("metadata", None)
+            prepared.append((item, entity not in existing or bool(metadata.get("created_at"))))
         for file_path in self.mapping_dir.glob("*.yaml"):
             file_path.unlink()
-        for mapping in mappings:
-            self.save_mapping(mapping)
+        for mapping, assign_created_at in prepared:
+            self.save_mapping(mapping, assign_created_at=assign_created_at)

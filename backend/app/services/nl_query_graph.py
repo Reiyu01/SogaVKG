@@ -284,6 +284,7 @@ class NLQueryGraph:
 
         prompt = "\n".join([
             "你是資料查詢助理。請依使用者問題，自行判斷是否需要呼叫 search_records、list_records 或 count_records。",
+            "每個 Entity 說明中的『概念節點建立時間』是該資料類型第一次加入專案的時間，不是來源資料列的建立時間。若使用者詢問最近建立、最早加入或排序概念節點／資料類型，直接比較這些時間並清楚標示；不要把它當成來源記錄時間，也不要因此呼叫來源記錄查詢工具。",
             "工具回傳的是實際資料列；請閱讀結果，自行選擇下一個 Entity、條件與欄位，並可把先前結果中的值帶入後續查詢。若需要把主鍵或外鍵帶到下一個 Entity，必須將該關聯鍵列入 fields。",
             "Mapping 關係只是理解資料的參考，不必等待系統替你交接關聯鍵。需要更多資料時繼續呼叫工具；資料足以回答時直接用繁體中文回答。",
             "只能查詢以下 Mapping 定義的 Entity 和 properties。不要產生 SQL。filters 每項必須使用 {field, operator, value}；field 是 Mapping 語意欄位名稱，operator 僅用 =、!=、IN、LIKE、>、>=、<、<=。多項條件以 AND 組合；IN 表示符合清單任一值。",

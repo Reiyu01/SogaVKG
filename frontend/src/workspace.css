@@ -243,8 +243,13 @@
 .app-routes > * { min-width: 0; }
 .skip-link { position: fixed; z-index: 100; top: 8px; left: 8px; transform: translateY(-150%); padding: 10px 14px; border-radius: 8px; background: #fff; box-shadow: 0 4px 16px #20324726; }
 .skip-link:focus { transform: translateY(0); }
-.instance-panel-backdrop { position: fixed; inset: 0; z-index: 30; width: 100%; height: 100%; border: 0; border-radius: 0; background: #14243b55; }
-.instance-panel-backdrop:hover { background: #14243b66; }
+.graph-canvas-workspace { position: relative; min-width: 0; overflow: hidden; }
+.graph-detail-backdrop { position: absolute; inset: 0; z-index: 30; width: 100%; height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; }
+.graph-detail-backdrop:hover { background: transparent; }
+.graph-detail-panel { position: absolute; z-index: 31; top: 8px; right: 8px; bottom: 8px; overflow-y: auto; padding: 24px; background: #fff; box-shadow: -8px 0 32px #14243b22; }
+.graph-detail-panel--instance { width: min(430px, calc(100% - 16px)); }
+.graph-detail-panel--concept { width: min(620px, calc(100% - 16px)); }
+.graph-detail-yaml { max-height: 46%; margin: 0; padding: 16px; border-radius: 10px; background: #101a2a; color: #e4edf8; font-size: 13px; line-height: 1.6; overflow: auto; white-space: pre; }
 .not-found-page { display: grid; min-height: 100%; place-items: center; }
 .not-found-content { max-width: 520px; padding: 32px; text-align: center; }
 .not-found-content p { color: #62758a; }
@@ -430,6 +435,8 @@ form :user-invalid:focus-visible { outline-color: #c74747; }
   .page-header { flex-direction: column; }
   .project-tabs { gap: 14px; }
   .graph-table-panel { height: 45%; min-height: 200px; padding: 12px; }
+  .graph-detail-panel { padding: 16px; }
+  .graph-detail-yaml { max-height: 42%; font-size: 12px; }
   .graph-table-panel > .row-between { align-items: flex-start; }
   .graph-table-panel > .row-between > .actions { flex: 1 1 100%; }
   .graph-table-panel > .row-between > .actions input { flex: 1 1 150px; min-width: 0; }

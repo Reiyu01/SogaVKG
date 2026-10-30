@@ -15,6 +15,9 @@ def build_schema_description(mapper: SemanticMapper, entity_alignments: list[dic
     for entity, mapping in mapper.mappings.items():
         label = mapping.get("label", entity)
         lines.append(f"## Entity: {entity}（顯示名稱：{label}；工具參數 entity 必須只填 {entity}）")
+        created_at = (mapping.get("metadata") or {}).get("created_at")
+        if created_at:
+            lines.append(f"概念節點建立時間（第一次加入此專案的 Mapping）：{created_at}")
 
         properties = mapping.get("properties", {})
         if properties:

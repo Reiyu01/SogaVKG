@@ -88,6 +88,7 @@ class MappingRequest(BaseModel):
     properties: dict[str, Any]
     display_property: str | None = None
     relations: dict[str, Any] = Field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 class MappingReplaceRequest(BaseModel):
     project_id: str
@@ -1170,6 +1171,7 @@ def get_mappings(project_id: str):
                     {},
                 ),
                 "display_property": mapping.get("display_property"),
+                "metadata": mapping.get("metadata", {}),
                 "relations": mapping.get(
                     "relations",
                     {},
