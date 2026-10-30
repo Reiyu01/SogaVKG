@@ -35,7 +35,10 @@ from app.adapters.source_adapter import create_source_adapter
 from app.repositories.platform_state import PlatformStateRepository
 from app.services.mapping_template_catalog import list_mapping_templates
 from app.services.mapping_relations import migrate_legacy_relations, represented_legacy_relation_ids
-from app.services.data_preflight import profile_table, preview_transformations, propose_import_plan, relation_candidates
+from app.services.data_preflight import (
+    profile_table, preview_transformations, propose_import_plan, propose_import_batch_plans,
+    relation_candidates, relation_candidates_for_batch,
+)
 from app.services.uploaded_table_adapter import UploadedTableAdapter, upload_directory
 from app.services.prepared_dataset import create_prepared_dataset, prepared_dataset_directory
 
@@ -108,6 +111,16 @@ class EntityAlignmentRequest(BaseModel):
 class DataPreflightRequest(BaseModel):
     source_id: str
     table: str = Field(min_length=1, max_length=200)
+    include_samples: bool = False
+
+class DataPreflightBatchItem(BaseModel):
+    kind: str = Field(pattern="^(source|upload)$")
+    source_id: str | None = None
+    upload_id: str | None = None
+    table: str = Field(min_length=1, max_length=200)
+
+class DataPreflightBatchRequest(BaseModel):
+    tables: list[DataPreflightBatchItem] = Field(min_length=1, max_length=20)
     include_samples: bool = False
 
 class DataPreviewRequest(DataPreflightRequest):
@@ -201,11 +214,18 @@ def validate_saved_transformations(value: Any) -> dict[str, list[dict[str, str]]
 
 
 def _project_mapping_context(project_id: str) -> list[dict[str, Any]]:
+    sources = {item["id"]: item for item in state_repository.list_sources(project_id)}
     return [{"entity": item.get("entity"), "label": item.get("label"),
+             "source_id": item.get("ingestion", {}).get("source_id"),
+             "source_name": sources.get(item.get("ingestion", {}).get("source_id"), {}).get("name"),
              "table": item.get("ingestion", {}).get("source_table") or item.get("source", {}).get("table"),
              "primary_key": item.get("ingestion", {}).get("primary_key"),
              "fields": sorted({value.get("column", name) for name, value in item.get("properties", {}).items()
-                               if isinstance(value, dict) and isinstance(value.get("column", name), str)})}
+                               if isinstance(value, dict) and isinstance(value.get("column", name), str)}),
+             "relations": [{"name": name, "target_entity": relation.get("target", {}).get("entity"),
+                            "foreign_key": relation.get("ingestion", {}).get("foreign_key"),
+                            "target_key": relation.get("ingestion", {}).get("target_key")}
+                           for name, relation in item.get("relations", {}).items()]}
             for item in get_mapping_service(project_id).list_mappings()]
 
 
@@ -796,6 +816,109 @@ def data_import_preflight(project_id: str, body: DataPreflightRequest):
         }
     except (KeyError, RuntimeError, ValueError) as error:
         raise HTTPException(status_code=400, detail=f"Could not prepare import preview: {error}") from error
+
+
+@router.post("/projects/{project_id}/data-preflight/batch")
+def data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest):
+    """Analyze only explicitly selected tables and compare them with each other and existing Mappings."""
+    seen: set[tuple[str, str, str]] = set()
+    profiles: list[dict[str, Any]] = []
+    result_sources: dict[str, dict[str, Any]] = {}
+    adapters_by_source: dict[str, Any] = {}
+    try:
+        for item in body.tables:
+            identifier = item.upload_id if item.kind == "upload" else item.source_id
+            if not identifier:
+                raise ValueError(f"{item.kind} 類型需要提供對應的來源 ID")
+            unique_key = (item.kind, identifier, item.table)
+            if unique_key in seen:
+                raise ValueError(f"重複選取資料表：{item.table}")
+            seen.add(unique_key)
+            if item.kind == "upload":
+                metadata, adapter = _uploaded_import(project_id, identifier)
+                source_info = {"id": identifier, "name": metadata.get("name", identifier), "source_type": "uploaded_file"}
+            else:
+                source_info = state_repository.get_source(identifier)
+                if not source_info or source_info.get("project_id") != project_id:
+                    raise ValueError("資料來源不存在於所選專案")
+                if not source_info.get("active"):
+                    raise ValueError(f"資料來源「{source_info.get('name', identifier)}」尚未啟用")
+                adapter = adapters_by_source.get(identifier)
+                if adapter is None:
+                    try:
+                        adapter = create_source_adapter(source_info["source_type"], source_config_with_runtime_password(source_info))
+                    except Exception as error:
+                        raise ValueError(f"無法連線資料來源「{source_info.get('name', identifier)}」：{error}") from error
+            if item.kind == "upload" and identifier in adapters_by_source:
+                adapter = adapters_by_source[identifier]
+            profile = profile_table(adapter, item.table)
+            ref = f"{item.kind}:{identifier}:{item.table}"
+            profile.update({"ref": ref, "source_id": identifier, "source_name": source_info.get("name"), "kind": item.kind})
+            profiles.append(profile)
+            result_sources[ref] = {"kind": item.kind, "id": identifier, "name": source_info.get("name"), "source_type": source_info.get("source_type"), "table": item.table}
+            adapters_by_source[identifier] = adapter
+
+        targets = [{
+            "source_id": profile["source_id"], "source_name": profile["source_name"], "table": profile["table"],
+            "columns": [item["name"] for item in profile["columns"]],
+            "rows": profile["_sample_rows"], "total_rows": profile["total_rows"],
+            "primary_key": profile.get("primary_key_assessment", {}).get("column"),
+        } for profile in profiles]
+        mappings = _project_mapping_context(project_id)
+        all_sources = {item["id"]: item for item in state_repository.list_sources(project_id) if item.get("active")}
+        mapping_targets: dict[tuple[str, str], dict[str, Any]] = {}
+        for mapping in mappings:
+            source_id = mapping.get("source_id")
+            table = mapping.get("table")
+            if not source_id or not table or source_id not in all_sources:
+                continue
+            if any(profile["source_id"] == source_id and profile["table"] == table for profile in profiles):
+                continue
+            source = all_sources[source_id]
+            adapter = adapters_by_source.get(source_id)
+            if adapter is None:
+                adapter = create_source_adapter(source["source_type"], source_config_with_runtime_password(source))
+                adapters_by_source[source_id] = adapter
+            available = adapter.table_columns(table)
+            columns = (set(mapping.get("fields", [])) | {mapping.get("primary_key")} |
+                       {relation.get("target_key") for other in mappings for relation in other.get("relations", [])
+                        if relation.get("target_entity") == mapping.get("entity")})
+            columns = {column for column in columns if column and column in available}
+            if not columns:
+                continue
+            rows = adapter.query_rows(table, columns=columns, limit=20)
+            target_key = (source_id, table)
+            current = mapping_targets.get(target_key)
+            if current is None:
+                mapping_targets[target_key] = {
+                    "source_id": source_id, "source_name": mapping.get("source_name") or source.get("name"),
+                    "table": table, "columns": sorted(columns), "rows": rows,
+                    "primary_key": mapping.get("primary_key"), "entity": mapping.get("entity"), "label": mapping.get("label"),
+                }
+            elif current.get("entity") != mapping.get("entity"):
+                current["entity"] = None
+                current["label"] = None
+        targets.extend(mapping_targets.values())
+        candidates_by_ref = relation_candidates_for_batch(profiles, targets)
+        suggestions_by_ref, model_used = propose_import_batch_plans(profiles, candidates_by_ref, body.include_samples, mappings)
+        results = []
+        for profile in profiles:
+            ref = profile["ref"]
+            suggestions = suggestions_by_ref[ref]
+            transforms = [{"operation": item["operation"], "column": item["column"]} for item in suggestions.get("cleanup_suggestions", []) if item.get("apply_by_default") is True]
+            public_profile = {key: value for key, value in profile.items() if not key.startswith("_") and key not in {"source_id", "source_name", "kind", "ref"}}
+            preview_rows = preview_transformations(profile["_sample_rows"], transforms, suggestions.get("primary_key", {}).get("generate_platform_id", False))
+            results.append({
+                "ref": ref, "source": result_sources[ref], "profile": public_profile,
+                "relation_candidates": candidates_by_ref[ref], "suggestions": suggestions,
+                "preview": {"read_only": True, "rows": preview_rows, "original_rows": profile["preview_rows"], "transformations": transforms},
+            })
+        return {"project_id": project_id, "results": results, "model_used": model_used,
+                "notice": "只分析本次選取的資料表與專案既有 Mapping 結構；這是唯讀預覽，不會修改來源資料。"}
+    except HTTPException:
+        raise
+    except (KeyError, RuntimeError, ValueError, StopIteration) as error:
+        raise HTTPException(status_code=400, detail=f"Could not prepare batch import preview: {error}") from error
 
 
 @router.post("/projects/{project_id}/data-preflight/preview")

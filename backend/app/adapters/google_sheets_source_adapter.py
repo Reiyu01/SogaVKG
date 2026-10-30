@@ -44,6 +44,7 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         self._worksheets: dict[str, Any] = {}
         self._last_header_cache_hit = False
         self.last_query_metrics: dict[str, Any] | None = None
+        self._column_values_cache: dict[tuple[str, str], list[Any]] = {}
 
     def _cache_key(self) -> tuple[str, str]:
         service_account = self.config.get("service_account_info") or {}
@@ -521,6 +522,13 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
             return set(self._excel_tables[table][0])
         return set(self._load_headers(table))
 
+    def table_column_order(self, table: str) -> list[str]:
+        if self._excel_file:
+            if table not in self._excel_tables:
+                raise KeyError(table)
+            return list(self._excel_tables[table][0])
+        return list(self._load_headers(table))
+
     def read_rows(self, table: str) -> list[dict[str, Any]]:
         if self._excel_file:
             if table not in self._excel_tables:
@@ -529,7 +537,24 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         return self._rows(table)
 
     def values(self, table: str, column: str) -> set[Any]:
-        return {row.get(column) for row in self._rows(table)}
+        return {value for value in self.column_values(table, column) if value not in (None, "")}
+
+    def column_values(self, table: str, column: str) -> list[Any]:
+        """Read a single complete column for key checks without loading other cells."""
+        key = (table, column)
+        if key in self._column_values_cache:
+            return list(self._column_values_cache[key])
+        headers = self._load_headers(table)
+        try:
+            index = headers.index(column) + 1
+        except ValueError as error:
+            raise ValueError(f"Unknown source column: {column}") from error
+        if self._excel_file:
+            values = [row.get(column) for row in self._excel_tables[table][1]]
+        else:
+            values = self._worksheet(table).col_values(index)[1:]
+        self._column_values_cache[key] = list(values)
+        return values
 
     @staticmethod
     def _same_key(candidate: Any, value: Any) -> bool:
@@ -585,11 +610,14 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         return result
 
     def duplicate_keys(self, table: str, primary_key: str) -> dict[str, Any]:
-        counts = Counter(row.get(primary_key) for row in self._rows(table) if row.get(primary_key) not in (None, ""))
+        values = self.column_values(table, primary_key)
+        counts = Counter(value for value in values if value not in (None, ""))
         duplicates = [(value, occurrences) for value, occurrences in counts.items() if occurrences > 1]
         duplicates.sort(key=lambda item: (-item[1], str(item[0])))
         return {
             "duplicate_key_count": len(duplicates),
             "duplicate_row_count": sum(occurrences - 1 for _, occurrences in duplicates),
+            "missing_key_rows": sum(value in (None, "") for value in values),
+            "total_rows": len(values),
             "samples": [{"primary_key": value, "occurrences": occurrences} for value, occurrences in duplicates[:20]],
         }

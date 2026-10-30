@@ -26,15 +26,37 @@ def _normalized(value: Any) -> str | None:
     return str(value).strip().casefold()
 
 
+def _sample_type(values: list[Any]) -> str:
+    present = [value for value in values if not _empty(value)]
+    if not present:
+        return "unknown"
+    if all(isinstance(value, bool) for value in present):
+        return "boolean"
+    if all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in present):
+        return "number"
+    return "string"
+
+
 def profile_table(adapter, table: str) -> dict[str, Any]:
-    schema = adapter.inspect_schema()
-    table_schema = next((item for item in schema.get("tables", []) if item.get("name") == table), None)
-    if table_schema is None:
-        raise ValueError(f"Table {table!r} does not exist in this source")
-    total_rows = int(table_schema.get("row_count") or 0)
-    columns = table_schema.get("columns", [])
-    rows = adapter.fetch_rows(table, limit=max(1, min(total_rows, MAX_PROFILE_ROWS))) if total_rows else []
-    sampled = total_rows > len(rows)
+    if getattr(adapter, "source_type", "") == "google_sheets":
+        column_order = getattr(adapter, "table_column_order", None)
+        headers = column_order(table) if column_order else sorted(adapter.table_columns(table))
+        if not headers:
+            raise ValueError(f"Table {table!r} does not have readable columns")
+        rows = adapter.query_rows(table, columns=set(headers), limit=MAX_PROFILE_ROWS)
+        columns = [{"name": name, "type": "unknown", "nullable": True, "primary_key": False} for name in headers]
+        total_rows = None
+        schema_source_type = "google_sheets"
+    else:
+        schema = adapter.inspect_schema()
+        table_schema = next((item for item in schema.get("tables", []) if item.get("name") == table), None)
+        if table_schema is None:
+            raise ValueError(f"Table {table!r} does not exist in this source")
+        total_rows = int(table_schema.get("row_count") or 0)
+        columns = table_schema.get("columns", [])
+        rows = adapter.query_rows(table, columns={item["name"] for item in columns}, limit=max(1, min(total_rows, MAX_PROFILE_ROWS))) if total_rows else []
+        schema_source_type = schema.get("source_type")
+    sampled = total_rows is None or total_rows > len(rows)
     column_profiles = []
     candidate_keys = []
     for column in columns:
@@ -47,7 +69,7 @@ def profile_table(adapter, table: str) -> dict[str, Any]:
         is_candidate = bool(values) and empty_count == 0 and len(distinct) == len(values)
         item = {
             "name": name,
-            "type": column.get("type") or "unknown",
+            "type": column.get("type") if column.get("type") != "unknown" else _sample_type(values),
             "nullable": column.get("nullable"),
             "source_primary_key": bool(column.get("primary_key")),
             "sample_count": len(values),
@@ -90,8 +112,10 @@ def profile_table(adapter, table: str) -> dict[str, Any]:
                 duplicates = adapter.duplicate_keys(table, candidate)
             except Exception:
                 continue
-            if total_rows and len(values) == total_rows and all(not _empty(value) for value in values) and not duplicates.get("duplicate_key_count"):
+            complete_count = total_rows or duplicates.get("total_rows")
+            if complete_count and len(values) == complete_count and not duplicates.get("missing_key_rows") and not duplicates.get("duplicate_key_count"):
                 usable_key = candidate
+                total_rows = complete_count
                 key_reason = f"「{candidate}」在完整資料表中每列都有不同值，建議沿用並在 Mapping 設為主鍵。"
                 break
     primary_key_assessment = {
@@ -101,9 +125,10 @@ def profile_table(adapter, table: str) -> dict[str, Any]:
         "reason": key_reason,
         "check_scope": "full" if usable_key and not declared_keys else "schema_and_sample",
     }
+    sampled = total_rows is None or total_rows > len(rows)
     return {
         "table": table,
-        "source_type": schema.get("source_type"),
+        "source_type": schema_source_type,
         "total_rows": total_rows,
         "sampled_rows": len(rows),
         "sampled": sampled,
@@ -196,6 +221,60 @@ def relation_candidates(selected_source_id: str, selected_table: str, selected_a
                     })
     candidates.sort(key=lambda item: (max(item["source_coverage"], item["target_coverage"]), item["matched_distinct_values"], item["source_column"] == item["target_column"]), reverse=True)
     return candidates[:30]
+
+
+def relation_candidates_for_batch(profiles: list[dict[str, Any]], targets: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Compare explicitly selected tables with one another and mapped targets."""
+    results: dict[str, list[dict[str, Any]]] = {item["ref"]: [] for item in profiles}
+    for source in profiles:
+        source_columns = [item["name"] for item in source["columns"]]
+        source_counts = {
+            name: Counter(value for row in source["_sample_rows"] if (value := _normalized(row.get(name))) is not None)
+            for name in source_columns
+        }
+        for target in targets:
+            if (source["source_id"], source["table"]) == (target["source_id"], target["table"]):
+                continue
+            target_counts = {
+                name: Counter(value for row in target["rows"] if (value := _normalized(row.get(name))) is not None)
+                for name in target["columns"]
+            }
+            for source_column in source_columns:
+                left = source_counts[source_column]
+                if not left:
+                    continue
+                for target_column in target["columns"]:
+                    right = target_counts[target_column]
+                    overlap = set(left) & set(right)
+                    if not overlap:
+                        continue
+                    left_coverage = len(overlap) / len(left)
+                    right_coverage = len(overlap) / len(right)
+                    same_name = re.sub(r"[^a-z0-9]", "", source_column.casefold()) == re.sub(r"[^a-z0-9]", "", target_column.casefold())
+                    if max(left_coverage, right_coverage) < 0.2 and not same_name:
+                        continue
+                    stable = f"{source['source_id']}:{source['table']}:{source_column}:{target['source_id']}:{target['table']}:{target_column}"
+                    candidate_id = hashlib.sha256(stable.encode()).hexdigest()[:16]
+                    results[source["ref"]].append({
+                        "candidate_id": candidate_id, "source_entity_hint": source["table"],
+                        "source_column": source_column, "target_source_id": target["source_id"],
+                        "target_source_name": target.get("source_name"), "target_table": target["table"],
+                        "target_column": target_column, "target_column_is_primary_key": target_column == target.get("primary_key"),
+                        "target_entity": target.get("entity"), "target_entity_label": target.get("label"),
+                        "target_mapping_exists": bool(target.get("entity")), "matched_distinct_values": len(overlap),
+                        "source_coverage": round(left_coverage, 3), "target_coverage": round(right_coverage, 3),
+                        "source_duplicate_key_count": sum(count > 1 for count in left.values()),
+                        "target_duplicate_key_count": sum(count > 1 for count in right.values()),
+                        "source_sample_rows": len(source["_sample_rows"]), "target_sample_rows": len(target["rows"]),
+                        "source_total_rows": source.get("total_rows"), "target_total_rows": target.get("total_rows"),
+                        "analysis_scope": "sample", "sample_matches": sorted(overlap)[:5],
+                    })
+        results[source["ref"]].sort(
+            key=lambda item: (max(item["source_coverage"], item["target_coverage"]), item["matched_distinct_values"], item["target_column_is_primary_key"]),
+            reverse=True,
+        )
+        results[source["ref"]] = results[source["ref"]][:30]
+    return results
 
 
 def _fallback_suggestions(profile: dict[str, Any], candidates: list[dict[str, Any]], note: str) -> dict[str, Any]:
@@ -321,6 +400,83 @@ def propose_import_plan(profile: dict[str, Any], candidates: list[dict[str, Any]
     except Exception as error:
         fallback = _fallback_suggestions(profile, candidates, f"AI 建議服務暫時無法使用，已回退規則式建議：{error}")
         return fallback, False
+
+
+def propose_import_batch_plans(profiles: list[dict[str, Any]], candidates_by_ref: dict[str, list[dict[str, Any]]], include_samples: bool = True, project_mappings: list[dict[str, Any]] | None = None) -> tuple[dict[str, dict[str, Any]], bool]:
+    """Ask once about the selected batch so the model can reason across tables."""
+    base_url, model_name = os.getenv("MY_MODEL_BASE_URL"), os.getenv("MY_MODEL_NAME")
+    if not base_url or not model_name:
+        return {item["ref"]: _fallback_suggestions(item, candidates_by_ref.get(item["ref"], []), "模型尚未設定，使用規則式初步建議。") for item in profiles}, False
+
+    safe_profiles = []
+    for profile in profiles:
+        safe = {key: profile[key] for key in ("ref", "table", "source_type", "total_rows", "sampled_rows", "sampled", "columns", "candidate_primary_keys", "primary_key_assessment") if key in profile}
+        if not include_samples:
+            safe["columns"] = [{key: value for key, value in column.items() if key != "sample_values"} for column in safe.get("columns", [])]
+        safe_profiles.append(safe)
+    safe_candidates = {ref: values if include_samples else [{key: value for key, value in item.items() if key != "sample_matches"} for item in values] for ref, values in candidates_by_ref.items()}
+    mapping_context = [{key: item.get(key) for key in ("entity", "label", "table", "primary_key", "fields", "relations")} for item in (project_mappings or [])]
+    prompt = (
+        "你是資料導入前的整理建議助手。一次分析 SELECTED_TABLES 中所有已選表格，跨表比較欄位與候選值，並參照 PROJECT_MAPPINGS 中的既有 Entity、欄位、主鍵和關係。"
+        "只提出有資料依據的建議；關聯必須引用對應表格的 relation_candidates.candidate_id。樣本重疊只是線索，需說明匹配率及限制，不可當成確定關係。不得建議刪列或自行填外鍵。"
+        "每張表的主鍵判斷必須服從 primary_key_assessment：usable 時沿用指定欄位且不可新增第二個主鍵；needs_new_key 時建議新增專屬、穩定、唯一的 ID 欄並為既有列產生一次 UUID。沒有必要修改時明確回覆不需要修改。"
+        "JSON 格式：{tables:[{ref:string, summary:string, entity:{name,label,reason}, primary_key:{action, column, suggested_column_name, generate_platform_id, reason, confidence}, cleanup_suggestions:[{column,operation,reason}], relation_suggestions:[{candidate_id,reason}], user_instructions:[{step,action,reason}]}]}. "
+        "只能輸出 JSON。每個 ref 必須與輸入完全相同；欄位不得跨表引用。Entity 名稱以英文字母開頭，只用英文字母、數字與底線。"
+        + ("欄位 sample_values 是使用者同意提供的少量樣本。" if include_samples else "使用者未同意提供樣本值，禁止推測實際值，只能依欄名和統計分析。")
+        + "\nSELECTED_TABLES=" + json.dumps(safe_profiles, ensure_ascii=False, default=str)
+        + "\nRELATION_CANDIDATES=" + json.dumps(safe_candidates, ensure_ascii=False, default=str)
+        + "\nPROJECT_MAPPINGS=" + json.dumps(mapping_context, ensure_ascii=False, default=str)
+    )
+    try:
+        client = OpenAI(base_url=base_url, api_key=os.getenv("MY_MODEL_API_KEY", "not-needed"))
+        response = client.chat.completions.create(model=model_name, messages=[{"role": "user", "content": prompt}])
+        raw = response.choices[0].message.content or "{}"
+        start, end = raw.find("{"), raw.rfind("}")
+        decoded = json.loads(raw[start:end + 1])
+        suggestions_by_ref = {item.get("ref"): item.get("suggestions", item) for item in decoded.get("tables", []) if isinstance(item, dict)}
+        results: dict[str, dict[str, Any]] = {}
+        for profile in profiles:
+            ref = profile["ref"]
+            candidates = candidates_by_ref.get(ref, [])
+            suggestion = suggestions_by_ref.get(ref)
+            if not isinstance(suggestion, dict):
+                results[ref] = _fallback_suggestions(profile, candidates, "AI 未回傳此表格的有效建議，已使用規則式分析。")
+                continue
+            results[ref] = _normalize_batch_suggestion(profile, candidates, suggestion)
+        return results, True
+    except Exception as error:
+        return {item["ref"]: _fallback_suggestions(item, candidates_by_ref.get(item["ref"], []), f"AI 建議服務暫時無法使用，已回退規則式建議：{error}") for item in profiles}, False
+
+
+def _normalize_batch_suggestion(profile: dict[str, Any], candidates: list[dict[str, Any]], suggestions: dict[str, Any]) -> dict[str, Any]:
+    fallback = _fallback_suggestions(profile, candidates, "")
+    key = suggestions.get("primary_key")
+    if not isinstance(key, dict):
+        key = {}
+    key.update(fallback["primary_key"])
+    valid_candidates = {item["candidate_id"] for item in candidates}
+    relations = suggestions.get("relation_suggestions")
+    suggestions["relation_suggestions"] = [item for item in relations if isinstance(item, dict) and item.get("candidate_id") in valid_candidates] if isinstance(relations, list) else []
+    valid_columns = {item["name"] for item in profile["columns"]}
+    cleanup = suggestions.get("cleanup_suggestions")
+    suggestions["cleanup_suggestions"] = [{**item, "apply_by_default": True} for item in cleanup if isinstance(item, dict) and item.get("column") in valid_columns and item.get("operation") in {"trim_whitespace", "blank_to_null"}] if isinstance(cleanup, list) else []
+    instructions = suggestions.get("user_instructions")
+    instructions = instructions if isinstance(instructions, list) else []
+    normalized = [{"step": str(item.get("step") or "建議")[:80], "action": str(item.get("action") or "")[:500], "reason": str(item.get("reason") or "")[:500]} for item in instructions if isinstance(item, dict) and item.get("action") and not re.search(r"主鍵|primary.?key", str(item.get("step", "")) + str(item.get("action", "")), re.IGNORECASE)][:7]
+    if key["generate_platform_id"]:
+        normalized.insert(0, {"step": "新增主鍵欄位", "action": f"在「{profile['table']}」最前面新增「{key['suggested_column_name']}」欄，為每筆資料產生一個唯一 UUID；既有資料產生一次後要保存，後續更新不可重新產生。", "reason": key["reason"]})
+    suggestions["user_instructions"] = normalized[:8]
+    if key["action"] == "keep_existing":
+        suggestions["summary"] = f"現有主鍵「{key['column']}」可沿用，不需要新增第二個主鍵欄位。"
+    else:
+        suggestions["summary"] = str(suggestions.get("summary") or fallback["summary"])
+    entity = suggestions.get("entity") if isinstance(suggestions.get("entity"), dict) else {}
+    name = re.sub(r"[^A-Za-z0-9_]", "", str(entity.get("name", "")))
+    if not name or not name[0].isalpha():
+        name = fallback["entity"]["name"]
+    suggestions["entity"] = {"name": name, "label": str(entity.get("label") or profile["table"] or name), "reason": str(entity.get("reason") or "參照所選資料表與專案既有 Mapping 提出。")}
+    suggestions["primary_key"] = key
+    return suggestions
 
 
 def preview_transformations(rows: list[dict[str, Any]], transformations: list[dict[str, Any]], generate_platform_id: bool) -> list[dict[str, Any]]:

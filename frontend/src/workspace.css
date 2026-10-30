@@ -208,6 +208,17 @@
 .data-import-next > div { display: grid; gap: 4px; }
 .data-import-next strong { color: #23415e; font-size: 16px; }
 .data-import-next span { color: #5d6f83; font-size: 15px; }
+.data-import-batch { margin-top: 18px; padding: 16px 18px; border: 1px solid #dce5ef; border-radius: 10px; background: #f8fafc; }
+.data-import-batch h3 { margin: 0; }
+.data-import-batch p { margin: 2px 0 0; color: #607188; font-size: 14px !important; }
+.data-import-batch ul { display: grid; gap: 4px; margin: 12px 0 0; padding: 0; list-style: none; }
+.data-import-batch li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 0; border-top: 1px solid #e4ebf2; }
+.data-import-batch li span { display: grid; min-width: 0; }
+.data-import-batch li small { color: #64758a; }
+.data-import-result-tabs { display: flex; gap: 8px; overflow-x: auto; padding: 2px 0 8px; }
+.data-import-result-tabs button { display: grid; min-width: 160px; justify-items: start; text-align: left; }
+.data-import-result-tabs button.active { border-color: #93b9dc; background: #edf5fc; color: #145c96; }
+.data-import-result-tabs small { color: #64758a; }
 .data-import-source-guide { margin: 8px 0 14px; padding: 12px 14px; border: 1px solid #dce6f0; border-radius: 9px; background: #f8fafc; color: #30445c; }
 .data-import-source-guide summary { cursor: pointer; font-size: 15px; font-weight: 700; }
 .data-import-source-guide p { margin-bottom: 8px; font-size: 15px; }

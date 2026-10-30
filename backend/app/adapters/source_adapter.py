@@ -336,6 +336,10 @@ class TransformingSourceAdapter(SourceAdapter):
     def table_columns(self, table: str) -> set[str]:
         return self.adapter.table_columns(table)
 
+    def table_column_order(self, table: str) -> list[str]:
+        ordering = getattr(self.adapter, "table_column_order", None)
+        return ordering(table) if ordering else sorted(self.table_columns(table))
+
     def read_rows(self, table: str) -> list[dict[str, Any]]:
         return self._transform(table, self.adapter.read_rows(table))
 
@@ -350,7 +354,7 @@ class TransformingSourceAdapter(SourceAdapter):
         if order_by:
             requested.add(order_by[0])
         transformed_columns = {item.get("column") for item in self.transformations.get(table, [])}
-        if transformed_columns & requested:
+        if transformed_columns & requested and (filters or order_by):
             # A filter/order on a transformed value must run after cleanup to
             # preserve query semantics, so use the full-row safe fallback.
             if hasattr(self.adapter, "last_query_metrics"):
@@ -383,7 +387,16 @@ class TransformingSourceAdapter(SourceAdapter):
     def values(self, table: str, column: str) -> set[Any]:
         if column not in self.table_columns(table):
             raise ValueError(f"Unknown source column: {column}")
-        return {row.get(column) for row in self.read_rows(table)}
+        return {value for value in self.column_values(table, column) if value is not None}
+
+    def column_values(self, table: str, column: str) -> list[Any]:
+        if column not in self.table_columns(table):
+            raise ValueError(f"Unknown source column: {column}")
+        reader = getattr(self.adapter, "column_values", None)
+        if reader is None:
+            return [row.get(column) for row in self.read_rows(table)]
+        values = reader(table, column)
+        return [self._transform(table, [{column: value}], only_columns={column})[0].get(column) for value in values]
 
     def count_rows(self, table: str, *, primary_key: str, filters: list[dict[str, Any]] | None = None, key_column: str | None = None, keys: set[Any] | None = None) -> int:
         transformed_columns = {item.get("column") for item in self.transformations.get(table, [])}
@@ -396,7 +409,7 @@ class TransformingSourceAdapter(SourceAdapter):
         rules = self.transformations.get(table, [])
         transformed = {item.get("column") for item in rules}
         requested = set(columns or self.table_columns(table)) | ({column} if column else set())
-        if not (requested & transformed):
+        if column not in transformed:
             rows = self.adapter.find_rows(table, column, value, limit, columns=requested)
             return self._transform(table, rows, only_columns=requested)
         rows = self.read_rows(table)
