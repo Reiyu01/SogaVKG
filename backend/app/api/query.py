@@ -24,6 +24,7 @@ from app.services.sqlite_semantic_query import SQLiteSemanticQueryService
 from app.services.source_resolution import resolve_entity_source_adapters
 from app.services.mapping_relations import mapping_relations, migrate_legacy_relations, represented_legacy_relation_ids
 from app.services.mapping_service import MappingService
+from app.services.source_diagnostics import source_error_http_exception
 from app.repositories.platform_state import PlatformStateRepository
 from app.api.auth import authenticate_project_api_key
 
@@ -61,6 +62,14 @@ def get_mapper(project_id: str | None = None) -> SemanticMapper:
     return mapper
 
 
+def _entity_source_type(project_id: str, entity: str) -> str | None:
+    mapper = get_mapper(project_id)
+    mapping = mapper.mappings.get(entity)
+    source_id = (mapping or {}).get("ingestion", {}).get("source_id")
+    source = state_repository.get_source(source_id) if source_id else None
+    return source.get("source_type") if source and source.get("project_id") == project_id else None
+
+
 def get_projection_service(project_id: str, entities: set[str] | None = None) -> GraphProjectionService:
     """Resolve the project's active source adapters for read-only projection."""
     if state_repository.get_project(project_id) is None:
@@ -74,8 +83,13 @@ def get_projection_service(project_id: str, entities: set[str] | None = None) ->
     mapper = get_mapper(project_id)
     try:
         return GraphProjectionService(mapper, resolve_entity_source_adapters(mapper, sources, entities=entities), state_repository.list_entity_alignments(project_id))
-    except (FileNotFoundError, ValueError) as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
+    except HTTPException:
+        raise
+    except Exception as error:
+        source_id = next((mapper.get_entity(entity).get("ingestion", {}).get("source_id") for entity in (entities or set(mapper.mappings)) if entity in mapper.mappings), None)
+        source = next((item for item in sources if item["id"] == source_id), None)
+        source_type = source["source_type"] if source else (sources[0]["source_type"] if sources else None)
+        raise source_error_http_exception(source_type, error, prefix="載入圖譜來源失敗") from error
 
 
 # ======================================================
@@ -321,24 +335,30 @@ def get_graph_projection(project_id: str, limit: int = 120):
     """Return a bounded data graph projected from the source using its Mapping."""
     try:
         return get_projection_service(project_id).project(limit)
-    except (sqlite3.Error, ValueError) as error:
-        raise HTTPException(status_code=400, detail=f"Could not project graph: {error}") from error
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise source_error_http_exception(None, error, prefix="載入圖譜資料失敗") from error
 
 
 @router.get("/graph/projection/records")
 def get_projection_records(project_id: str, entity: str, limit: int = 50, keyword: str | None = None):
     try:
         return get_projection_service(project_id).records(entity, limit, keyword)
-    except (sqlite3.Error, ValueError) as error:
-        raise HTTPException(status_code=400, detail=f"Could not read mapped records: {error}") from error
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise source_error_http_exception(_entity_source_type(project_id, entity), error, prefix=f"讀取「{entity}」資料失敗") from error
 
 
 @router.get("/graph/projection/search")
 def search_projection_nodes(project_id: str, keyword: str, entity: str | None = None, limit: int = 30):
     try:
         return get_projection_service(project_id).search(keyword, entity, limit)
-    except (sqlite3.Error, ValueError, KeyError) as error:
-        raise HTTPException(status_code=400, detail=f"Could not search graph instances: {error}") from error
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise source_error_http_exception(_entity_source_type(project_id, entity), error, prefix="搜尋圖譜實例失敗") from error
 
 
 @router.patch("/graph/projection/records/{entity}")
@@ -355,16 +375,20 @@ def update_projection_record(entity: str, request: GraphRecordUpdateRequest, pro
             logger.exception("Could not persist graph edit audit event project=%s entity=%s", project_id, entity)
         mapping = projection.mapper.get_entity(entity)
         return {"entity": entity, "primary_key": projection._primary_key(mapping), "label": projection._label(entity, mapping, row), "data": row}
-    except (sqlite3.Error, ValueError, LookupError, NotImplementedError) as error:
-        raise HTTPException(status_code=400, detail=f"Could not update mapped record: {error}") from error
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise source_error_http_exception(_entity_source_type(project_id, entity), error, prefix="更新圖譜資料失敗") from error
 
 
 @router.get("/graph/projection/entity")
 def get_projection_entity(project_id: str, entity: str, limit: int = 12):
     try:
         return get_projection_service(project_id, {entity}).entity_nodes(entity, limit)
-    except (sqlite3.Error, ValueError) as error:
-        raise HTTPException(status_code=400, detail=f"Could not expand entity: {error}") from error
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise source_error_http_exception(_entity_source_type(project_id, entity), error, prefix=f"展開「{entity}」失敗") from error
 
 
 @router.get("/graph/projection/neighbors")
@@ -381,5 +405,7 @@ def get_projection_neighbors(project_id: str, entity: str, source_id: str, limit
             if any(relation.get("target", {}).get("entity") == entity for relation in source_mapping.get("relations", {}).values()):
                 related_entities.add(source_entity)
         return get_projection_service(project_id, related_entities).neighbors(entity, source_id, limit)
-    except (sqlite3.Error, ValueError) as error:
-        raise HTTPException(status_code=400, detail=f"Could not expand node: {error}") from error
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise source_error_http_exception(_entity_source_type(project_id, entity), error, prefix=f"展開「{entity}」節點失敗") from error

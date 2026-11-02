@@ -1,0 +1,190 @@
+"""Provider-neutral, safe diagnostics for source connection and schema errors.
+
+New source adapters can either raise ``SourceAccessError`` with a stable code,
+or register a classifier with ``register_source_error_classifier``.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from dataclasses import asdict, dataclass
+from typing import Callable
+
+from fastapi import HTTPException
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class SourceDiagnostic:
+    code: str
+    message: str
+    action: str
+    retryable: bool = False
+    http_status: int = 400
+
+    def as_detail(self) -> dict:
+        return asdict(self)
+
+
+class SourceAccessError(Exception):
+    """Adapter-raised error already classified into a safe user message."""
+
+    def __init__(self, diagnostic: SourceDiagnostic):
+        super().__init__(diagnostic.message)
+        self.diagnostic = diagnostic
+
+
+ErrorClassifier = Callable[[Exception], SourceDiagnostic | None]
+_CLASSIFIERS: dict[str, ErrorClassifier] = {}
+
+
+def register_source_error_classifier(source_type: str, classifier: ErrorClassifier) -> None:
+    """Register a provider-specific classifier when adding a new Adapter."""
+    _CLASSIFIERS[source_type] = classifier
+
+
+def _http_status(error: Exception) -> int | None:
+    response = getattr(error, "response", None)
+    for value in (getattr(response, "status_code", None), getattr(error, "status_code", None), getattr(error, "code", None)):
+        try:
+            status = int(value)
+        except (TypeError, ValueError):
+            continue
+        if 100 <= status <= 599:
+            return status
+    return None
+
+
+def _message(error: Exception) -> str:
+    return str(error).casefold()
+
+
+def _credential_setup(error: Exception) -> SourceDiagnostic | None:
+    message = _message(error)
+    if "sogavkg_token_encryption_key" in message and ("設定" in message or "set " in message or "must be" in message):
+        return SourceDiagnostic("CREDENTIAL_ENCRYPTION_KEY_MISSING", "伺服器尚未設定憑證加密金鑰。", "請管理者在後端設定 SOGAVKG_TOKEN_ENCRYPTION_KEY 並重啟服務。", http_status=503)
+    if "無法解密" in message or "cannot decrypt" in message or "invalidtoken" in message:
+        return SourceDiagnostic("CREDENTIAL_DECRYPTION_FAILED", "已保存的來源憑證無法解密。", "請確認伺服器仍使用保存憑證時的同一把加密金鑰；若金鑰已遺失，請重新設定來源憑證。", http_status=503)
+    if "沒有已保存的連線憑證" in message or "no saved password" in message or "no saved credential" in message:
+        return SourceDiagnostic("SOURCE_CREDENTIAL_MISSING", "此資料來源尚未保存連線憑證。", "請在來源設定中輸入密碼或上傳憑證後，再重新檢查。")
+    if "credential_ref" in message and ("environment" in message or "環境變數" in message):
+        return SourceDiagnostic("SOURCE_CREDENTIAL_REFERENCE_INVALID", "來源憑證參照未解析到有效的後端環境變數。", "請確認 credential_ref 是後端環境變數名稱，且該變數已設定。")
+    return None
+
+
+def _postgresql(error: Exception) -> SourceDiagnostic | None:
+    sqlstate = getattr(error, "sqlstate", None)
+    message = _message(error)
+    if sqlstate == "28P01" or "password authentication failed" in message:
+        return SourceDiagnostic("SOURCE_AUTH_FAILED", "PostgreSQL 拒絕此帳號的密碼。", "請確認資料庫帳號與密碼；若使用 Docker，既有資料目錄不會因修改 POSTGRES_PASSWORD 而更新密碼。")
+    if sqlstate == "3D000" or "database" in message and "does not exist" in message:
+        return SourceDiagnostic("SOURCE_DATABASE_NOT_FOUND", "找不到指定的 PostgreSQL 資料庫。", "請確認 Database 名稱，並確認該資料庫已建立。")
+    if sqlstate == "42501" or "permission denied" in message or "insufficient privilege" in message:
+        return SourceDiagnostic("SOURCE_PERMISSION_DENIED", "資料庫帳號已連線，但沒有讀取所需資料表或 Schema 的權限。", "請授予此帳號讀取目標 Schema、資料表結構及資料的權限。")
+    if sqlstate == "42P01" or "relation" in message and "does not exist" in message:
+        return SourceDiagnostic("SOURCE_TABLE_NOT_FOUND", "PostgreSQL 找不到指定資料表。", "請確認資料表名稱、Schema，以及 Mapping 指向的資料表是否正確。")
+    if sqlstate == "3F000" or "schema" in message and "does not exist" in message:
+        return SourceDiagnostic("SOURCE_SCHEMA_NOT_FOUND", "PostgreSQL 找不到指定 Schema。", "請確認資料表所在 Schema，並確認來源設定使用正確的 Schema。")
+    if "no pg_hba.conf entry" in message:
+        return SourceDiagnostic("SOURCE_HOST_NOT_ALLOWED", "PostgreSQL 未允許此應用伺服器的主機連線。", "請在 PostgreSQL 主機設定允許應用伺服器 IP 的 pg_hba.conf 規則，並確認防火牆放行連接埠。")
+    if "could not translate host name" in message or "name or service not known" in message or "temporary failure in name resolution" in message:
+        return SourceDiagnostic("SOURCE_HOST_NOT_FOUND", "無法解析 PostgreSQL 主機名稱。", "請確認 Host 拼寫正確；Docker 網路中的服務名稱只能在相同 Docker 網路內使用。")
+    if "connection refused" in message or "network is unreachable" in message or "no route to host" in message:
+        return SourceDiagnostic("SOURCE_CONNECTION_REFUSED", "PostgreSQL 主機拒絕連線。", "請確認 PostgreSQL 正在執行、連接埠正確，且服務有監聽外部連線。", retryable=True, http_status=502)
+    if "timed out" in message or "timeout" in message:
+        return SourceDiagnostic("SOURCE_CONNECTION_TIMEOUT", "連線 PostgreSQL 逾時。", "請確認網路路由、防火牆及 PostgreSQL 主機狀態後重試。", retryable=True, http_status=504)
+    if "ssl" in message and any(word in message for word in ("certificate", "verify", "handshake")):
+        return SourceDiagnostic("SOURCE_TLS_FAILED", "PostgreSQL TLS 憑證驗證失敗。", "請確認資料庫 TLS 憑證與伺服器 SSL 設定。")
+    if isinstance(sqlstate, str) and sqlstate.startswith("08"):
+        return SourceDiagnostic("SOURCE_CONNECTION_FAILED", "無法建立 PostgreSQL 連線。", "請確認 Host、Port、網路、防火牆及資料庫服務狀態。", retryable=True, http_status=502)
+    return None
+
+
+def _google_sheets(error: Exception) -> SourceDiagnostic | None:
+    status = _http_status(error)
+    message = _message(error)
+    if status == 429 or "quota exceeded" in message or "read requests per minute" in message or "resource_exhausted" in message:
+        return SourceDiagnostic("SOURCE_RATE_LIMITED", "Google 暫時限制了試算表讀取頻率。", "請稍候再試；避免短時間重複讀取或同時驗證多個工作表。", retryable=True, http_status=429)
+    if status == 401 or "invalid_grant" in message or "unauthorized" in message or "invalid credentials" in message:
+        return SourceDiagnostic("SOURCE_AUTH_FAILED", "Google Service Account 憑證無效或已失效。", "請確認上傳的是有效的 Service Account JSON，並重新保存憑證。")
+    if status == 404 or "spreadsheetnotfound" in message or "file not found" in message:
+        return SourceDiagnostic("SOURCE_NOT_FOUND", "Google Drive 找不到這份試算表。", "請確認試算表 ID 正確，且檔案已分享給 Service Account 的 client_email。")
+    if status == 403 or "permission" in message or "not have permission" in message or "access denied" in message:
+        return SourceDiagnostic("SOURCE_PERMISSION_DENIED", "Service Account 沒有讀取此 Google 試算表的權限。", "請將檔案分享給憑證中的 client_email，並確認 Google Sheets API 與 Drive API 已啟用。")
+    if "must not be an office file" in message or "not supported for this document" in message:
+        return SourceDiagnostic("SOURCE_FORMAT_UNSUPPORTED", "Google Drive 不支援以此方式讀取 Office 檔案。", "請將檔案轉成 Google 試算表，或改用資料導入上傳 Excel 檔。")
+    return None
+
+
+def _sqlite(error: Exception) -> SourceDiagnostic | None:
+    message = _message(error)
+    if "unable to open database file" in message or "no such file or directory" in message:
+        return SourceDiagnostic("SOURCE_FILE_NOT_FOUND", "找不到 SQLite 資料庫檔案，或後端無法讀取該路徑。", "請確認檔案存在於後端主機，並檢查路徑與檔案讀取權限。")
+    if "no such table" in message:
+        return SourceDiagnostic("SOURCE_TABLE_NOT_FOUND", "SQLite 資料庫中找不到指定資料表。", "請確認資料表名稱及目前選取的資料庫檔案。")
+    if "database is locked" in message:
+        return SourceDiagnostic("SOURCE_TEMPORARILY_BUSY", "SQLite 資料庫目前正在處理其他寫入。", "稍候片刻後重試。", retryable=True, http_status=503)
+    if "malformed" in message or "not a database" in message:
+        return SourceDiagnostic("SOURCE_FILE_INVALID", "SQLite 檔案格式錯誤或檔案已損毀。", "請確認選取的是有效的 SQLite 資料庫檔案。")
+    return None
+
+
+def _uploaded_file(error: Exception) -> SourceDiagnostic | None:
+    if isinstance(error, FileNotFoundError):
+        return SourceDiagnostic("SOURCE_FILE_NOT_FOUND", "找不到已上傳的檔案。", "請重新上傳檔案後再試。")
+    message = _message(error)
+    if any(word in message for word in ("duplicate", "空白", "header", "欄名", "unsupported file", "could not parse", "worksheet", "encoding")):
+        return SourceDiagnostic("SOURCE_FILE_INVALID", "上傳檔案格式或欄名無法讀取。", "請確認檔案格式受支援，且欄名不為空白或重複。")
+    return None
+
+
+register_source_error_classifier("postgresql", _postgresql)
+register_source_error_classifier("google_sheets", _google_sheets)
+register_source_error_classifier("sqlite", _sqlite)
+register_source_error_classifier("uploaded_file", _uploaded_file)
+register_source_error_classifier("prepared_dataset", _uploaded_file)
+
+
+def diagnose_source_error(source_type: str | None, error: Exception) -> SourceDiagnostic:
+    if isinstance(error, SourceAccessError):
+        return error.diagnostic
+    for classifier in (_credential_setup, _CLASSIFIERS.get(source_type or "")):
+        if classifier:
+            diagnostic = classifier(error)
+            if diagnostic:
+                return diagnostic
+    if isinstance(error, TimeoutError):
+        return SourceDiagnostic("SOURCE_CONNECTION_TIMEOUT", "連線逾時。", "請確認來源服務與網路狀態後重試。", retryable=True, http_status=504)
+    if isinstance(error, PermissionError):
+        return SourceDiagnostic("SOURCE_PERMISSION_DENIED", "目前帳號沒有讀取來源的權限。", "請確認來源帳號的讀取權限。")
+    message = _message(error)
+    if any(term in message for term in ("source profile is unavailable", "unavailable source profile", "source is unavailable", "source profile not found", "來源已移除", "來源設定不存在")):
+        return SourceDiagnostic("SOURCE_PROFILE_UNAVAILABLE", "Mapping 指向的資料來源已不存在或已停用。", "請在專案中重新選取有效資料來源，或更新該 Entity 的 Mapping。", http_status=409)
+    if isinstance(error, (FileNotFoundError, OSError)) and source_type in {"sqlite", "uploaded_file", "prepared_dataset"}:
+        return SourceDiagnostic("SOURCE_FILE_NOT_FOUND", "找不到來源檔案，或後端無法讀取該路徑。", "請確認檔案存在於後端主機，並檢查路徑與讀取權限。")
+    if isinstance(error, (ValueError, KeyError)):
+        return SourceDiagnostic("SOURCE_CONFIGURATION_INVALID", "資料來源設定不完整或格式不正確。", "請檢查來源類型要求的欄位、連線資訊與憑證格式。")
+    return SourceDiagnostic("SOURCE_ACCESS_FAILED", "無法讀取資料來源。", "請檢查連線設定與來源服務狀態；若問題持續，請提供後端錯誤代碼給管理者。", retryable=True, http_status=502)
+
+
+def source_error_http_exception(source_type: str | None, error: Exception, *, prefix: str | None = None) -> HTTPException:
+    diagnostic = diagnose_source_error(source_type, error)
+    detail = diagnostic.as_detail()
+    error_id = uuid.uuid4().hex[:12]
+    detail["error_id"] = error_id
+    if prefix:
+        detail["message"] = f"{prefix}：{detail['message']}"
+    logger.warning("Source operation failed id=%s source_type=%s code=%s exception=%s", error_id, source_type or "unknown", diagnostic.code, type(error).__name__)
+    return HTTPException(status_code=diagnostic.http_status, detail=detail)
+
+
+def inspect_source_schema(source_type: str, config: dict):
+    """Shared schema-inspection boundary used by all source connection flows."""
+    from app.adapters.source_adapter import create_source_adapter
+
+    try:
+        return create_source_adapter(source_type, config).inspect_schema()
+    except Exception as error:
+        raise source_error_http_exception(source_type, error, prefix="讀取 Schema 失敗") from error

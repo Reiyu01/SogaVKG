@@ -41,6 +41,7 @@ from app.services.data_preflight import (
 )
 from app.services.uploaded_table_adapter import UploadedTableAdapter, upload_directory
 from app.services.prepared_dataset import create_prepared_dataset, prepared_dataset_directory
+from app.services.source_diagnostics import inspect_source_schema, source_error_http_exception
 
 router = APIRouter(
     prefix="/builder",
@@ -317,13 +318,13 @@ def builder_health():
 
 @router.post("/source/schema")
 def get_source_schema(request: SourceSchemaRequest):
-    config = dict(request.config)
-    if request.source_type == "sqlite":
-        config["path"] = str(resolve_sqlite_path(request.path or config.get("path")))
     try:
-        return create_source_adapter(request.source_type, config).inspect_schema()
-    except (KeyError, RuntimeError, ValueError) as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
+        config = dict(request.config)
+        if request.source_type == "sqlite":
+            config["path"] = str(resolve_sqlite_path(request.path or config.get("path")))
+    except Exception as error:
+        raise source_error_http_exception(request.source_type, error, prefix="來源設定錯誤") from error
+    return inspect_source_schema(request.source_type, config)
 
 
 # ======================================================
@@ -710,9 +711,10 @@ def inspect_saved_source(source_id: str, project_id: str):
     if not source or source.get("project_id") != project_id:
         raise HTTPException(status_code=404, detail="Source profile not found")
     try:
-        return create_source_adapter(source["source_type"], source_config_with_runtime_password(source)).inspect_schema()
+        config = source_config_with_runtime_password(source)
     except Exception as error:
-        raise HTTPException(status_code=400, detail=f"Could not inspect source: {error}") from error
+        raise source_error_http_exception(source["source_type"], error, prefix="來源憑證錯誤") from error
+    return inspect_source_schema(source["source_type"], config)
 
 
 def _preflight_adapter(project_id: str, source_id: str):
@@ -724,7 +726,7 @@ def _preflight_adapter(project_id: str, source_id: str):
     try:
         adapter = create_source_adapter(source["source_type"], source_config_with_runtime_password(source))
     except Exception as error:
-        raise HTTPException(status_code=400, detail=f"Could not connect to source: {error}") from error
+        raise source_error_http_exception(source["source_type"], error, prefix="連線來源失敗") from error
     return source, adapter
 
 
@@ -744,7 +746,10 @@ def _relation_candidates_for_project(project_id: str, selected_source_id: str, t
         source = state_repository.get_source(item["id"])
         if source is None or source.get("project_id") != project_id or not source.get("active"):
             raise ValueError("Related source is unavailable")
-        return create_source_adapter(source["source_type"], source_config_with_runtime_password(source))
+        try:
+            return create_source_adapter(source["source_type"], source_config_with_runtime_password(source))
+        except Exception as error:
+            raise source_error_http_exception(source["source_type"], error, prefix=f"連線關聯來源「{source.get('name', item['id'])}」失敗") from error
 
     candidates = relation_candidates(selected_source_id, table, adapter, project_sources, adapter_factory)
     mappings = get_mapping_service(project_id).list_mappings()
@@ -799,6 +804,9 @@ def data_import_preflight(project_id: str, body: DataPreflightRequest):
     source, adapter = _preflight_adapter(project_id, body.source_id)
     try:
         profile = profile_table(adapter, body.table)
+    except Exception as error:
+        raise source_error_http_exception(source["source_type"], error, prefix=f"讀取資料表「{body.table}」失敗") from error
+    try:
         candidates = _relation_candidates_for_project(project_id, body.source_id, body.table, adapter)
         suggestions, model_used = propose_import_plan(profile, candidates, body.include_samples, _project_mapping_context(project_id))
         public_profile = {key: value for key, value in profile.items() if not key.startswith("_")}
@@ -815,7 +823,7 @@ def data_import_preflight(project_id: str, body: DataPreflightRequest):
             "notice": "這是唯讀預覽，尚未套用或寫回任何資料；預覽 ID 不會保存，也不保證重新同步時維持不變。",
         }
     except (KeyError, RuntimeError, ValueError) as error:
-        raise HTTPException(status_code=400, detail=f"Could not prepare import preview: {error}") from error
+        raise HTTPException(status_code=400, detail={"code": "IMPORT_PREVIEW_FAILED", "message": "無法建立資料整理預覽。", "action": "請確認資料表欄位與 Mapping 設定後重試。", "retryable": False}) from error
 
 
 @router.post("/projects/{project_id}/data-preflight/batch")
@@ -825,6 +833,7 @@ def data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest
     profiles: list[dict[str, Any]] = []
     result_sources: dict[str, dict[str, Any]] = {}
     adapters_by_source: dict[str, Any] = {}
+    active_source_type = "unknown"
     try:
         for item in body.tables:
             identifier = item.upload_id if item.kind == "upload" else item.source_id
@@ -835,6 +844,7 @@ def data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest
                 raise ValueError(f"重複選取資料表：{item.table}")
             seen.add(unique_key)
             if item.kind == "upload":
+                active_source_type = "uploaded_file"
                 metadata, adapter = _uploaded_import(project_id, identifier)
                 source_info = {"id": identifier, "name": metadata.get("name", identifier), "source_type": "uploaded_file"}
             else:
@@ -845,13 +855,18 @@ def data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest
                     raise ValueError(f"資料來源「{source_info.get('name', identifier)}」尚未啟用")
                 adapter = adapters_by_source.get(identifier)
                 if adapter is None:
+                    active_source_type = source_info["source_type"]
                     try:
                         adapter = create_source_adapter(source_info["source_type"], source_config_with_runtime_password(source_info))
                     except Exception as error:
-                        raise ValueError(f"無法連線資料來源「{source_info.get('name', identifier)}」：{error}") from error
+                        raise source_error_http_exception(active_source_type, error, prefix=f"連線資料來源「{source_info.get('name', identifier)}」失敗") from error
             if item.kind == "upload" and identifier in adapters_by_source:
                 adapter = adapters_by_source[identifier]
-            profile = profile_table(adapter, item.table)
+            active_source_type = source_info["source_type"]
+            try:
+                profile = profile_table(adapter, item.table)
+            except Exception as error:
+                raise source_error_http_exception(active_source_type, error, prefix=f"讀取資料表「{item.table}」失敗") from error
             ref = f"{item.kind}:{identifier}:{item.table}"
             profile.update({"ref": ref, "source_id": identifier, "source_name": source_info.get("name"), "kind": item.kind})
             profiles.append(profile)
@@ -877,16 +892,27 @@ def data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest
             source = all_sources[source_id]
             adapter = adapters_by_source.get(source_id)
             if adapter is None:
-                adapter = create_source_adapter(source["source_type"], source_config_with_runtime_password(source))
+                active_source_type = source["source_type"]
+                try:
+                    adapter = create_source_adapter(source["source_type"], source_config_with_runtime_password(source))
+                except Exception as error:
+                    raise source_error_http_exception(active_source_type, error, prefix=f"連線既有來源「{source.get('name', source_id)}」失敗") from error
                 adapters_by_source[source_id] = adapter
-            available = adapter.table_columns(table)
+            active_source_type = source["source_type"]
+            try:
+                available = adapter.table_columns(table)
+            except Exception as error:
+                raise source_error_http_exception(active_source_type, error, prefix=f"讀取既有資料表「{table}」失敗") from error
             columns = (set(mapping.get("fields", [])) | {mapping.get("primary_key")} |
                        {relation.get("target_key") for other in mappings for relation in other.get("relations", [])
                         if relation.get("target_entity") == mapping.get("entity")})
             columns = {column for column in columns if column and column in available}
             if not columns:
                 continue
-            rows = adapter.query_rows(table, columns=columns, limit=20)
+            try:
+                rows = adapter.query_rows(table, columns=columns, limit=20)
+            except Exception as error:
+                raise source_error_http_exception(active_source_type, error, prefix=f"讀取既有資料表「{table}」失敗") from error
             target_key = (source_id, table)
             current = mapping_targets.get(target_key)
             if current is None:
@@ -918,13 +944,13 @@ def data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest
     except HTTPException:
         raise
     except (KeyError, RuntimeError, ValueError, StopIteration) as error:
-        raise HTTPException(status_code=400, detail=f"Could not prepare batch import preview: {error}") from error
+        raise HTTPException(status_code=400, detail={"code": "IMPORT_SELECTION_INVALID", "message": "無法準備這批資料表。", "action": "請確認來源、資料表名稱與目前使用者的專案權限。", "retryable": False}) from error
 
 
 @router.post("/projects/{project_id}/data-preflight/preview")
 def data_import_preview(project_id: str, body: DataPreviewRequest):
     """Rebuild a bounded preview from explicitly selected safe transformations."""
-    _, adapter = _preflight_adapter(project_id, body.source_id)
+    source, adapter = _preflight_adapter(project_id, body.source_id)
     try:
         profile = profile_table(adapter, body.table)
         columns = {item["name"] for item in profile["columns"]}
@@ -944,7 +970,7 @@ def data_import_preview(project_id: str, body: DataPreviewRequest):
             "notice": "唯讀預覽：沒有資料被儲存或寫回來源。預覽 ID 僅供畫面檢視。",
         }
     except (KeyError, RuntimeError, ValueError) as error:
-        raise HTTPException(status_code=400, detail=f"Could not prepare import preview: {error}") from error
+        raise source_error_http_exception(source["source_type"], error, prefix="建立匯入預覽失敗") from error
 
 
 @router.post("/projects/{project_id}/data-preflight/confirm")
@@ -959,7 +985,9 @@ def confirm_source_preflight(project_id: str, body: ConfirmSourcePreflightReques
                 "table": body.table, "relation_intents": relation_intents,
                 "notice": "已保存整理資料集與正式主鍵；原始資料來源未被修改。可前往建置頁建立 Mapping。"}
     except (KeyError, RuntimeError, ValueError) as error:
-        raise HTTPException(status_code=400, detail=f"Could not prepare source dataset: {error}") from error
+        raise source_error_http_exception(source["source_type"], error, prefix="建立整理資料集失敗") from error
+    except Exception as error:
+        raise source_error_http_exception(source["source_type"], error, prefix="建立整理資料集失敗") from error
 
 
 def _create_prepared_source(project_id: str, table: str, adapter, entity: str, key_strategy: str,
@@ -1054,7 +1082,9 @@ def full_source_primary_key_check(project_id: str, body: PrimaryKeyCheckRequest)
         adapter = create_source_adapter(source["source_type"], config)
         return _full_primary_key_check(adapter, body.table, body.columns or ([body.column] if body.column else []))
     except (KeyError, RuntimeError, ValueError, StopIteration) as error:
-        raise HTTPException(status_code=400, detail=f"Could not verify primary key: {error}") from error
+        raise source_error_http_exception(source["source_type"], error, prefix="檢查識別欄位失敗") from error
+    except Exception as error:
+        raise source_error_http_exception(source["source_type"], error, prefix="檢查識別欄位失敗") from error
 
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
@@ -1069,7 +1099,7 @@ def _uploaded_import(project_id: str, upload_id: str) -> tuple[dict[str, Any], U
         metadata = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
         adapter = UploadedTableAdapter(directory / "original" / metadata["stored_name"], table_name=metadata.get("table_name"))
     except (ValueError, OSError, KeyError, json.JSONDecodeError) as error:
-        raise HTTPException(status_code=404, detail="Uploaded file not found") from error
+        raise source_error_http_exception("uploaded_file", error, prefix="讀取已上傳檔案失敗") from error
     return metadata, adapter
 
 
@@ -1106,7 +1136,7 @@ async def upload_project_import(project_id: str, request: Request):
     except (ValueError, OSError) as error:
         import shutil
         shutil.rmtree(directory, ignore_errors=True)
-        raise HTTPException(status_code=400, detail=f"無法讀取上傳檔案：{error}") from error
+        raise source_error_http_exception("uploaded_file", error, prefix="無法讀取上傳檔案") from error
     created_at = datetime.now(timezone.utc).isoformat()
     metadata = {"id": import_id, "project_id": project_id, "name": filename[:255], "stored_name": stored_name,
                 "extension": suffix, "table_name": table_name if suffix != ".xlsx" else None,

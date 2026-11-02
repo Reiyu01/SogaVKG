@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Badge, Empty, Loading, PageHeader } from '../ui';
-import { authenticatedFetch, useResource } from '../api';
+import { authenticatedFetch, formatApiError, useResource } from '../api';
 import { apiUrl } from '../config';
 import { suggestedQuestions } from '../modelInsights';
 import Markdown from '../ui/Markdown';
@@ -93,7 +93,7 @@ export default function AskPage({ projectId }) {
       const response = await authenticatedFetch(apiUrl('/query/ask/stream'), { method: 'POST', signal: current.signal, credentials: 'include', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify({ question: text, project_id: projectId, conversation_history: turnsToHistory(previousTurns) }) });
       if (!response.ok) {
         const body = await response.json().catch(() => null);
-        throw new Error(body?.detail || `查詢失敗（HTTP ${response.status}）`);
+        throw new Error(formatApiError(body, response.status, response.headers.get('content-type') || ''));
       }
       if (!response.body) throw new Error('瀏覽器未提供查詢串流，請重新載入頁面。');
       const reader = response.body.getReader();

@@ -171,6 +171,30 @@
 /* Data import: roomy, readable conversation and side-by-side preview. */
 .data-import-page { max-width: 1640px; padding: 34px clamp(20px, 3vw, 52px) 56px; }
 .data-import-page > .card { padding: clamp(22px, 2.5vw, 34px); }
+.data-import-steps { display: flex; align-items: center; gap: 18px; margin: 0 0 18px; padding: 14px 18px; border: 1px solid #dce5ef; border-radius: 10px; background: #fff; }
+.data-import-step-indicator { display: flex; align-items: center; gap: 11px; min-width: 0; color: #78889a; }
+.data-import-step-indicator > span { display: grid; width: 36px; height: 36px; flex: 0 0 36px; place-items: center; border: 1px solid #d5dee8; border-radius: 50%; background: #f7f9fb; color: #73849a; font-size: 13px; font-weight: 700; }
+.data-import-step-indicator div { display: grid; gap: 2px; }
+.data-import-step-indicator strong { color: #62758a; font-size: 14px; }
+.data-import-step-indicator small { color: #8291a2; font-size: 12px; }
+.data-import-step-indicator.is-active > span { border-color: #7fa8ca; background: #eaf2f8; color: #315f82; }
+.data-import-step-indicator.is-active strong, .data-import-step-indicator.is-complete strong { color: #294b68; }
+.data-import-step-indicator.is-complete > span { border-color: #6f9b83; background: #eaf4ed; color: #38674b; }
+.data-import-step-connector { width: min(14vw, 120px); height: 1px; background: #dce4ec; }
+.data-import-step-heading { display: flex; align-items: center; gap: 14px; margin-bottom: 20px; }
+.data-import-step-heading > div { min-width: 0; }
+.data-import-step-heading h2 { margin: 0 0 3px; }
+.data-import-step-heading p { margin: 0; color: #64758a; }
+.data-import-step-heading > label { width: min(100%, 330px); margin-left: auto; }
+.data-import-step-number { display: grid; width: 40px; height: 40px; flex: 0 0 40px; place-items: center; border-radius: 10px; background: #eaf2f8; color: #315f82; font-weight: 750; }
+.data-import-ai-step { margin-top: 18px; }
+.data-import-ai-step .data-import-step-heading { margin-bottom: 16px; }
+.data-import-ai-action { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 14px; color: #5d6f83; }
+.data-import-ai-action button { min-width: 190px; }
+.data-import-step-hint { margin: 0; padding: 12px 15px; border-radius: 8px; background: #f6f8fa; color: #62758a; }
+.data-import-resource-apply { display: grid; justify-items: start; gap: 12px; }
+.data-import-result.card { padding: clamp(22px, 2.5vw, 34px); }
+.data-import-result .data-import-next { margin-top: 18px; }
 .data-import-page h2 { font-size: 23px; }
 .data-import-page h3 { font-size: 18px; }
 .data-import-source-heading { display: flex; justify-content: space-between; align-items: end; gap: 24px; margin-bottom: 20px; }
@@ -272,6 +296,40 @@
 .data-import-batch li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 0; border-top: 1px solid #e4ebf2; }
 .data-import-batch li span { display: grid; min-width: 0; }
 .data-import-batch li small { color: #64758a; }
+.data-import-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.data-import-list-heading > div { display: grid; gap: 2px; }
+.data-import-list-heading > span { color: #526b83; font-size: 13px; font-weight: 650; white-space: nowrap; }
+.data-import-list-heading small { color: #728399; font-size: 13px; }
+.data-import-upload-list { margin-top: 20px; padding: 15px 17px; border: 1px solid #dce5ef; border-radius: 10px; background: #fbfcfd; }
+.data-import-upload-list > ul { display: grid; gap: 4px; margin: 10px 0 0; padding: 0; list-style: none; }
+.data-import-upload-list li { display: flex; align-items: center; gap: 12px; padding: 9px 0; border-top: 1px solid #e6ebf0; }
+.data-import-upload-list li.is-selected { color: #244e70; }
+.data-import-file-mark { display: grid !important; width: 38px; height: 38px; flex: 0 0 38px; place-items: center; border: 1px solid #dbe4ec; border-radius: 8px; background: #fff; color: #54718b; font-size: 10px; font-weight: 750; }
+.data-import-file-info { display: grid !important; min-width: 150px !important; gap: 2px; }
+.data-import-file-info strong { overflow: hidden; color: #30465c; text-overflow: ellipsis; white-space: nowrap; }
+.data-import-file-info small { color: #75869a; }
+.data-import-file-tables { flex: 1; min-width: 0; overflow: hidden; color: #738399; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.data-import-upload-list button { min-height: 34px !important; padding: 6px 10px !important; font-size: 13px !important; }
+.data-import-upload-list .data-import-delete-file { color: #7b6060; }
+.data-import-list-empty { margin: 14px 0 2px !important; color: #8190a0 !important; font-size: 14px !important; }
+.data-import-clear-list { margin-top: 8px; padding: 5px 0 !important; border: 0; background: transparent; color: #657990; font-size: 13px !important; }
+@media (max-width: 720px) {
+  .data-import-steps { gap: 9px; padding: 12px; }
+  .data-import-step-indicator { gap: 8px; }
+  .data-import-step-indicator > span { width: 31px; height: 31px; flex-basis: 31px; }
+  .data-import-step-indicator strong { font-size: 12px; }
+  .data-import-step-indicator small { display: none; }
+  .data-import-step-connector { flex: 1; width: auto; }
+  .data-import-step-heading { align-items: flex-start; flex-wrap: wrap; }
+  .data-import-step-heading > label { width: 100%; margin-left: 54px; }
+  .data-import-ai-action { align-items: stretch; flex-direction: column; }
+  .data-import-ai-action button { width: 100%; }
+  .data-import-resource-apply { width: 100%; }
+  .data-import-resource-apply button { width: 100%; }
+  .data-import-upload-list li { flex-wrap: wrap; }
+  .data-import-file-info { flex: 1; }
+  .data-import-file-tables { flex-basis: calc(100% - 50px); margin-left: 50px; }
+}
 .data-import-result-tabs { display: flex; gap: 8px; overflow-x: auto; padding: 2px 0 8px; }
 .data-import-result-tabs button { display: grid; min-width: 160px; justify-items: start; text-align: left; }
 .data-import-result-tabs button.active { border-color: #93b9dc; background: #edf5fc; color: #145c96; }

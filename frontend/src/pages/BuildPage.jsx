@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiUrl } from '../config';
-import { authenticatedFetch, invalidateProjectView } from '../api';
+import { authenticatedFetch, formatApiError, invalidateProjectView } from '../api';
 
 function toPascalCase(value) {
   return value
@@ -248,7 +248,10 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ project_id: fixedProjectId, name: knowledgeName.trim() || '未命名資料模型', visibility_scope: resourceVisibilityScope, ...(resourceVisibilityScope === 'project' ? { visibility_project_id: fixedProjectId } : {}) }),
     });
-    if (!response.ok) throw new Error(await response.text());
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(formatApiError(body, response.status, response.headers.get('content-type') || ''));
+    }
     setResourceSaveError('');
     window.sessionStorage.removeItem(`sogavkg:builder-draft:${fixedProjectId}`);
     navigate(`/projects/${fixedProjectId}/graph`);
@@ -375,9 +378,9 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
 
         if (!res.ok) {
         const text = await res.text();
-        throw new Error(
-            text || `HTTP ${res.status}`
-        );
+        let body = null;
+        try { body = text ? JSON.parse(text) : null; } catch { body = null; }
+        throw new Error(formatApiError(body, res.status, res.headers.get('content-type') || ''));
         }
 
         const data = await res.json();

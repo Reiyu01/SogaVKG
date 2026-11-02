@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { apiUrl } from '../config';
-import { authenticatedFetch, invalidateProjectView, useUnsavedChanges } from '../api';
+import { authenticatedFetch, formatApiError, invalidateProjectView, useUnsavedChanges } from '../api';
 import { Notice } from '../ui';
 
 const inputStyle = { display: 'block', boxSizing: 'border-box', width: '100%', marginTop: 6, padding: '9px 10px', border: '1px solid #d0d5dd', borderRadius: 7, background: '#fff' };
@@ -73,7 +73,7 @@ export default function IdentityMappingsPage() {
         body: JSON.stringify({ project_id: projectId, ...form }),
       });
       const body = await response.json();
-      if (!response.ok) throw new Error(body.detail || '無法預覽 Identity Mapping');
+      if (!response.ok) throw new Error(formatApiError(body, response.status, response.headers.get('content-type') || ''));
       setPreview(body);
       return body;
     } catch (requestError) {
@@ -94,7 +94,7 @@ export default function IdentityMappingsPage() {
       const body = await response.json();
       if (!response.ok) {
         if (body.detail?.preview) setPreview(body.detail.preview);
-        throw new Error(body.detail?.message || body.detail || '儲存失敗');
+        throw new Error(formatApiError(body, response.status, response.headers.get('content-type') || ''));
       }
       setAlignments((current) => {
         const withoutSamePair = current.filter((alignment) => !(alignment.source_entity === body.source_entity && alignment.target_entity === body.target_entity));
@@ -114,7 +114,7 @@ export default function IdentityMappingsPage() {
     try {
       const response = await authenticatedFetch(apiUrl(`/builder/entity-alignments/${encodeURIComponent(alignment.id)}?project_id=${encodeURIComponent(projectId)}`), { method: 'DELETE' });
       const body = await response.json();
-      if (!response.ok) throw new Error(body.detail || '刪除失敗');
+      if (!response.ok) throw new Error(formatApiError(body, response.status, response.headers.get('content-type') || ''));
       setAlignments((current) => current.filter((item) => item.id !== alignment.id));
       invalidateProjectView(projectId);
       load();

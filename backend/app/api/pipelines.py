@@ -23,6 +23,7 @@ from app.semantic.mapper import SemanticMapper
 from app.services.runtime_credentials import source_config_with_runtime_password
 from app.adapters.source_adapter import create_source_adapter
 from app.services.source_resolution import mapping_table
+from app.services.source_diagnostics import source_error_http_exception
 
 router = APIRouter(prefix="/builder/projects/{project_id}/pipelines", tags=["Document Pipelines"])
 state = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
@@ -144,7 +145,7 @@ def _apply_alignment(project_id: str, records: list[dict], alignment: dict) -> d
     except HTTPException:
         raise
     except Exception as error:
-        raise HTTPException(400, f"Could not read alignment target {target_entity}: {error}") from error
+        raise source_error_http_exception(source["source_type"], error, prefix=f"讀取關聯目標「{target_entity}」失敗") from error
     normalization = alignment.get("normalization", "trim_casefold")
     if normalization == "trim_casefold":
         normalize = lambda value: str(value).strip().casefold() if value is not None else None

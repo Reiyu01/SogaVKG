@@ -17,6 +17,7 @@ from app.services.mapping_service import MappingService
 from app.services.uploaded_table_adapter import UploadedTableAdapter, upload_directory
 from app.services.data_preflight import profile_table, preview_transformations, propose_import_batch_plans, relation_candidates_for_batch
 from app.services.runtime_credentials import source_config_with_runtime_password, user_source_config_with_runtime_secret, store_user_source_credential, ensure_credential_encryption_available
+from app.services.source_diagnostics import inspect_source_schema, source_error_http_exception
 from app.adapters.source_adapter import create_source_adapter
 
 router = APIRouter(prefix="/resource-library", tags=["Reusable resources"])
@@ -97,7 +98,7 @@ def _workspace_import(user_id: str, upload_id: str):
         metadata = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
         adapter = UploadedTableAdapter(directory / "original" / metadata["stored_name"], table_name=metadata.get("table_name"))
     except (ValueError, OSError, KeyError, json.JSONDecodeError) as error:
-        raise HTTPException(404, "找不到目前使用者的暫存檔") from error
+        raise source_error_http_exception("uploaded_file", error, prefix="讀取暫存檔失敗") from error
     return metadata, adapter, directory
 
 
@@ -174,9 +175,10 @@ def inspect_user_source(source_id: str, request: Request):
     if not source or not source.get("active"):
         raise HTTPException(404, "找不到可用的通用資料來源")
     try:
-        return create_source_adapter(source["source_type"], user_source_config_with_runtime_secret(source)).inspect_schema()
+        config = user_source_config_with_runtime_secret(source)
     except Exception as error:
-        raise HTTPException(400, f"無法連線資料來源：{error}") from error
+        raise source_error_http_exception(source["source_type"], error, prefix="來源憑證錯誤") from error
+    return inspect_source_schema(source["source_type"], config)
 
 
 @router.delete("/sources/{source_id}")
@@ -216,7 +218,7 @@ async def upload_workspace_import(request: Request):
         schema = UploadedTableAdapter(path, table_name=table_name).inspect_schema()
     except (ValueError, OSError) as error:
         shutil.rmtree(directory, ignore_errors=True)
-        raise HTTPException(400, f"無法讀取上傳檔案：{error}") from error
+        raise source_error_http_exception("uploaded_file", error, prefix="無法讀取上傳檔案") from error
     metadata = {"id": upload_id, "name": filename[:255], "stored_name": stored_name, "extension": suffix,
                 "size_bytes": len(chunks), "created_at": datetime.now(timezone.utc).isoformat(),
                 "tables": [{"name": table["name"], "row_count": table["row_count"], "columns": [column["name"] for column in table["columns"]], "header_issues": table["header_issues"]} for table in schema["tables"]]}
@@ -252,6 +254,7 @@ def analyze_workspace_batch(body: WorkspaceBatchRequest, request: Request):
     user = _user(request)
     profiles, sources, adapters = [], {}, {}
     seen = set()
+    active_source_type = "unknown"
     try:
         for item in body.tables:
             kind, table = item.get("kind", "upload"), item.get("table")
@@ -264,6 +267,7 @@ def analyze_workspace_batch(body: WorkspaceBatchRequest, request: Request):
                 raise ValueError(f"重複選取資料表：{table}")
             seen.add(key)
             if kind == "upload":
+                active_source_type = "uploaded_file"
                 metadata, adapter, _ = _workspace_import(user["id"], identifier)
                 source = {"id": identifier, "name": metadata["name"], "source_type": "uploaded_file", "config": {"table_name": table}}
             elif item.get("source_scope") == "user":
@@ -271,15 +275,26 @@ def analyze_workspace_batch(body: WorkspaceBatchRequest, request: Request):
                 if not source or not source.get("active"):
                     raise HTTPException(404, "找不到目前使用者的連線")
                 metadata = {"name": source["name"]}
-                adapter = create_source_adapter(source["source_type"], user_source_config_with_runtime_secret(source))
+                active_source_type = source["source_type"]
+                try:
+                    adapter = create_source_adapter(source["source_type"], user_source_config_with_runtime_secret(source))
+                except Exception as error:
+                    raise source_error_http_exception(active_source_type, error, prefix="連線來源失敗") from error
             else:
                 source = state.get_source(identifier)
                 if not project_id or not _can_project(user, project_id) or not source or source.get("project_id") != project_id or not source.get("active"):
                     raise HTTPException(404, "找不到目前使用者有權讀取的資料來源")
                 metadata = {"name": source["name"]}
-                adapter = create_source_adapter(source["source_type"], source_config_with_runtime_password(source))
+                active_source_type = source["source_type"]
+                try:
+                    adapter = create_source_adapter(source["source_type"], source_config_with_runtime_password(source))
+                except Exception as error:
+                    raise source_error_http_exception(active_source_type, error, prefix="連線來源失敗") from error
             upload_id = identifier
-            profile = profile_table(adapter, table)
+            try:
+                profile = profile_table(adapter, table)
+            except Exception as error:
+                raise source_error_http_exception(active_source_type, error, prefix=f"讀取資料表「{table}」失敗") from error
             source_scope = item.get("source_scope") or "project"
             ref = f"{kind}:{source_scope}:{project_id or user['id']}:{upload_id}:{table}"
             profile.update({"ref": ref, "source_id": upload_id, "source_name": metadata["name"], "kind": kind})
@@ -301,9 +316,9 @@ def analyze_workspace_batch(body: WorkspaceBatchRequest, request: Request):
     except HTTPException:
         raise
     except (KeyError, RuntimeError, ValueError, StopIteration) as error:
-        raise HTTPException(400, f"無法分析批次資料：{error}") from error
+        raise source_error_http_exception(active_source_type, error, prefix="無法分析批次資料") from error
     except Exception as error:
-        raise HTTPException(400, f"無法讀取所選來源：{error}") from error
+        raise source_error_http_exception(active_source_type, error, prefix="無法讀取所選來源") from error
 
 
 @router.post("/from-import-batch")

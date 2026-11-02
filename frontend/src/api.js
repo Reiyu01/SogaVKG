@@ -5,6 +5,18 @@ export function authenticatedFetch(input, options = {}) {
   return fetch(input, { ...options, credentials: 'include' });
 }
 
+export function formatApiError(body, status, contentType = '') {
+  const detail = body?.detail;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) return detail.map((item) => item.msg).filter(Boolean).join('；') || `請求失敗（HTTP ${status}）。`;
+  if (detail && typeof detail === 'object') {
+    const parts = [detail.message, detail.action ? `建議：${detail.action}` : '', detail.code ? `錯誤代碼：${detail.code}` : '', detail.error_id ? `參考編號：${detail.error_id}` : ''].filter(Boolean);
+    if (parts.length) return parts.join(' ');
+  }
+  if (body === null) return `API 回應不是有效 JSON（HTTP ${status}，Content-Type: ${contentType || '未提供'}）。請確認 API 路由與代理設定。`;
+  return `請求失敗（HTTP ${status}），請稍後重試。`;
+}
+
 export async function request(path, options = {}) {
   const response = await authenticatedFetch(apiUrl(path), {
     ...options,
@@ -15,12 +27,7 @@ export async function request(path, options = {}) {
   let body = null;
   try { body = responseText ? JSON.parse(responseText) : null; } catch { body = null; }
   if (!response.ok) {
-    const detail = body?.detail;
-    const message = typeof detail === 'string' ? detail : detail?.message
-      || (Array.isArray(detail) ? detail.map((item) => item.msg).join('；') : null);
-    throw new Error(message || (body === null
-      ? `API 回應不是 JSON（HTTP ${response.status}，Content-Type: ${response.headers.get('content-type') || '未提供'}）。請確認 API 路由與代理設定。`
-      : `請求失敗（HTTP ${response.status}），請稍後重試。`));
+    throw new Error(formatApiError(body, response.status, response.headers.get('content-type') || ''));
   }
   if (body === null) throw new Error(`伺服器回應不是有效 JSON（HTTP ${response.status}，Content-Type: ${response.headers.get('content-type') || '未提供'}）。請確認 API 路由與代理設定。`);
   return body;
