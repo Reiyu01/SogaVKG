@@ -617,6 +617,21 @@ def save_source(request: SourceProfileRequest):
             raise HTTPException(status_code=400, detail=f"Google Sheets config is missing: {', '.join(sorted(missing))}")
         secret_value = request.config.get("service_account_json") or None
         secret_type = "google_service_account"
+        credential_source_id = request.config.get("credential_source_id")
+        if credential_source_id and not secret_value:
+            credential_source = state_repository.get_source(credential_source_id)
+            if not credential_source or credential_source.get("project_id") != request.project_id or credential_source.get("source_type") != "google_sheets":
+                raise HTTPException(status_code=400, detail="找不到此專案可使用的 Google 試算表憑證來源。")
+            try:
+                credential_config = source_config_with_runtime_password(credential_source)
+            except Exception as error:
+                raise source_error_http_exception("google_sheets", error, prefix="讀取共用憑證失敗") from error
+            if credential_config.get("service_account_info"):
+                secret_value = json.dumps(credential_config["service_account_info"], ensure_ascii=False)
+            elif credential_config.get("credential_ref"):
+                request.config["credential_ref"] = credential_config["credential_ref"]
+            else:
+                raise HTTPException(status_code=400, detail="選取的資料來源沒有可共用的 Google 憑證。")
         if secret_value:
             try:
                 parsed = json.loads(secret_value) if isinstance(secret_value, str) else secret_value
@@ -671,6 +686,14 @@ def save_source(request: SourceProfileRequest):
         "source_type": request.source_type,
         "config": config,
     })
+    # A reference is an explicit switch of credential source. Remove an older
+    # encrypted secret so it cannot silently take precedence over the selected
+    # environment variable in the runtime adapter.
+    if existing and not secret_value and config.get("credential_ref"):
+        if request.source_type == "postgresql":
+            forget_source_password(source_id)
+        elif request.source_type == "google_sheets":
+            state_repository.delete_source_credential(source_id, "google_service_account")
     if secret_value and secret_type:
         try:
             store_source_credential(source, secret_type, secret_value if isinstance(secret_value, str) else json.dumps(secret_value, ensure_ascii=False))
@@ -694,15 +717,7 @@ def update_source(source_id: str, request: SourceProfileRequest):
         raise HTTPException(status_code=400, detail="A source profile cannot be moved between projects")
     if request.source_type != existing["source_type"]:
         raise HTTPException(status_code=400, detail="Create a new source profile to change its source type")
-    switching_to_reference = bool(request.config.get("credential_ref")) and not request.config.get("password") and not request.config.get("service_account_json")
-    saved = save_source(request.model_copy(update={"source_id": source_id}))
-    if switching_to_reference:
-        if request.source_type == "postgresql":
-            forget_source_password(source_id)
-        elif request.source_type == "google_sheets":
-            state_repository.delete_source_credential(source_id, "google_service_account")
-        return redact_legacy_source_secrets(state_repository.get_source(source_id) or saved)
-    return saved
+    return save_source(request.model_copy(update={"source_id": source_id}))
 
 
 @router.post("/sources/{source_id}/schema")
@@ -1346,6 +1361,13 @@ def replace_mappings(request: MappingReplaceRequest):
 
     mappings = [mapping.model_dump() for mapping in request.mappings]
     existing = {item["entity"]: item for item in get_mapping_service(request.project_id).list_mappings()}
+    names = [item["entity"] for item in mappings]
+    if len(names) != len(set(names)):
+        raise HTTPException(status_code=400, detail="資料類型代號重複，請為每個資料表指定不同代號。")
+    for item in mappings:
+        old = existing.get(item["entity"])
+        if old and (old.get("ingestion", {}).get("source_id"), old.get("ingestion", {}).get("source_table")) != (item.get("ingestion", {}).get("source_id"), item.get("ingestion", {}).get("source_table")):
+            raise HTTPException(status_code=409, detail=f"資料類型代號「{item['entity']}」已用於其他來源或資料表，請使用其他代號。")
     if request.replace_source_id:
         # A Builder save replaces the selected entities for this source, while
         # retaining mappings owned by other source profiles in the project.

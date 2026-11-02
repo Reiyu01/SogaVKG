@@ -10,9 +10,25 @@ from app.adapters.google_sheets_source_adapter import GoogleSheetsSourceAdapter
 class FakeWorksheet:
     def __init__(self, title, headers, rows):
         self.title, self.headers, self.rows = title, headers, rows
+        self.row_count = len(rows) + 1
     def row_values(self, index):
         assert index == 1
         return self.headers
+    def col_values(self, index):
+        header = self.headers[index - 1]
+        return [header, *[row.get(header, "") for row in self.rows]]
+    def batch_get(self, ranges, value_render_option=None):
+        values = []
+        for cell_range in ranges:
+            start_cell, end_cell = cell_range.split(":", 1)
+            column_label = "".join(character for character in start_cell if character.isalpha())
+            column_index = 0
+            for character in column_label:
+                column_index = column_index * 26 + ord(character.upper()) - ord("A") + 1
+            header = self.headers[column_index - 1]
+            start_row, end_row = (int("".join(character for character in part if character.isdigit())) for part in (start_cell, end_cell))
+            values.append([[self.rows[index - 2].get(header, "")] for index in range(start_row, min(end_row, self.row_count) + 1)])
+        return values
     def get_all_records(self, expected_headers=None):
         if expected_headers is None:
             return self.rows

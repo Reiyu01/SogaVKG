@@ -425,12 +425,13 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
             self._last_header_cache_hit = True
             return self._headers[table]
         cache_key = self._cache_key()
-        with self._snapshot_lock:
-            cached = self._header_cache.get(cache_key)
-            if cached and cached[0] > time.monotonic() and table in cached[1]:
-                self._headers[table] = cached[1][table]
-                self._last_header_cache_hit = True
-                return self._headers[table]
+        if not self._injected_spreadsheet:
+            with self._snapshot_lock:
+                cached = self._header_cache.get(cache_key)
+                if cached and cached[0] > time.monotonic() and table in cached[1]:
+                    self._headers[table] = cached[1][table]
+                    self._last_header_cache_hit = True
+                    return self._headers[table]
         self._last_header_cache_hit = False
         worksheet = self._worksheet(table)
         headers = [str(value) if value is not None else "" for value in self._read_with_retry(lambda: worksheet.row_values(1))]
@@ -442,11 +443,12 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         if duplicates:
             raise ValueError(f"工作表「{table}」的第一列有重複欄名：{duplicates}")
         self._headers[table] = headers
-        with self._snapshot_lock:
-            cached = self._header_cache.get(cache_key)
-            current = dict(cached[1]) if cached and cached[0] > time.monotonic() else {}
-            current[table] = headers
-            self._header_cache[cache_key] = (time.monotonic() + self._snapshot_ttl_seconds, current)
+        if not self._injected_spreadsheet:
+            with self._snapshot_lock:
+                cached = self._header_cache.get(cache_key)
+                current = dict(cached[1]) if cached and cached[0] > time.monotonic() else {}
+                current[table] = headers
+                self._header_cache[cache_key] = (time.monotonic() + self._snapshot_ttl_seconds, current)
         return headers
 
     def _restore_snapshot(self) -> bool:

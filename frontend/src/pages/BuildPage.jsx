@@ -198,6 +198,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
   const [projectId, setProjectId] = useState(fixedProjectId || restoredDraft?.projectId || null);
   const [sourceSaving, setSourceSaving] = useState(false);
   const [schema, setSchema] = useState(initialSourceId ? null : restoredDraft?.schema || null);
+  const [buildSources, setBuildSources] = useState(initialSourceId ? [] : restoredDraft?.buildSources || []);
   const [schemaLoading, setSchemaLoading] = useState(false);
   const [schemaError, setSchemaError] = useState(null);
 
@@ -220,6 +221,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
       postgresConfig: { host: postgresConfig.host, port: postgresConfig.port, database: postgresConfig.database, username: postgresConfig.username, credential_ref: postgresConfig.credential_ref },
       googleSheetsConfig: { spreadsheet_id: googleSheetsConfig.spreadsheet_id, credential_ref: googleSheetsConfig.credential_ref },
       schema,
+      buildSources,
       selectedTables,
       entities,
       selectedTemplateId,
@@ -229,7 +231,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
     } catch {
       // The current page remains usable if browser storage is unavailable.
     }
-  }, [fixedProjectId, step, knowledgeName, sourceType, sourcePath, sourceId, postgresConfig, googleSheetsConfig, schema, selectedTables, entities, selectedTemplateId]);
+  }, [fixedProjectId, step, knowledgeName, sourceType, sourcePath, sourceId, postgresConfig, googleSheetsConfig, schema, buildSources, selectedTables, entities, selectedTemplateId]);
 
   const [jobId, setJobId] = useState(null);
   const [job, setJob] = useState(null);
@@ -315,13 +317,13 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           source_id: sourceId,
-          name: knowledgeName.trim() || '未命名資料來源',
+          name: sources.find((item) => item.id === sourceId)?.name || (sourceType === 'postgresql' ? (postgresConfig.database || 'PostgreSQL 資料庫') : sourceType === 'google_sheets' ? (googleSheetsConfig.spreadsheet_id || 'Google 試算表') : sourceType === 'sqlite' ? (sourcePath.split('/').pop() || 'SQLite 資料庫') : (knowledgeName.trim() || '資料來源')),
           project_id: projectId,
           source_type: sourceType,
           config: sourceType === 'sqlite' ? { path: sourcePath } : sourceType === 'postgresql' ? { ...postgresConfig, port: Number(postgresConfig.port) } : { ...googleSheetsConfig },
         }),
       });
-      if (!res.ok) throw new Error(await res.text());
+      if (!res.ok) { const body = await res.json().catch(() => null); throw new Error(formatApiError(body, res.status, res.headers.get('content-type') || '')); }
       const source = await res.json();
       setSources((items) => [source, ...items.filter((item) => item.id !== source.id)]);
       setSourceId(source.id);
@@ -350,6 +352,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
     setGoogleSheetsConfig({ spreadsheet_id: '', credential_ref: '', service_account_json: '' });
     setSourceId(null);
     setSchema(null);
+    setBuildSources([]);
     setSelectedTables([]);
     setEntities([]);
     setSelectedTemplateId('');
@@ -358,10 +361,17 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
     async function loadSchema() {
     setSchemaLoading(true);
     setSchemaError(null);
+    let resolvedSource = sourceId ? sources.find((item) => item.id === sourceId) : null;
+    let currentSourceId = sourceId;
 
     try {
+        if (!sourceId || ['sqlite', 'postgresql', 'google_sheets'].includes(sourceType)) {
+          resolvedSource = await saveSourceProfile();
+          if (!resolvedSource) return;
+        }
+        currentSourceId = resolvedSource?.id || sourceId;
         const res = await authenticatedFetch(
-        apiUrl(sourceId ? `/builder/sources/${encodeURIComponent(sourceId)}/schema?project_id=${encodeURIComponent(projectId)}` : '/builder/source/schema'),
+        apiUrl(currentSourceId ? `/builder/sources/${encodeURIComponent(currentSourceId)}/schema?project_id=${encodeURIComponent(projectId)}` : '/builder/source/schema'),
         {
             method: 'POST',
             headers: {
@@ -386,6 +396,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
         const data = await res.json();
 
         setSchema(data);
+        setBuildSources((items) => [...items.filter((item) => item.id !== currentSourceId), { id: currentSourceId, name: resolvedSource?.name || knowledgeName, type: sourceType, status: 'ready', schema: data }]);
         let relationMappings = existingMappings;
         if (!relationMappings.length && projectId) {
           const mappingResponse = await authenticatedFetch(apiUrl(`/builder/mappings?project_id=${encodeURIComponent(projectId)}`));
@@ -406,7 +417,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
             entity: toPascalCase(table.name),
             label: table.name,
             sourceType: sourceType,
-            sourceId,
+            sourceId: currentSourceId,
             sourceTable: table.name,
             nodeLabel: toPascalCase(table.name),
             displayProperty: '',
@@ -456,7 +467,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
         // and relations with newly inferred table defaults.
         const restored = autoEntities.map((entity) => {
           const mapping = relationMappings.find((item) => item.ingestion?.source_table === entity.sourceTable
-            && (sourceId ? item.ingestion?.source_id === sourceId : !item.ingestion?.source_id));
+            && item.ingestion?.source_id === currentSourceId);
           if (!mapping) return entity;
           return {
             ...entity, entity: mapping.entity, label: mapping.label || mapping.entity,
@@ -471,7 +482,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
             })),
           };
         });
-        const selectedSourceProfile = sources.find((item) => item.id === sourceId);
+        const selectedSourceProfile = resolvedSource || sources.find((item) => item.id === currentSourceId);
         const confirmedIntents = selectedSourceProfile?.config?.relation_intents || [];
         const restoredWithIntents = restored.map((entity) => {
           const entityIntents = confirmedIntents.filter((intent) => intent.source_table === entity.sourceTable);
@@ -504,11 +515,30 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
           }
           return { ...entity, relations, relationIntents: unresolvedIntents };
         });
-        setEntities(restoredWithIntents);
-        setSelectedTables(restoredWithIntents.map(mappingKey));
+        setEntities((current) => {
+          const previous = new Map(current.map((item) => [mappingKey(item), item]));
+          const retained = current.filter((item) => item.sourceId !== currentSourceId);
+          const names = new Set(retained.map((item) => item.entity));
+          const added = restoredWithIntents.map((item) => {
+            const old = previous.get(mappingKey(item));
+            if (old) { names.add(old.entity); return old; }
+            let name = item.entity;
+            let suffix = 2;
+            while (names.has(name) || relationMappings.some((mapping) => mapping.entity === name && mapping.ingestion?.source_id !== currentSourceId)) name = `${item.entity}_${suffix++}`;
+            names.add(name);
+            return { ...item, entity: name, nodeLabel: name };
+          });
+          return [...retained, ...added];
+        });
+        if (!buildSources.some((item) => item.id === currentSourceId)) setSelectedTables((current) => [...new Set([...current, ...restoredWithIntents.map(mappingKey)])]);
 
     } catch (err) {
         setSchemaError(err.message);
+        setSchema(null);
+        if (currentSourceId) {
+          setBuildSources((items) => [...items.filter((item) => item.id !== currentSourceId), { id: currentSourceId, name: resolvedSource?.name || knowledgeName, type: sourceType, status: 'error', error: err.message, schema: null }]);
+          setSelectedTables((current) => current.filter((key) => !key.startsWith(`${currentSourceId}::`)));
+        }
     } finally {
         setSchemaLoading(false);
     }
@@ -579,7 +609,7 @@ async function startBuild() {
     // SQLite may be used once with an ad-hoc file path. Other adapters need a
     // durable source profile so validation, preview, and graph projection can
     // reopen the connection after this browser session.
-    let activeSourceId = sourceId;
+    let activeSourceId = entities.find((entity) => selectedTables.includes(mappingKey(entity)))?.sourceId || sourceId;
     if (!activeSourceId && sourceType !== 'sqlite') {
       const savedSource = await saveSourceProfile();
       if (!savedSource) throw new Error('無法儲存資料來源，請確認連線設定後再發布。');
@@ -638,12 +668,11 @@ async function startBuild() {
           },
         ])),
       }));
-    const selectedSourceIds = [...new Set(selectedEntities.map((entity) => entity.sourceId || activeSourceId).filter(Boolean))];
-
+    if (new Set(selectedEntities.map((entity) => entity.entity)).size !== selectedEntities.length) throw new Error('資料類型代號重複，請為各資料表指定不同代號。');
     const mappingRes = await authenticatedFetch(apiUrl('/builder/mappings'), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: projectId, mappings, ...(selectedSourceIds.length === 1 ? { replace_source_id: selectedSourceIds[0] } : {}) }),
+        body: JSON.stringify({ project_id: projectId, mappings }),
     });
 
     if (!mappingRes.ok) {
@@ -754,8 +783,6 @@ async function startBuild() {
                   const source = sources.find((item) => item.id === event.target.value);
                   setSourceId(source?.id || null);
                   setSchema(null);
-                  setSelectedTables([]);
-                  setEntities([]);
                   if (!source) { setSourceType('sqlite'); return; }
                   setSourceType(source.source_type);
                   setSourcePath(source.config.path || '');
@@ -817,7 +844,7 @@ async function startBuild() {
                     cursor: 'pointer',
                 }}
                 >
-                {type}
+                {{ sqlite: 'SQLite 資料庫', google_sheets: 'Google 試算表', postgresql: 'PostgreSQL 資料庫' }[type]}
                 </button>
             ))}
             </div></>}
@@ -860,20 +887,23 @@ async function startBuild() {
 
             {sourceType === 'google_sheets' && <>
             <Input label="Google 試算表／Drive Excel 檔案 ID" value={googleSheetsConfig.spreadsheet_id} onChange={(value) => setGoogleSheetsConfig({ ...googleSheetsConfig, spreadsheet_id: value })} />
-            <Input label="Credential reference（伺服器環境變數，可留白）" value={googleSheetsConfig.credential_ref} onChange={(value) => setGoogleSheetsConfig({ ...googleSheetsConfig, credential_ref: value })} />
-            <label style={{ display: 'block', marginBottom: 12 }}>Google Service Account JSON<input type="file" accept=".json,application/json" onChange={async (event) => {
+            {!sourceId && sources.some((item) => item.source_type === 'google_sheets' && item.credential_configured) && <label style={{ display: 'block', marginBottom: 12 }}>共用已保存的 Google 憑證（選填）<select value={googleSheetsConfig.credential_source_id || ''} onChange={(event) => setGoogleSheetsConfig((current) => ({ ...current, credential_source_id: event.target.value, credential_ref: '', service_account_json: '' }))}><option value="">不共用已保存憑證</option>{sources.filter((item) => item.source_type === 'google_sheets' && item.credential_configured).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
+            {googleSheetsConfig.credential_source_id ? <p style={{ marginTop: -4, color: '#475467', fontSize: 13 }}>此試算表會使用所選資料來源已加密保存的憑證。</p> : <>
+            <Input label="Credential reference（伺服器環境變數名稱，可留白）" value={googleSheetsConfig.credential_ref} onChange={(value) => setGoogleSheetsConfig((current) => ({ ...current, credential_ref: value, service_account_json: '' }))} />
+            {!googleSheetsConfig.credential_ref.trim() && <label style={{ display: 'block', marginBottom: 12 }}>上傳 Google Service Account JSON（與 Credential reference 擇一）<input type="file" accept=".json,application/json" onChange={async (event) => {
               const file = event.target.files?.[0];
               if (!file) return;
               try {
                 const text = await file.text();
                 const parsed = JSON.parse(text);
                 if (parsed.type !== 'service_account' || !parsed.client_email || !parsed.private_key) throw new Error('請選擇有效的 Service Account JSON 憑證檔。');
-                setGoogleSheetsConfig((current) => ({ ...current, service_account_json: text }));
+                setGoogleSheetsConfig((current) => ({ ...current, credential_ref: '', credential_source_id: '', service_account_json: text }));
                 setSchemaError(null);
               } catch (error) { setSchemaError(error.message || '無法讀取憑證檔。'); }
-            }} /></label>
+            }} /></label>}
+            </>}
             <p style={{ marginTop: -6, color: '#667085', fontSize: 12 }}>憑證會加密儲存於平台資料庫。支援原生 Google 試算表與 Drive Excel；請將檔案分享給 Service Account 的 email。</p>
-            <button onClick={saveSourceProfile} disabled={sourceSaving || !googleSheetsConfig.spreadsheet_id || (!googleSheetsConfig.credential_ref && !googleSheetsConfig.service_account_json && !sourceId)} style={{ marginTop: -4, marginBottom: 16, border: '1px solid #185fa5', borderRadius: 8, padding: '8px 12px', color: '#185fa5', background: '#fff', cursor: 'pointer' }}>{sourceSaving ? '儲存中...' : sourceId ? '更新資料來源' : '儲存為資料來源'}</button>
+            <button onClick={saveSourceProfile} disabled={sourceSaving || !googleSheetsConfig.spreadsheet_id || (!googleSheetsConfig.credential_ref && !googleSheetsConfig.service_account_json && !googleSheetsConfig.credential_source_id && !sourceId)} style={{ marginTop: -4, marginBottom: 16, border: '1px solid #185fa5', borderRadius: 8, padding: '8px 12px', color: '#185fa5', background: '#fff', cursor: 'pointer' }}>{sourceSaving ? '儲存中...' : sourceId ? '更新資料來源' : '儲存為資料來源'}</button>
             </>}
 
             {/* 尚未支援的資料來源 */}
@@ -941,6 +971,8 @@ async function startBuild() {
                 : '連線並讀取 Schema'}
             </button>
 
+            {buildSources.length > 0 && <section aria-label="本次建置的資料來源"><h4>本次建置的資料來源</h4><ul>{buildSources.map((item) => <li key={item.id}>{item.name} · {item.status === 'error' ? `連線失敗：${item.error}` : `已連線（${item.schema?.tables?.length || 0} 張表）`} <button type="button" onClick={() => { const source = sources.find((entry) => entry.id === item.id); if (!source) return; setSourceId(source.id); setSourceType(source.source_type); setSourcePath(source.config.path || ''); setSchema(item.schema); setSchemaError(item.error || null); if (source.source_type === 'postgresql') setPostgresConfig({ host: source.config.host || '', port: String(source.config.port || 5432), database: source.config.database || '', username: source.config.username || '', credential_ref: source.config.credential_ref || '', password: '' }); if (source.source_type === 'google_sheets') setGoogleSheetsConfig({ spreadsheet_id: source.config.spreadsheet_id || '', credential_ref: source.config.credential_ref || '', service_account_json: '' }); }}>編輯／重新驗證</button> <button type="button" onClick={() => { setBuildSources((current) => current.filter((source) => source.id !== item.id)); if (sourceId === item.id) { setSourceId(null); setSchema(null); setSchemaError(null); setSourcePath(''); setPostgresConfig({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '' }); setGoogleSheetsConfig({ spreadsheet_id: '', credential_ref: '', credential_source_id: '', service_account_json: '' }); } setEntities((current) => current.filter((entity) => entity.sourceId !== item.id)); setSelectedTables((current) => current.filter((key) => !key.startsWith(`${item.id}::`))); }}>移除</button></li>)}</ul></section>}
+            <button type="button" onClick={() => { setSourceId(null); setSchema(null); setSchemaError(null); setSourcePath(''); setPostgresConfig({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '' }); setGoogleSheetsConfig({ spreadsheet_id: '', credential_ref: googleSheetsConfig.credential_ref, credential_source_id: sourceType === 'google_sheets' ? sourceId : '', service_account_json: '' }); }}>{sourceType === 'google_sheets' ? '＋ 新增試算表' : '＋ 新增資料來源'}</button>
             {/* 成功 */}
             {schema && (
             <div
@@ -967,7 +999,7 @@ async function startBuild() {
     if (step === 1) {
     return (
         <Card title="選擇資料表">
-        {!schema && (
+        {!schema && !buildSources.length && (
             <div
             style={{
                 padding: 14,
@@ -994,12 +1026,13 @@ async function startBuild() {
           <span style={{ display: 'block', marginTop: 6, color: '#667085' }}>{mappingTemplates.find((item) => item.id === selectedTemplateId)?.description || '範本只提供語意名稱與欄位對應建議；實際資料表與欄位仍由你確認，可在後續步驟修改。'}</span>
         </label>}
 
-        {schema?.tables?.map((table) => {
-          const currentMappedEntity = entities.find((item) => item.sourceTable === table.name);
-          const usedTemplateEntities = new Set(entities.filter((item) => item.sourceTable !== table.name).map((item) => item.entity));
+        {(buildSources.length ? buildSources.flatMap((source) => (source.schema?.tables || []).map((table, index) => ({ ...table, _sourceId: source.id, _sourceName: source.name, _first: index === 0 }))) : (schema?.tables || []).map((table) => ({ ...table, _sourceId: sourceId }))).map((table) => {
+          const tableSourceId = table._sourceId;
+          const currentMappedEntity = entities.find((item) => item.sourceTable === table.name && item.sourceId === tableSourceId);
+          const usedTemplateEntities = new Set(entities.filter((item) => mappingKey(item) !== mappingKey({ sourceId: tableSourceId, sourceTable: table.name })).map((item) => item.entity));
           return (
             <div
-            key={table.name}
+            key={`${tableSourceId}:${table.name}`}
             style={{
                 border: '1px solid #eee',
                 borderRadius: 10,
@@ -1008,6 +1041,7 @@ async function startBuild() {
                 background: '#fff',
             }}
             >
+            {table._first && <h4>{table._sourceName}</h4>}
             <div
                 style={{
                 display: 'flex',
@@ -1023,7 +1057,7 @@ async function startBuild() {
                     fontSize: 15,
                     }}
                 >
-                    {table.name}
+                    {table._sourceName && `${table._sourceName} / `}{table.name}
                 </div>
 
                 <div
@@ -1041,7 +1075,7 @@ async function startBuild() {
                   const definition = activeTemplate?.entities.find((item) => item.entity === event.target.value);
                   if (!selectedEntity || !definition) return;
                   setEntities((current) => {
-                    const updated = current.map((item) => item.sourceTable === table.name ? applyEntityTemplate(item, definition) : item);
+                    const updated = current.map((item) => item.sourceTable === table.name && item.sourceId === tableSourceId ? applyEntityTemplate(item, definition) : item);
                     return updated.map((item) => {
                       const itemDefinition = activeTemplate.entities.find((candidate) => candidate.entity === item.entity);
                       return itemDefinition ? applyEntityTemplate(item, itemDefinition, activeTemplate.relations, [...updated, ...existingMappings]) : item;
@@ -1063,16 +1097,16 @@ async function startBuild() {
                 >
                 <input
                     type="checkbox"
-                    checked={selectedTables.includes(mappingKey({ sourceId, sourceTable: table.name }))}
+                    checked={selectedTables.includes(mappingKey({ sourceId: tableSourceId, sourceTable: table.name }))}
                     onChange={(e) => {
                     if (e.target.checked) {
                         setSelectedTables((prev) => [
                         ...prev,
-                        mappingKey({ sourceId, sourceTable: table.name }),
+                        mappingKey({ sourceId: tableSourceId, sourceTable: table.name }),
                         ]);
                     } else {
                         setSelectedTables((prev) =>
-                        prev.filter((name) => name !== mappingKey({ sourceId, sourceTable: table.name }))
+                        prev.filter((name) => name !== mappingKey({ sourceId: tableSourceId, sourceTable: table.name }))
                         );
                     }
                     }}
@@ -1295,8 +1329,7 @@ async function startBuild() {
     return (
         <Card title="資料類型與欄位">
         <div style={{ margin: '-4px 0 18px', padding: '10px 12px', borderRadius: 7, background: '#f7f7f7', color: '#475467', fontSize: 13 }}>
-          本次資料模型固定使用：<strong>{sourceId ? (sources.find((source) => source.id === sourceId)?.name || sourceType) : `${sourceType}（本次使用）`}</strong>。
-          若要使用另一個來源，請回到第一步重新開始一份資料模型。
+          各資料表的欄位設定會分別保留。
         </div>
         {selectedEntities.map((entity) => {
             const entityIndex = entities.findIndex(
@@ -1321,7 +1354,7 @@ async function startBuild() {
                     marginBottom: 14,
                 }}
                 >
-                {entity.sourceTable}
+                {buildSources.find((source) => source.id === entity.sourceId)?.name || sources.find((source) => source.id === entity.sourceId)?.name || entity.sourceType} / {entity.sourceTable}
                 </div>
 
                 <div
@@ -2592,9 +2625,8 @@ async function startBuild() {
 
           {step < steps.length - 1 && (
             <button
-              onClick={() =>
-                setStep((s) => Math.min(steps.length - 1, s + 1))
-              }
+              disabled={(step === 0 && !buildSources.some((item) => item.status !== 'error')) || (step === 1 && !selectedTables.length)}
+              onClick={() => setStep((s) => Math.min(steps.length - 1, s + 1))}
               style={{
                 border: 'none',
                 background: '#185fa5',
