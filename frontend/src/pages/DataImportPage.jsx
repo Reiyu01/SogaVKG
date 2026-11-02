@@ -297,6 +297,7 @@ export default function DataImportPage() {
 
   async function continueToMapping() {
     if (!analysis || !sourceVerified || registering) return;
+    if (batchResults.length === 1) return continueBatchToMapping();
     setRegistering(true); setError('');
     try {
       const targetTable = analysis.source_snapshot?.tableName;
@@ -358,7 +359,7 @@ export default function DataImportPage() {
         const confirmed = new Set(confirmedRelations[item.ref] || []);
         sourceEntity.relations = (item.relation_candidates || []).filter((candidate) => confirmed.has(candidate.candidate_id)).flatMap((candidate) => {
           const target = prepared.find((entry) => entry.source?.id === candidate.target_source_id && entry.profile.table === candidate.target_table);
-          const targetEntity = target ? generatedEntities.find((entity) => entity._batchRef === target.ref)?.entity : entityBySourceTable.get(`${candidate.target_source_id}::${candidate.target_table}`);
+          const targetEntity = target ? generatedEntities.find((entity) => entity._batchRef === target.ref)?.entity : entityBySourceTable.get(`${candidate.target_source_id}::${candidate.target_table}`) || candidate.target_entity;
           if (!targetEntity || !candidate.source_column || !candidate.target_column) return [];
           return [{ name: `${candidate.source_column}_to_${targetEntity}`.replace(/[^A-Za-z0-9_]/g, '_'), label: `${candidate.target_table}`, relationshipType: `RELATED_TO_${targetEntity.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`, foreignKey: candidate.source_column, targetEntity, targetKey: candidate.target_column, displayProperty: '' }];
         });
@@ -503,7 +504,10 @@ export default function DataImportPage() {
             if (!candidate) return null;
             const checked = (confirmedRelations[analysis.ref] || []).includes(item.candidate_id);
             const targetInBatch = batchResults.some((result) => result.source?.id === candidate.target_source_id && result.profile.table === candidate.target_table);
-            return <label className="data-import-relation-choice" key={item.candidate_id}><input type="checkbox" checked={checked} disabled={!targetInBatch} onChange={(event) => { const isChecked = event.target.checked; setConfirmedRelations((current) => { const selected = new Set(current[analysis.ref] || []); if (isChecked) selected.add(item.candidate_id); else selected.delete(item.candidate_id); return { ...current, [analysis.ref]: [...selected] }; }); }} /><span><strong>建議關聯：</strong><code>{analysisTableName}.{candidate.source_column}</code> → <code>{candidate.target_entity || candidate.target_table}.{candidate.target_column}</code><small>{item.reason || `樣本值涵蓋率：${Math.round(candidate.source_coverage * 100)}%。`}{!targetInBatch ? ' 目標資料表未包含在本次批次中，請於 Mapping 設定關係。' : workspaceMode ? ' 勾選後會一併保存至資源 Mapping。' : ' 勾選後會帶入本次批次 Mapping 草稿。'}</small></span></label>;
+            const targetMapped = Boolean(candidate.target_mapping_exists && candidate.target_entity);
+            const targetAvailable = targetInBatch || (!workspaceMode && targetMapped);
+            const targetHint = targetInBatch ? (workspaceMode ? '勾選後會一併保存至資源 Mapping。' : '勾選後會帶入本次批次 Mapping 草稿。') : targetMapped && !workspaceMode ? '勾選後會連到專案中既有的 Mapping。' : '目標資料表未包含在本次批次中，請於 Mapping 設定關係。';
+            return <label className="data-import-relation-choice" key={item.candidate_id}><input type="checkbox" checked={checked} disabled={!targetAvailable} onChange={(event) => { const isChecked = event.target.checked; setConfirmedRelations((current) => { const selected = new Set(current[analysis.ref] || []); if (isChecked) selected.add(item.candidate_id); else selected.delete(item.candidate_id); return { ...current, [analysis.ref]: [...selected] }; }); }} /><span><strong>建議關聯：</strong><code>{analysisTableName}.{candidate.source_column}</code> → <code>{candidate.target_entity || candidate.target_table}.{candidate.target_column}</code><small>{item.reason || `樣本值涵蓋率：${Math.round(candidate.source_coverage * 100)}%。`} {targetHint}</small></span></label>;
           })}
           {suggestions?.primary_key?.generate_platform_id && <details className="data-import-source-guide"><summary>查看 {sourceEditGuide.title} 的修改方式</summary><p>{sourceEditGuide.body}</p>{sourceEditGuide.code && <pre><code>{sourceEditGuide.code}</code></pre>}</details>}
           {suggestions?.cleanup_suggestions?.length > 0 && <p><strong>這次預覽的整理：</strong>{suggestions.cleanup_suggestions.filter((item) => item.apply_by_default).map((item) => item.operation === 'trim_whitespace' ? `移除「${item.column}」前後空白` : `將「${item.column}」空白字串轉成空值`).join('；') || '沒有欄位清理操作'}。下方右側可查看結果。</p>}

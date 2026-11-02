@@ -295,6 +295,10 @@
 .resource-catalog-detail p span { min-width: 0; }
 .resource-catalog-detail small { margin-top: 7px; color: #718399; }
 .data-import-relation-choice { display: flex; align-items: flex-start; gap: 10px; margin: 12px 0; padding: 12px 14px; border: 1px solid #d8e5f2; border-radius: 10px; background: #f7faff; cursor: pointer; }
+.data-import-field-mapping { margin: 12px 0 18px; border: 1px solid #d8e5f2; border-radius: 10px; background: #f8fafc; overflow: hidden; }
+.data-import-field-mapping > summary { padding: 12px 14px; cursor: pointer; color: #30445c; font-size: 15px; font-weight: 700; }
+.data-import-field-mapping .table-scroll { padding: 0 12px 12px; }
+.data-import-field-mapping table { min-width: 560px; }
 .data-import-relation-choice input[type="checkbox"] { width: 18px; height: 18px; margin: 4px 0 0; flex: 0 0 auto; }
 .data-import-relation-choice span { min-width: 0; }
 .data-import-relation-choice small { display: block; margin-top: 5px; color: #607188; font-size: 14px; line-height: 1.6; }

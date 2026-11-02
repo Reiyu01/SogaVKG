@@ -52,7 +52,7 @@
 
 `auto-build` 的 `sources` 每項格式為 `{ref, source_id?, name?, source_type?, config?, tables, filename?, file_base64?}`。已有專案來源時以 `source_id` 指定；新來源提供 `name`, `source_type`, `config`。`source_type` 支援 `sqlite`, `postgresql`, `google_sheets`。上傳檔案使用 `source_type: "uploaded_file"`、`filename` 與標準 Base64 `file_base64`；XLSX 的 `tables` 是工作表名稱，CSV／TSV 的表名為檔名（不含副檔名）。新來源設定會安全儲存，之後可直接在重試請求使用回應的 `source_id`，不必再次傳送憑證。
 
-成功決策回應的 `status` 有三種：`changes_required` 表示來源需先補上穩定唯一主鍵；`review_required` 表示 AI 找到待確認的候選關係，呼叫端確認後將對應 `candidate_id` 放入 `confirmed_relation_ids` 重試；`published` 表示欄位 Mapping 已驗證並建立 Mapping 版本。只有已確認唯一目標鍵的關係才會發布；資料庫明確宣告的外鍵由 Adapter Schema 自動加入 Mapping。樣本值重疊不會自動當成正式關係。當 `include_samples` 為 `false`（預設）時，樣本不送至 LLM，API 回應亦不含樣本預覽。
+`auto-build` 的 `status` 包含：`ai_unavailable` 表示 AI 未成功分析，本次不發布；`changes_required` 表示來源需先補上穩定唯一主鍵；`review_required` 表示 AI 找到待確認的候選關係，呼叫端確認後將對應 `candidate_id` 放入 `confirmed_relation_ids` 重試；`published` 表示欄位 Mapping 已驗證並建立 Mapping 版本。只有已確認唯一目標鍵的關係才會發布；資料庫明確宣告的外鍵由 Adapter Schema 自動加入 Mapping。樣本值重疊不會自動當成正式關係。當 `include_samples` 為 `false`（預設）時，樣本不送至 LLM，API 回應亦不含樣本預覽。
 
 範例：
 

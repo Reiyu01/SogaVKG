@@ -243,6 +243,10 @@ def _project_mapping_context(project_id: str) -> list[dict[str, Any]]:
              "primary_key": item.get("ingestion", {}).get("primary_key"),
              "fields": sorted({value.get("column", name) for name, value in item.get("properties", {}).items()
                                if isinstance(value, dict) and isinstance(value.get("column", name), str)}),
+             "property_mappings": [{"property": name, "source_column": value.get("column", name),
+                                    "label": value.get("label"), "type": value.get("type"),
+                                    "searchable": value.get("searchable", True)}
+                                   for name, value in item.get("properties", {}).items() if isinstance(value, dict)],
              "relations": [{"name": name, "target_entity": relation.get("target", {}).get("entity"),
                             "foreign_key": relation.get("ingestion", {}).get("foreign_key"),
                             "target_key": relation.get("ingestion", {}).get("target_key")}
@@ -763,7 +767,12 @@ def save_source(request: SourceProfileRequest):
     if request.source_type == "uploaded_file":
         metadata_path = upload_directory(PROJECT_IMPORT_ROOT, request.project_id, config["upload_id"]) / "metadata.json"
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-        metadata["source_id"] = source["id"]
+        source_ids = set(metadata.get("source_ids", []))
+        if metadata.get("source_id"):
+            source_ids.add(metadata["source_id"])
+        source_ids.add(source["id"])
+        metadata["source_ids"] = sorted(source_ids)
+        metadata.setdefault("source_id", source["id"])
         metadata["registered_at"] = datetime.now(timezone.utc).isoformat()
         metadata_path.write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
     return redact_legacy_source_secrets(source)
@@ -986,7 +995,13 @@ def data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest
             if not columns:
                 continue
             try:
-                rows = adapter.query_rows(table, columns=columns, limit=20)
+                query_rows = getattr(adapter, "query_rows", None)
+                if callable(query_rows):
+                    rows = query_rows(table, columns=columns, limit=20)
+                else:
+                    # Uploaded CSV/XLSX adapters expose projected fetch_rows
+                    # rather than the database-oriented query_rows API.
+                    rows = adapter.fetch_rows(table, columns=columns, limit=20)
             except Exception as error:
                 raise source_error_http_exception(active_source_type, error, prefix=f"讀取既有資料表「{table}」失敗") from error
             target_key = (source_id, table)
@@ -1062,6 +1077,8 @@ def _auto_build_public_tables(plans: list[dict[str, Any]], include_samples: bool
         profile["columns"] = [{key: value for key, value in column.items() if key != "sample_values"}
                               for column in profile.get("columns", [])]
         item["profile"] = profile
+        item["relation_candidates"] = [{key: value for key, value in candidate.items() if key != "sample_matches"}
+                                        for candidate in item.get("relation_candidates", [])]
         item.pop("preview", None)
         public.append(item)
     return public
@@ -1077,12 +1094,17 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
     table_items: list[DataPreflightBatchItem] = []
     source_results: list[dict[str, Any]] = []
     seen_refs: set[str] = set()
+    total_upload_bytes = 0
+    selected_table_count = 0
     for source_input in body.sources:
         if source_input.ref in seen_refs:
             raise HTTPException(status_code=400, detail=f"來源 ref 重複：{source_input.ref}")
         seen_refs.add(source_input.ref)
         if len(set(source_input.tables)) != len(source_input.tables):
             raise HTTPException(status_code=400, detail=f"來源「{source_input.ref}」有重複資料表")
+        selected_table_count += len(source_input.tables)
+        if selected_table_count > 20:
+            raise HTTPException(status_code=400, detail="一次自動建置最多選取 20 張資料表")
         if source_input.source_id:
             source = state_repository.get_source(source_input.source_id)
             if not source or source.get("project_id") != project_id:
@@ -1099,18 +1121,29 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
                 file_content = base64.b64decode(source_input.file_base64, validate=True)
             except (ValueError, base64.binascii.Error) as error:
                 raise HTTPException(status_code=400, detail=f"來源「{source_input.ref}」的 file_base64 格式錯誤") from error
+            total_upload_bytes += len(file_content)
+            if total_upload_bytes > 50 * 1024 * 1024:
+                raise HTTPException(status_code=413, detail="單次自動建置的上傳檔案合計不可超過 50 MB")
             metadata = _store_auto_build_upload(project_id, source_input.filename, file_content)
             table_names = {item["name"] for item in metadata["tables"]}
             missing_tables = set(source_input.tables) - table_names
             if missing_tables:
+                shutil.rmtree(upload_directory(PROJECT_IMPORT_ROOT, project_id, metadata["id"]), ignore_errors=True)
                 raise HTTPException(status_code=400, detail=f"上傳檔案缺少資料表：{', '.join(sorted(missing_tables))}")
+            invalid_headers = [item["name"] for item in metadata["tables"] if item["name"] in source_input.tables and
+                               (item.get("header_issues", {}).get("blank_headers") or item.get("header_issues", {}).get("duplicate_headers"))]
+            if invalid_headers:
+                shutil.rmtree(upload_directory(PROJECT_IMPORT_ROOT, project_id, metadata["id"]), ignore_errors=True)
+                raise HTTPException(status_code=400, detail={"code": "SOURCE_HEADERS_INVALID", "message": "上傳資料表有空白或重複欄名，無法安全建立 Mapping。", "tables": invalid_headers})
             source_ids = {}
+            registered_sources = []
             for table in source_input.tables:
                 registered = save_source(SourceProfileRequest(project_id=project_id,
                     name=f"{source_input.name or metadata['name']} · {table}", source_type="uploaded_file",
                     config={"upload_id": metadata["id"], "table_name": table}))
                 source_ids[table] = registered["id"]
-            source_results.append({"ref": source_input.ref, "upload_id": metadata["id"], "name": metadata["name"], "tables": source_input.tables})
+                registered_sources.append({"table": table, "source_id": registered["id"]})
+            source_results.append({"ref": source_input.ref, "upload_id": metadata["id"], "name": metadata["name"], "tables": registered_sources})
         else:
             if not source_input.source_type or not source_input.name:
                 raise HTTPException(status_code=400, detail=f"新來源「{source_input.ref}」需要 name 與 source_type")
@@ -1126,6 +1159,9 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
     preflight = data_import_batch_preflight(project_id, DataPreflightBatchRequest(tables=table_items, include_samples=body.include_samples))
     plans = preflight["results"]
     public_plans = _auto_build_public_tables(plans, body.include_samples)
+    if not preflight.get("model_used"):
+        return {"status": "ai_unavailable", "project_id": project_id, "sources": source_results, "tables": public_plans,
+                "notice": "AI 建議服務目前不可用。為避免只依規則推測就自動發布 Mapping，這次沒有建立或發布 Mapping；請確認模型設定後重試。"}
     missing_keys = [item for item in plans if item["suggestions"].get("primary_key", {}).get("generate_platform_id")]
     if missing_keys:
         return {"status": "changes_required", "project_id": project_id, "sources": source_results,
@@ -1176,6 +1212,8 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
 
     mapping_service_for_project = get_mapping_service(project_id)
     created_entities: list[str] = []
+    pending_mappings: list[dict[str, Any]] = []
+    schemas_by_source: dict[str, dict[str, Any]] = {}
     for item in plans:
         source = item["source"]
         suggestion = item["suggestions"]
@@ -1183,8 +1221,13 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
         properties = {field["name"]: {"column": field["source_column"], "type": field["type"], "label": field["label"], "searchable": field["searchable"]} for field in fields}
         relations: dict[str, Any] = {}
         source_profile = state_repository.get_source(source["id"])
-        adapter = create_source_adapter(source_profile["source_type"], source_config_with_runtime_password(source_profile))
-        schema = adapter.inspect_schema()
+        schema = {"tables": []}
+        if source_profile["source_type"] in {"sqlite", "postgresql"}:
+            schema = schemas_by_source.get(source["id"])
+            if schema is None:
+                adapter = create_source_adapter(source_profile["source_type"], source_config_with_runtime_password(source_profile))
+                schema = adapter.inspect_schema()
+                schemas_by_source[source["id"]] = schema
         table_schema = next((value for value in schema.get("tables", []) if value.get("name") == item["profile"]["table"]), {})
         for foreign_key in table_schema.get("foreign_keys", []):
             target_entity = source_table_entity.get((source["id"], foreign_key.get("target_table")))
@@ -1213,15 +1256,62 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
             "display_property": suggestion["mapping"].get("display_property"),
             "ingestion": {"source_type": source["source_type"], "source_id": source["id"], "source_table": item["profile"]["table"],
                 "primary_key": suggestion["primary_key"]["column"]}, "properties": properties, "relations": relations}
-        mapping_service_for_project.save_mapping(mapping)
+        pending_mappings.append(mapping)
         created_entities.append(mapping["entity"])
 
+    # If an already mapped child table declares an FK to a newly selected
+    # parent table, add that side of the relation as part of the same publish.
+    pending_by_entity = {item["entity"]: item for item in pending_mappings}
+    updated_existing: dict[str, dict[str, Any]] = {}
+    new_entities = set(entity_for_ref.values())
+    for existing in existing_mappings:
+        existing_entity = existing.get("entity")
+        ingestion = existing.get("ingestion") or {}
+        source_id, table = ingestion.get("source_id"), ingestion.get("source_table")
+        if not source_id or not table or existing_entity in pending_by_entity:
+            continue
+        source_profile = state_repository.get_source(source_id)
+        if not source_profile or source_profile.get("source_type") not in {"sqlite", "postgresql"}:
+            continue
+        schema = schemas_by_source.get(source_id)
+        if schema is None:
+            schema = create_source_adapter(source_profile["source_type"], source_config_with_runtime_password(source_profile)).inspect_schema()
+            schemas_by_source[source_id] = schema
+        table_schema = next((value for value in schema.get("tables", []) if value.get("name") == table), {})
+        updated = dict(existing)
+        relations = dict(existing.get("relations") or {})
+        changed = False
+        for foreign_key in table_schema.get("foreign_keys", []):
+            target_entity = source_table_entity.get((source_id, foreign_key.get("target_table")))
+            if target_entity not in new_entities or not foreign_key.get("column") or not foreign_key.get("target_column"):
+                continue
+            already_exists = any(
+                relation.get("target", {}).get("entity") == target_entity and
+                relation.get("ingestion", {}).get("foreign_key") == foreign_key["column"]
+                for relation in relations.values()
+            )
+            if already_exists:
+                continue
+            relation_name = f"{foreign_key['column']}_to_{target_entity}".replace(" ", "_")
+            relations[relation_name] = {"label": foreign_key.get("target_table"), "relationship_type": f"RELATED_TO_{target_entity.upper()}",
+                "ingestion": {"foreign_key": foreign_key["column"], "target_key": foreign_key["target_column"]},
+                "target": {"entity": target_entity}, "display": {"property": ""}}
+            changed = True
+        if changed:
+            updated["relations"] = relations
+            pending_mappings.append(updated)
+            updated_existing[existing_entity] = existing
+
     try:
+        for mapping in pending_mappings:
+            mapping_service_for_project.save_mapping(mapping)
         result = start_build(BuildRequest(project_id=project_id, source_id=plans[0]["source"]["id"],
             validation_scope="affected", entity_names=created_entities))
     except Exception:
         for entity in created_entities:
             mapping_service_for_project.delete_mapping(entity)
+        for mapping in updated_existing.values():
+            mapping_service_for_project.save_mapping(mapping)
         raise
     return {"status": "published", "project_id": project_id, "sources": source_results,
             "entities": created_entities, "mapping_version": result.get("mapping_version"),
@@ -1447,7 +1537,9 @@ def list_project_imports(project_id: str):
 @router.delete("/projects/{project_id}/imports/{upload_id}")
 def delete_project_import(project_id: str, upload_id: str):
     metadata, _ = _uploaded_import(project_id, upload_id)
-    source_ids = {metadata.get("source_id")} if metadata.get("source_id") else set()
+    source_ids = set(metadata.get("source_ids", []))
+    if metadata.get("source_id"):
+        source_ids.add(metadata["source_id"])
     for versions in metadata.get("prepared_sources", {}).values():
         source_ids.update(item.get("source_id") for item in versions if item.get("source_id"))
     mappings = get_mapping_service(project_id).list_mappings()

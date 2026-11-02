@@ -1,0 +1,6 @@
+asset_id,name,asset_code,category,location,status
+ASSET-001,高階光達感測器,UCL-SEN-001,sensor,光學實驗室,active
+ASSET-002,ESP32-CAM,UCL-CAM-002,camera,嵌入式實驗室,active
+ASSET-003,水下遙控載具,UCL-ROV-003,robot,水槽實驗區,maintenance
+ASSET-004,精密電源供應器,UCL-PWR-004,power,電子實驗室,active
+ASSET-005,慣性量測模組,UCL-IMU-005,sensor,導航實驗室,active

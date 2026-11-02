@@ -93,7 +93,7 @@ export default function ProjectApiKeysPage() {
       <div className="row-between"><h2>API Keys</h2><Badge>{resource.data?.api_keys?.length || 0} 把</Badge></div>
       {resource.loading ? <Loading /> : resource.data?.api_keys?.length ? <div className="table-scroll"><table><thead><tr><th>用途</th><th>Key 前綴</th><th>權限</th><th>到期時間</th><th>上次使用</th><th>狀態</th><th>操作</th></tr></thead><tbody>
         {resource.data.api_keys.map((key) => <tr key={key.id}><td>{key.name}</td><td><code>{key.token_prefix}…</code></td><td>{key.scopes.join(', ')}</td><td>{new Date(key.expires_at).toLocaleString()}</td><td>{key.last_used_at ? new Date(key.last_used_at).toLocaleString() : '尚未使用'}</td><td><Badge tone={key.revoked_at || new Date(key.expires_at) <= new Date() ? 'warning' : 'good'}>{key.revoked_at ? '已撤銷' : new Date(key.expires_at) <= new Date() ? '已過期' : '有效'}</Badge></td><td>{!key.revoked_at && new Date(key.expires_at) > new Date() && <button className="danger" disabled={busy} onClick={() => revoke(key)}>撤銷</button>}</td></tr>)}
-      </tbody></table></div> : <Empty title="尚未建立 API Key">建立後，外部系統即可用限定此專案的 Key 呼叫 AI 查詢 API。</Empty>}
+      </tbody></table></div> : <Empty title="尚未建立 API Key">建立後，外部系統可依授權範圍呼叫此專案的 AI 查詢或自動建置 API。</Empty>}
     </section>
 
     <section className="card" style={{ marginTop: 20 }}>

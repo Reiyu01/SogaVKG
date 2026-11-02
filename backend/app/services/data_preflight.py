@@ -47,6 +47,7 @@ def profile_table(adapter, table: str) -> dict[str, Any]:
         columns = [{"name": name, "type": "unknown", "nullable": True, "primary_key": False} for name in headers]
         total_rows = None
         schema_source_type = "google_sheets"
+        declared_foreign_keys = []
     else:
         schema = adapter.inspect_schema()
         table_schema = next((item for item in schema.get("tables", []) if item.get("name") == table), None)
@@ -54,7 +55,16 @@ def profile_table(adapter, table: str) -> dict[str, Any]:
             raise ValueError(f"Table {table!r} does not exist in this source")
         total_rows = int(table_schema.get("row_count") or 0)
         columns = table_schema.get("columns", [])
-        rows = adapter.query_rows(table, columns={item["name"] for item in columns}, limit=max(1, min(total_rows, MAX_PROFILE_ROWS))) if total_rows else []
+        declared_foreign_keys = table_schema.get("foreign_keys", [])
+        selected_columns = {item["name"] for item in columns}
+        if total_rows:
+            query = getattr(adapter, "query_rows", None)
+            if query:
+                rows = query(table, columns=selected_columns, limit=max(1, min(total_rows, MAX_PROFILE_ROWS)))
+            else:
+                rows = adapter.fetch_rows(table, columns=selected_columns, limit=max(1, min(total_rows, MAX_PROFILE_ROWS)))
+        else:
+            rows = []
         schema_source_type = schema.get("source_type")
     sampled = total_rows is None or total_rows > len(rows)
     column_profiles = []
@@ -135,6 +145,7 @@ def profile_table(adapter, table: str) -> dict[str, Any]:
         "columns": column_profiles,
         "candidate_primary_keys": candidate_keys,
         "primary_key_assessment": primary_key_assessment,
+        "declared_foreign_keys": declared_foreign_keys,
         "preview_rows": rows[:PREVIEW_ROWS],
         "_sample_rows": rows,
     }
@@ -280,8 +291,9 @@ def relation_candidates_for_batch(profiles: list[dict[str, Any]], targets: list[
 def _fallback_suggestions(profile: dict[str, Any], candidates: list[dict[str, Any]], note: str) -> dict[str, Any]:
     cleanup = []
     for column in profile["columns"]:
-        if column["whitespace_values"]:
-            cleanup.append({"operation": "trim_whitespace", "column": column["name"], "reason": f"抽樣發現 {column['whitespace_values']} 筆字串前後有空白。", "apply_by_default": True})
+        whitespace_values = int(column.get("whitespace_values") or 0)
+        if whitespace_values:
+            cleanup.append({"operation": "trim_whitespace", "column": column["name"], "reason": f"抽樣發現 {whitespace_values} 筆字串前後有空白。", "apply_by_default": True})
     entity_hint = "".join(part[:1].upper() + part[1:] for part in re.findall(r"[A-Za-z0-9]+", str(profile.get("table", "Record"))) or ["Record"])
     identity_prefix = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", entity_hint).casefold() if entity_hint != "Record" else "record"
     if identity_prefix.endswith("ies"):
@@ -309,7 +321,7 @@ def _fallback_suggestions(profile: dict[str, Any], candidates: list[dict[str, An
         properties.append({"name": column["name"], "source_column": column["name"], "label": column["name"], "type": value_type,
                            "searchable": value_type == "string", "reason": "規則式對應來源欄位；語意名稱可在 Mapping 階段調整。"})
     preferred_display = next((name for name in ("name", "title", "label") if name in {column["name"] for column in profile["columns"]}), None)
-    relations = [{"candidate_id": item["candidate_id"], "reason": f"兩表的識別欄位有相同值，請確認是否為實際關係。"} for item in candidates if item["source_coverage"] >= 0.8][:5]
+    relations = [{"candidate_id": item["candidate_id"], "reason": "兩表的識別欄位有相同值，請確認是否為實際關係。"} for item in candidates if float(item.get("source_coverage") or 0) >= 0.8][:5]
     instructions = ([{"step": "新增主鍵欄位", "action": f"在「{profile['table']}」最前面新增「{primary_key['suggested_column_name']}」欄，為每筆資料產生一個唯一 UUID；既有資料產生一次後要保存，後續更新不可重新產生。", "reason": primary_key["reason"]}] if generate_key else [])
     instructions.extend({"step": "欄位整理", "action": f"在來源表「{profile['table']}」的「{item['column']}」欄移除每格文字前後空白。", "reason": item["reason"]} for item in cleanup)
     for item in relations:
@@ -345,22 +357,22 @@ def propose_import_batch_plans(profiles: list[dict[str, Any]], candidates_by_ref
 
     safe_profiles = []
     for profile in profiles:
-        safe = {key: profile[key] for key in ("ref", "table", "source_type", "total_rows", "sampled_rows", "sampled", "columns", "candidate_primary_keys", "primary_key_assessment") if key in profile}
+        safe = {key: profile[key] for key in ("ref", "table", "source_type", "total_rows", "sampled_rows", "sampled", "columns", "candidate_primary_keys", "primary_key_assessment", "declared_foreign_keys") if key in profile}
         if not include_samples:
             safe["columns"] = [{key: value for key, value in column.items() if key != "sample_values"} for column in safe.get("columns", [])]
         safe_profiles.append(safe)
     safe_candidates = {ref: values if include_samples else [{key: value for key, value in item.items() if key != "sample_matches"} for item in values] for ref, values in candidates_by_ref.items()}
-    mapping_context = [{key: item.get(key) for key in ("entity", "label", "table", "primary_key", "fields", "relations")} for item in (project_mappings or [])]
+    mapping_context = [{key: item.get(key) for key in ("entity", "label", "table", "primary_key", "fields", "property_mappings", "relations")} for item in (project_mappings or [])]
     prompt = (
         "你是通用資料導入與 Mapping 顧問。一次分析 SELECTED_TABLES 中所有已選表格，理解欄位意義、資料形狀、識別欄位與跨表關係；同時參照 PROJECT_MAPPINGS 的 Entity、語意欄位、主鍵、來源及既有關係，避免重複建立概念或提出與現有 Mapping 衝突的命名。"
         "每張表都要提供完整 mapping.field_mappings：逐一涵蓋來源欄位，source_column 必須逐字取自該表欄名；name 是可用於 Mapping 的穩定語意屬性名稱（英文 snake_case），label 是給使用者看的欄位名稱，type 只能是 string/number/boolean，searchable 是布林值，reason 簡述依據。不可虛構來源欄位；語意不明時保守沿用欄名。mapping.display_property 必須是 field_mappings 中的 name，選最適合圖譜節點顯示的名稱/標題欄，找不到時用 null。"
         "主鍵判斷必須服從 primary_key_assessment：usable 時沿用指定欄位且不可新增第二個主鍵；needs_new_key 時建議新增專屬、穩定、唯一的 ID 欄，欄位放第一欄，既有列只產生一次 UUID 並永久保存，絕不可用列號或每次同步重生的值。不能因欄名像 id 就認定唯一。"
-        "關係必須引用本表 relation_candidates 的 candidate_id。區分資料庫明確外鍵與樣本值推測；只可把明確外鍵標成 decision=auto，其他 decision=review。提供 cardinality（one_to_one/many_to_one/one_to_many/unknown）、confidence、證據與限制。父表被多筆子表引用時 target 值重複是正常的一對多；樣本重疊不能單獨證明語意關係，也不能把未知目標當成已建立關係。"
+        "關係必須引用本表 relation_candidates 的 candidate_id。PROFILE.declared_foreign_keys 是來源資料庫明確宣告的結構資訊，優先於樣本推測；系統會依此自動建立可解析的 Mapping relation，不要為它虛構 candidate_id。其他樣本值推測只能 decision=review。提供 cardinality（one_to_one/many_to_one/one_to_many/unknown）、confidence、證據與限制。父表被多筆子表引用時 target 值重複是正常的一對多；樣本重疊不能單獨證明語意關係，也不能把未知目標當成已建立關係。"
         "只提出有資料依據且排序的修改：先穩定主鍵，再必要欄位整理，接著確認關係，最後列 Mapping 建議。已有可用主鍵時明確說不需新增；沒有必要修改時 review_status=ready；必須由使用者改來源時為 changes_required；仍需確認語意或推測關係時為 review_required。不得建議刪列或自行填外鍵。"
         "Entity 名稱只能使用英文字母、數字與底線且以英文字母開頭；不得與既有 Entity 撞名，除非確定是同一概念。user_instructions 依執行順序排列，理由引用欄名、統計或關聯證據。"
         "JSON 格式：{tables:[{ref:string,review_status:ready|changes_required|review_required,summary:string,entity:{name,label,reason},primary_key:{action:keep_existing|add_generated|review,column:string|null,suggested_column_name:string|null,generate_platform_id:boolean,reason:string,confidence:high|medium|low},mapping:{display_property:string|null,field_mappings:[{source_column,name,label,type,searchable,reason}]},cleanup_suggestions:[{column,operation,reason}],relation_suggestions:[{candidate_id,decision:auto|review,cardinality,confidence,reason}],user_instructions:[{step,action,reason}]}]}. "
         "只能輸出 JSON。每個 ref 必須與輸入完全相同；欄位不得跨表引用。"
-        + ("欄位 sample_values 是使用者同意提供的少量樣本。" if include_samples else "使用者未同意提供樣本值，禁止推測實際值，只能依欄名和統計分析。")
+        + ("欄位 sample_values 是使用者同意提供的少量樣本。" if include_samples else "使用者未同意傳送樣本值，禁止推測實際值，只能依欄名和統計分析。")
         + "\nSELECTED_TABLES=" + json.dumps(safe_profiles, ensure_ascii=False, default=str)
         + "\nRELATION_CANDIDATES=" + json.dumps(safe_candidates, ensure_ascii=False, default=str)
         + "\nPROJECT_MAPPINGS=" + json.dumps(mapping_context, ensure_ascii=False, default=str)
@@ -371,7 +383,12 @@ def propose_import_batch_plans(profiles: list[dict[str, Any]], candidates_by_ref
         raw = response.choices[0].message.content or "{}"
         start, end = raw.find("{"), raw.rfind("}")
         decoded = json.loads(raw[start:end + 1])
-        suggestions_by_ref = {item.get("ref"): item.get("suggestions", item) for item in decoded.get("tables", []) if isinstance(item, dict)}
+        decoded_tables = decoded.get("tables", [])
+        if not decoded_tables and len(profiles) == 1 and ("summary" in decoded or "primary_key" in decoded):
+            # Accept the former single-table response envelope for model
+            # gateways that may still follow the older prompt schema.
+            decoded_tables = [{"ref": profiles[0]["ref"], **decoded}]
+        suggestions_by_ref = {item.get("ref"): item.get("suggestions", item) for item in decoded_tables if isinstance(item, dict)}
         results: dict[str, dict[str, Any]] = {}
         for profile in profiles:
             ref = profile["ref"]
@@ -444,7 +461,7 @@ def _normalize_batch_suggestion(profile: dict[str, Any], candidates: list[dict[s
             continue
         raw_type = str(source_columns[source_column].get("type") or "").casefold()
         inferred_type = "number" if re.search(r"int|real|num|decimal|float|double", raw_type) else "boolean" if "bool" in raw_type else "string"
-        prop_name = re.sub(r"[^A-Za-z0-9_]", "_", str(item.get("name") or source_column)).strip("_").lower() or "field"
+        prop_name = re.sub(r"[^\w]", "_", str(item.get("name") or source_column), flags=re.UNICODE).strip("_").lower() or "field"
         if not prop_name[0].isalpha():
             prop_name = f"field_{prop_name}"
         base_name, suffix = prop_name, 2
@@ -463,7 +480,7 @@ def _normalize_batch_suggestion(profile: dict[str, Any], candidates: list[dict[s
             continue
         raw_type = str(column.get("type") or "").casefold()
         value_type = "number" if re.search(r"int|real|num|decimal|float|double", raw_type) else "boolean" if "bool" in raw_type else "string"
-        prop_name = re.sub(r"[^A-Za-z0-9_]", "_", source_column).strip("_").lower() or "field"
+        prop_name = re.sub(r"[^\w]", "_", source_column, flags=re.UNICODE).strip("_").lower() or "field"
         if not prop_name[0].isalpha():
             prop_name = f"field_{prop_name}"
         base_name, suffix = prop_name, 2

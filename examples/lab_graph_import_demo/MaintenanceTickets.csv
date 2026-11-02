@@ -1,0 +1,8 @@
+ticket_id,asset_id,issue_type,priority,status,reported_at,detail
+TICKET-001,ASSET-001,calibration,critical,open,2026-10-12,Distance readings drift during the latest experiment.
+TICKET-002,ASSET-002,camera_stream,high,open,2026-10-14,Camera stream is intermittent during the lab demonstration.
+TICKET-003,ASSET-003,propulsion_check,medium,in_progress,2026-10-16,Inspect the left thruster before the next pool test.
+TICKET-004,ASSET-001,connector_check,low,resolved,2026-10-18,Connector reseated and signal returned to normal.
+TICKET-005,ASSET-004,output_voltage,high,open,2026-10-20,Output voltage fluctuates under sustained load.
+TICKET-006,ASSET-005,alignment,medium,open,2026-10-22,Recheck IMU mounting alignment after transport.
+TICKET-007,ASSET-002,mounting_check,low,resolved,2026-10-25,Mounting bracket replaced and camera alignment verified.

@@ -1,0 +1,6 @@
+calibration_id,asset_id,calibrated_at,result,technician,notes
+CAL-2026-001,ASSET-001,2026-10-13,adjusted,Sensor Team,Updated LiDAR distance offset.
+CAL-2026-002,ASSET-001,2026-10-26,passed,Sensor Team,Range readings are within tolerance.
+CAL-2026-003,ASSET-005,2026-10-21,passed,Navigation Team,Recalibrated after transport.
+CAL-2026-004,ASSET-004,2026-10-27,review_required,Power Team,Voltage reading requires a second measurement.
+CAL-2026-005,ASSET-003,2026-10-29,passed,Robotics Team,Thruster current sensor calibration completed.
