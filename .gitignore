@@ -7,3 +7,4 @@ data/raw/*.xlsx
 backend/data/
 semantic/projects/
 .env
+.agents/

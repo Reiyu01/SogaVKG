@@ -556,6 +556,64 @@ class PlatformStateRepository:
             row = connection.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
         return dict(row) if row else None
 
+    def can_delete_project(self, project_id: str, user_id: str) -> bool:
+        with self._connection() as connection:
+            row = connection.execute(
+                """SELECT 1 FROM projects p LEFT JOIN project_members m
+                   ON m.project_id=p.id AND m.user_id=?
+                   WHERE p.id=? AND (p.owner_user_id=? OR m.role='owner')""",
+                (user_id, project_id, user_id),
+            ).fetchone()
+        return row is not None
+
+    def delete_project(self, project_id: str) -> bool:
+        """Delete platform metadata for a project in one transaction.
+
+        User-owned connections and reusable resources shared beyond this project
+        intentionally remain untouched.
+        """
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            exists = connection.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone()
+            if not exists:
+                return False
+
+            notification_ids = [row[0] for row in connection.execute(
+                "SELECT id FROM notifications WHERE project_id=?", (project_id,)
+            ).fetchall()]
+            if notification_ids:
+                connection.executemany(
+                    "DELETE FROM notification_reads WHERE notification_id=?",
+                    [(notification_id,) for notification_id in notification_ids],
+                )
+
+            connection.execute(
+                "DELETE FROM api_key_rate_limits WHERE api_key_id IN (SELECT id FROM api_keys WHERE project_id=?)",
+                (project_id,),
+            )
+            # Remove project-only resources. Shared/private resources are kept as
+            # independent packages and lose only their provenance pointer.
+            connection.execute(
+                "DELETE FROM reusable_resources WHERE visibility_scope='project' AND visibility_project_id=?",
+                (project_id,),
+            )
+            connection.execute(
+                "UPDATE reusable_resources SET source_project_id=NULL WHERE source_project_id=?",
+                (project_id,),
+            )
+
+            tables = [row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()]
+            for table in tables:
+                if table in {"projects", "reusable_resources", "notification_reads", "api_key_rate_limits"}:
+                    continue
+                columns = {row[1] for row in connection.execute(f'PRAGMA table_info("{table}")').fetchall()}
+                if "project_id" in columns:
+                    connection.execute(f'DELETE FROM "{table}" WHERE project_id=?', (project_id,))
+            connection.execute("DELETE FROM projects WHERE id=?", (project_id,))
+        return True
+
     def create_mapping_version(self, project_id: str, mappings: list[dict[str, Any]], entity_alignments: list[dict[str, Any]] | None = None, relation_rules: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
         with self._connection() as connection:

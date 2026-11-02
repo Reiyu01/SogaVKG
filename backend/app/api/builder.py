@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from pathlib import Path
+import shutil
 import os
 import uuid
 import json
@@ -13,6 +14,7 @@ from app.core.config import (
     PROJECT_MAPPING_ROOT,
     PROJECT_IMPORT_ROOT,
     PLATFORM_STATE_DB_PATH,
+    DATA_DIR,
 )
 
 from app.semantic.mapper import SemanticMapper
@@ -42,6 +44,7 @@ from app.services.data_preflight import (
 from app.services.uploaded_table_adapter import UploadedTableAdapter, upload_directory
 from app.services.prepared_dataset import create_prepared_dataset, prepared_dataset_directory
 from app.services.source_diagnostics import inspect_source_schema, source_error_http_exception
+from app.api.auth import current_user
 
 router = APIRouter(
     prefix="/builder",
@@ -335,6 +338,11 @@ def get_source_schema(request: SourceSchemaRequest):
 def list_projects(request: Request):
     user = getattr(request.state, "user", None)
     projects = state_repository.list_projects() if not user or user["role"] == "admin" else state_repository.list_user_projects(user["id"])
+    for project in projects:
+        project["can_delete"] = bool(user and (
+            user["role"] == "admin"
+            or state_repository.can_delete_project(project["id"], user["id"])
+        ))
     return {"projects": projects}
 
 @router.post("/projects")
@@ -346,6 +354,42 @@ def create_project(request: ProjectRequest, http_request: Request):
     if request.import_legacy_mappings:
         get_mapping_service(project["id"]).replace_all(mapping_service.list_mappings())
     return project
+
+
+@router.delete("/projects/{project_id}")
+def delete_project(project_id: str, request: Request):
+    user = current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="請先登入")
+    project = state_repository.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="專案不存在")
+    if user["role"] != "admin" and not state_repository.can_delete_project(project_id, user["id"]):
+        raise HTTPException(status_code=403, detail="只有專案擁有者或管理者可以刪除專案")
+
+    # Stage platform-managed files first so a database failure can restore them.
+    # External source systems are never contacted by this operation.
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for root in (PROJECT_MAPPING_ROOT, PROJECT_IMPORT_ROOT, DATA_DIR / "document_pipelines"):
+            root_path = root.resolve()
+            target = (root_path / project_id).resolve()
+            if target.parent != root_path:
+                raise HTTPException(status_code=400, detail="專案儲存路徑無效，未執行刪除")
+            if target.exists():
+                quarantine = root_path / f".sogavkg-delete-{project_id}-{uuid.uuid4().hex}"
+                os.replace(target, quarantine)
+                staged.append((target, quarantine))
+        if not state_repository.delete_project(project_id):
+            raise HTTPException(status_code=404, detail="專案不存在")
+    except Exception:
+        for target, quarantine in reversed(staged):
+            if quarantine.exists() and not target.exists():
+                os.replace(quarantine, target)
+        raise
+    for _, quarantine in staged:
+        shutil.rmtree(quarantine, ignore_errors=True)
+    return {"status": "deleted", "project_id": project_id}
 
 
 @router.get("/templates")
