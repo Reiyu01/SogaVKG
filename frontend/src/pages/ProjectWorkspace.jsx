@@ -17,11 +17,11 @@ export default function ProjectWorkspace() {
   const base = `/projects/${projectId}`;
   const status = overview.data?.draft_status;
   return <div className="workspace">
-    <div className="project-bar"><label><span className="eyebrow" style={{ display: 'block', margin: 0 }}>目前專案</span>
+    <div className="project-bar"><div className="project-context"><span className="eyebrow">專案工作區</span><label className="project-switch">
       <select aria-label="切換專案" value={projectId} disabled={projects.loading || !!projects.error} onChange={(event) => { if (window.dispatchEvent(new Event('before-project-switch', { cancelable: true }))) navigate(`/projects/${event.target.value}`); }}>
         {!projects.data?.projects?.some((item) => item.id === projectId) && <option value={projectId}>{overview.data?.project?.name || '載入專案…'}</option>}
         {projects.data?.projects?.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-      </select></label>
+      </select></label></div>
       {projects.error && <div className="project-switch-error" role="status">專案清單載入失敗，暫時無法切換。<button onClick={projects.reload}>重試</button></div>}
       {status && <Badge tone={status === 'published' ? 'good' : 'warning'}>{{ no_draft: '尚未設定資料模型', unpublished: '有未發布變更', published: '已建立版本快照' }[status]}</Badge>}
       {overview.data?.latest_mapping_version && <small>版本 v{overview.data.latest_mapping_version.version}</small>}
