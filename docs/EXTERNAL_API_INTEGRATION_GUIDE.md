@@ -1,18 +1,18 @@
 # 外部工具呼叫 SogaVKG API 教學
 
-本教學示範如何讓另一個後端服務，以專案限定的 API Key 呼叫 SogaVKG AI 查詢 API。範例使用 `curl` 與 Python；只要呼叫端能連到 SogaVKG 的網域／IP 與 HTTPS 連接埠即可，不需要另外開一個 API port。
+本教學示範如何讓另一個後端服務，以專案限定的 API Key 呼叫 SogaVKG AI 查詢 API，或將來源交由 SogaVKG AI 檢視後自動建立 Mapping。範例使用 `curl` 與 Python；只要呼叫端能連到 SogaVKG 的網域／IP 與 HTTPS 連接埠即可，不需要另外開一個 API port。
 
 > 請將 `https://vkg.example.com`、`PROJECT_ID`、使用者登入資料等替換成自己的值。不要把真實 API Key 寫入文件、前端程式碼或 Git。
 
 ## 1. 呼叫流程
 
 1. 管理者或專案成員登入 SogaVKG。
-2. 以登入 Cookie 建立綁定該專案的 API Key。
+2. 以登入 Cookie 建立綁定該專案的 API Key，並選擇 `query:ai` 或 `ingestion:write` 權限。
 3. 妥善保存建立時回傳的 Key 原文。
 4. 外部系統呼叫 `POST /api/v1/projects/{project_id}/query`，在 `Authorization` Header 傳入 Bearer Key。
 5. 需要時撤銷 Key；撤銷後該 Key 立即無法再呼叫。
 
-API Key 固定綁定建立時指定的單一專案與 `query:ai` 權限。預設效期 90 天，可設定 1 至 365 天。Key 原文只會在建立時回傳一次，平台保存的是 SHA-256 雜湊。每把 Key 每分鐘最多呼叫 30 次。
+API Key 固定綁定建立時指定的單一專案。`query:ai` 用於自然語言查詢，`ingestion:write` 可建立來源設定與 Mapping，應依用途分開發 Key。預設效期 90 天，可設定 1 至 365 天。Key 原文只會在建立時回傳一次，平台保存的是 SHA-256 雜湊。每把 Key 每分鐘最多呼叫 30 次。
 
 ## 2. 先確認服務網址與 Project ID
 
@@ -181,6 +181,35 @@ print(result.get("result", {}))
   "adaptive_summaries": []
 }
 ```
+
+## 7. 使用 API 導入並自動建立 Mapping
+
+在 API Key 管理畫面建立含 `ingestion:write` 的 Key。這個端點使用與網頁「資料導入」相同的 AI 分析規則：參考本次資料表與專案既有 Mapping，建議欄位語意、主鍵與可能關係。請求不傳 `include_samples` 或設為 `false` 時，樣本不會送給模型；只有在資料負責人允許時才設成 `true`。
+
+以下以 PostgreSQL 為例。密碼由執行 curl 的伺服器環境變數提供，不要把真實密碼寫進命令或文件：
+
+```bash
+export PGHOST="db.example.internal"
+read -rsp "PostgreSQL password: " PG_PASSWORD
+echo
+
+curl -sS -X POST "$BASE_URL/api/v1/projects/$PROJECT_ID/auto-build" \
+  -H "Authorization: Bearer $SOGAVKG_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d "{\"include_samples\":false,\"sources\":[{\"ref\":\"lab-db\",\"name\":\"實驗室資料庫\",\"source_type\":\"postgresql\",\"config\":{\"host\":\"$PGHOST\",\"port\":5432,\"database\":\"lab\",\"username\":\"vkg_app\",\"password\":\"$PG_PASSWORD\"},\"tables\":[\"assets\",\"maintenance_tickets\"]}]}"
+
+unset PG_PASSWORD
+```
+
+每個來源項目提供唯一 `ref`、來源類型與連線設定，再列出本次要處理的 `tables`。支援 PostgreSQL、SQLite、Google 試算表；CSV、TSV、XLSX 可透過 `filename` 與 `file_base64` 送入，單檔上限 20 MB。新來源的密碼或 Google 憑證會走與網頁相同的加密保存流程；之後重試可用回應內 `source_id` 指向已儲存來源，不必重傳秘密。
+
+API 依資料檢查結果回傳下列狀態：
+
+- `changes_required`：沒有可確認的穩定主鍵。回應含 AI 建議及 `source_id`；請先在來源補上並保存唯一 ID，再以該來源 ID 重試。新上傳檔案則重新上傳修改後版本。
+- `review_required`：AI 找到可能的跨表關係。檢查 `relations_for_review` 的來源欄、目標欄和證據；確認後將選定的 `candidate_id` 放入 `confirmed_relation_ids` 重試。樣本重疊本身不會自動寫成關係。
+- `published`：Mapping 通過驗證並建立 Mapping 版本。資料仍由圖譜的現有來源 Adapter 讀取，不會複製進另一個圖資料庫。資料庫明確宣告的外鍵可自動形成 Mapping 關係；推測關係需先確認，而且目標欄必須是已確認的唯一鍵。
+
+當模型建議補主鍵時，端點不會建立半完成 Mapping。修正來源後重試才會進入發布；端點也不會替使用者回寫 Google 試算表或外部資料庫。
 
 常用回應欄位：
 

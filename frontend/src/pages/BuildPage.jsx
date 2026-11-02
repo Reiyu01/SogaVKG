@@ -315,7 +315,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
   const [sourceType, setSourceType] = useState(restoredDraft?.sourceType || 'sqlite');
   const [sourcePath, setSourcePath] = useState(restoredDraft?.sourcePath || '');
   const [postgresConfig, setPostgresConfig] = useState({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '', ...(restoredDraft?.postgresConfig || {}) });
-  const [googleSheetsConfig, setGoogleSheetsConfig] = useState({ spreadsheet_id: '', credential_ref: '', service_account_json: '', ...(restoredDraft?.googleSheetsConfig || {}), service_account_json: '' });
+  const [googleSheetsConfig, setGoogleSheetsConfig] = useState(() => ({ spreadsheet_id: '', credential_ref: '', ...(restoredDraft?.googleSheetsConfig || {}), service_account_json: '' }));
   const [sourceId, setSourceId] = useState(initialSourceId || restoredDraft?.sourceId || null);
   const [sources, setSources] = useState([]);
   const [projects, setProjects] = useState([]);

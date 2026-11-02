@@ -13,6 +13,7 @@ export default function ProjectApiKeysPage() {
   const resource = useResource(projectId ? `/auth/projects/${encodeURIComponent(projectId)}/api-keys` : '/auth/me');
   const [name, setName] = useState('');
   const [expiresInDays, setExpiresInDays] = useState('90');
+  const [scopes, setScopes] = useState(['query:ai']);
   const [revealedKey, setRevealedKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -28,9 +29,9 @@ export default function ProjectApiKeysPage() {
     setBusy(true); setError(''); setNotice(''); setRevealedKey('');
     try {
       const result = await request(`/auth/projects/${encodeURIComponent(projectId)}/api-keys`, {
-        method: 'POST', body: JSON.stringify({ name: name.trim(), expires_in_days: Number(expiresInDays) }),
+        method: 'POST', body: JSON.stringify({ name: name.trim(), expires_in_days: Number(expiresInDays), scopes }),
       });
-      setRevealedKey(result.api_key); setName(''); resource.reload();
+      setRevealedKey(result.api_key); setName(''); setScopes(['query:ai']); resource.reload();
     } catch (e) { setError(e.message); }
     finally { setBusy(false); }
   }
@@ -51,8 +52,9 @@ export default function ProjectApiKeysPage() {
   }
 
   const endpoint = new URL(apiUrl(`/api/v1/projects/${encodeURIComponent(projectId)}/query`), window.location.origin).toString();
+  const autoBuildEndpoint = new URL(apiUrl(`/api/v1/projects/${encodeURIComponent(projectId)}/auto-build`), window.location.origin).toString();
   return <div className="page">
-    <PageHeader eyebrow="API integration" title="外部系統 API" description="選擇有權存取的專案，為外部服務建立專案限定的查詢憑證。Key 只會在建立時顯示一次。" />
+    <PageHeader eyebrow="API integration" title="外部系統 API" description="為外部系統建立專案限定的 API Key，並逐一授予所需權限。Key 只會在建立時顯示一次。" />
     <Notice error={error || projects.error || resource.error} onRetry={projects.error ? projects.reload : resource.error ? resource.reload : undefined} />
     <Notice>{notice}</Notice>
     <section className="card" style={{ marginBottom: 20 }}>
@@ -65,14 +67,19 @@ export default function ProjectApiKeysPage() {
     </section>
     {!projects.loading && !projectId ? <Empty title="沒有可管理的專案">加入專案後，才能建立專案限定的 API Key。</Empty> : <>
     <section className="card">
-      <h2>建立查詢 API Key</h2>
-      <p className="muted">此 Key 只能查詢目前專案，不能讀取其他專案或修改資料；每把 Key 每分鐘最多呼叫 30 次。</p>
+      <h2>建立 API Key</h2>
+      <p className="muted">每把 Key 只對目前專案有效，每分鐘最多呼叫 30 次。只勾選此整合需要的權限。</p>
       <form onSubmit={createKey}>
         <div className="form-grid">
           <label>用途名稱<input required minLength={1} maxLength={100} value={name} onChange={(event) => setName(event.target.value)} placeholder="例如：校務入口網站" /></label>
           <label>有效期限<select value={expiresInDays} onChange={(event) => setExpiresInDays(event.target.value)}><option value="30">30 天</option><option value="90">90 天</option><option value="180">180 天</option><option value="365">365 天</option></select></label>
         </div>
-        <div className="actions" style={{ marginTop: 16 }}><button className="primary" disabled={busy}>{busy ? '處理中…' : '建立 API Key'}</button></div>
+        <fieldset style={{ marginTop: 16, border: '1px solid var(--border, #d9e0e8)', borderRadius: 10, padding: 14 }}>
+          <legend>API 權限</legend>
+          <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', marginBottom: 10 }}><input type="checkbox" checked={scopes.includes('query:ai')} onChange={(event) => setScopes((current) => event.target.checked ? [...new Set([...current, 'query:ai'])] : current.filter((scope) => scope !== 'query:ai'))} /><span><strong>AI 查詢</strong><small style={{ display: 'block' }}>呼叫專案資料的自然語言查詢 API。</small></span></label>
+          <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}><input type="checkbox" checked={scopes.includes('ingestion:write')} onChange={(event) => setScopes((current) => event.target.checked ? [...new Set([...current, 'ingestion:write'])] : current.filter((scope) => scope !== 'ingestion:write'))} /><span><strong>資料導入與自動建置</strong><small style={{ display: 'block' }}>允許建立來源設定、分析選取資料表並發布 Mapping。來源憑證會加密保存。</small></span></label>
+        </fieldset>
+        <div className="actions" style={{ marginTop: 16 }}><button className="primary" disabled={busy || !scopes.length}>{busy ? '處理中…' : '建立 API Key'}</button></div>
       </form>
       {revealedKey && <div className="notice" role="alert" style={{ marginTop: 16 }}>
         <strong>請現在複製並安全保存。離開此頁後將無法再次查看完整 Key。</strong>
@@ -93,6 +100,7 @@ export default function ProjectApiKeysPage() {
       <h2>呼叫方式</h2>
       <p className="muted">使用 HTTPS 發送 POST。請勿把 Key 放在 URL、前端程式碼或日誌中。</p>
       <pre style={{ overflowX: 'auto', padding: 16, background: '#f5f7fa', borderRadius: 8 }}><code>{`curl -X POST '${endpoint}' \\\n  -H 'Authorization: Bearer $SOGAVKG_API_KEY' \\\n  -H 'Content-Type: application/json' \\\n  -d '{"question":"有哪些尚未完成的維護工單？"}'`}</code></pre>
+      {scopes.includes('ingestion:write') && <><h3 style={{ marginTop: 24 }}>資料導入與自動建置</h3><p className="muted">自動建置會先使用與網頁資料導入相同的 AI 分析。若缺少穩定主鍵或關係需要確認，API 會回傳建議且不發布 Mapping；修正後可帶回來源 ID 重試。資料庫密碼或 Google 憑證放在 HTTPS JSON body，後端會加密保存。</p><pre style={{ overflowX: 'auto', padding: 16, background: '#f5f7fa', borderRadius: 8 }}><code>{`curl -X POST '${autoBuildEndpoint}' \\\n  -H 'Authorization: Bearer $SOGAVKG_API_KEY' \\\n  -H 'Content-Type: application/json' \\\n  -d '{"sources":[{"ref":"maintenance-db","name":"維護資料庫","source_type":"postgresql","config":{"host":"db.example.internal","port":5432,"database":"lab","username":"app_user","password":"由呼叫端安全載入"},"tables":["assets","maintenance_tickets"]}],"include_samples":false}'`}</code></pre></>}
     </section>
     </>}
   </div>;

@@ -1,4 +1,5 @@
 from fastapi import APIRouter, HTTPException, Request
+import base64
 from pydantic import BaseModel, Field
 from pathlib import Path
 import shutil
@@ -44,12 +45,13 @@ from app.services.data_preflight import (
 from app.services.uploaded_table_adapter import UploadedTableAdapter, upload_directory
 from app.services.prepared_dataset import create_prepared_dataset, prepared_dataset_directory
 from app.services.source_diagnostics import inspect_source_schema, source_error_http_exception
-from app.api.auth import current_user
+from app.api.auth import authenticate_project_api_key, current_user
 
 router = APIRouter(
     prefix="/builder",
     tags=["Knowledge Builder"],
 )
+external_router = APIRouter(prefix="/api/v1", tags=["External API"])
 
 mapping_service = MappingService(
     MAPPING_DIR
@@ -126,6 +128,21 @@ class DataPreflightBatchItem(BaseModel):
 class DataPreflightBatchRequest(BaseModel):
     tables: list[DataPreflightBatchItem] = Field(min_length=1, max_length=20)
     include_samples: bool = False
+
+class AutoBuildSourceRequest(BaseModel):
+    ref: str = Field(min_length=1, max_length=80)
+    source_id: str | None = None
+    name: str | None = Field(default=None, max_length=120)
+    source_type: str | None = None
+    config: dict[str, Any] = Field(default_factory=dict)
+    tables: list[str] = Field(min_length=1, max_length=20)
+    filename: str | None = Field(default=None, max_length=255)
+    file_base64: str | None = None
+
+class AutoBuildRequest(BaseModel):
+    sources: list[AutoBuildSourceRequest] = Field(min_length=1, max_length=20)
+    include_samples: bool = False
+    confirmed_relation_ids: list[str] = Field(default_factory=list, max_length=100)
 
 class DataPreviewRequest(DataPreflightRequest):
     transformations: list[dict[str, Any]] = Field(default_factory=list)
@@ -1004,6 +1021,212 @@ def data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest
         raise
     except (KeyError, RuntimeError, ValueError, StopIteration) as error:
         raise HTTPException(status_code=400, detail={"code": "IMPORT_SELECTION_INVALID", "message": "無法準備這批資料表。", "action": "請確認來源、資料表名稱與目前使用者的專案權限。", "retryable": False}) from error
+
+
+def _store_auto_build_upload(project_id: str, filename: str, content: bytes) -> dict[str, Any]:
+    safe_name = unquote(filename).replace("\\", "/").split("/")[-1].strip()
+    suffix = Path(safe_name).suffix.lower()
+    if not safe_name or suffix not in ALLOWED_UPLOAD_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="上傳檔案只支援 CSV、TSV 或 XLSX")
+    if not content or len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413 if content else 400, detail="檔案不可為空，且單一檔案上限為 20 MB")
+    import_id = str(uuid.uuid4())
+    directory = upload_directory(PROJECT_IMPORT_ROOT, project_id, import_id)
+    source_dir = directory / "original"
+    source_dir.mkdir(parents=True, exist_ok=False)
+    stored_name = f"source{suffix}"
+    path = source_dir / stored_name
+    path.write_bytes(content)
+    try:
+        table_name = Path(safe_name).stem[:120] or "table"
+        adapter = UploadedTableAdapter(path, table_name=table_name)
+        schema = adapter.inspect_schema()
+    except (ValueError, OSError) as error:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise source_error_http_exception("uploaded_file", error, prefix="無法讀取上傳檔案") from error
+    metadata = {"id": import_id, "project_id": project_id, "name": safe_name[:255], "stored_name": stored_name,
+                "extension": suffix, "table_name": table_name if suffix != ".xlsx" else None,
+                "size_bytes": len(content), "created_at": datetime.now(timezone.utc).isoformat(),
+                "tables": [{"name": table["name"], "row_count": table["row_count"], "columns": [column["name"] for column in table["columns"]], "header_issues": table["header_issues"]} for table in schema["tables"]]}
+    (directory / "metadata.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
+    return metadata
+
+
+def _auto_build_public_tables(plans: list[dict[str, Any]], include_samples: bool) -> list[dict[str, Any]]:
+    if include_samples:
+        return plans
+    public = []
+    for plan in plans:
+        item = dict(plan)
+        profile = dict(item.get("profile") or {})
+        profile["columns"] = [{key: value for key, value in column.items() if key != "sample_values"}
+                              for column in profile.get("columns", [])]
+        item["profile"] = profile
+        item.pop("preview", None)
+        public.append(item)
+    return public
+
+
+@external_router.post("/projects/{project_id}/auto-build")
+def external_auto_build(project_id: str, body: AutoBuildRequest, request: Request):
+    """Review selected sources with the same preflight used by the UI, then publish safe Mappings."""
+    authenticate_project_api_key(request, project_id, "ingestion:write")
+    if state_repository.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    table_items: list[DataPreflightBatchItem] = []
+    source_results: list[dict[str, Any]] = []
+    seen_refs: set[str] = set()
+    for source_input in body.sources:
+        if source_input.ref in seen_refs:
+            raise HTTPException(status_code=400, detail=f"來源 ref 重複：{source_input.ref}")
+        seen_refs.add(source_input.ref)
+        if len(set(source_input.tables)) != len(source_input.tables):
+            raise HTTPException(status_code=400, detail=f"來源「{source_input.ref}」有重複資料表")
+        if source_input.source_id:
+            source = state_repository.get_source(source_input.source_id)
+            if not source or source.get("project_id") != project_id:
+                raise HTTPException(status_code=404, detail=f"來源「{source_input.ref}」不存在於此專案")
+            if not source.get("active"):
+                raise HTTPException(status_code=400, detail=f"來源「{source.get('name')}」尚未啟用")
+            source_ids = {table: source["id"] for table in source_input.tables}
+        elif source_input.source_type == "uploaded_file":
+            if not source_input.filename or not source_input.file_base64:
+                raise HTTPException(status_code=400, detail=f"上傳來源「{source_input.ref}」需要 filename 與 file_base64")
+            if len(source_input.file_base64) > ((MAX_UPLOAD_BYTES + 2) // 3) * 4 + 16:
+                raise HTTPException(status_code=413, detail="上傳檔案單一檔案上限為 20 MB")
+            try:
+                file_content = base64.b64decode(source_input.file_base64, validate=True)
+            except (ValueError, base64.binascii.Error) as error:
+                raise HTTPException(status_code=400, detail=f"來源「{source_input.ref}」的 file_base64 格式錯誤") from error
+            metadata = _store_auto_build_upload(project_id, source_input.filename, file_content)
+            table_names = {item["name"] for item in metadata["tables"]}
+            missing_tables = set(source_input.tables) - table_names
+            if missing_tables:
+                raise HTTPException(status_code=400, detail=f"上傳檔案缺少資料表：{', '.join(sorted(missing_tables))}")
+            source_ids = {}
+            for table in source_input.tables:
+                registered = save_source(SourceProfileRequest(project_id=project_id,
+                    name=f"{source_input.name or metadata['name']} · {table}", source_type="uploaded_file",
+                    config={"upload_id": metadata["id"], "table_name": table}))
+                source_ids[table] = registered["id"]
+            source_results.append({"ref": source_input.ref, "upload_id": metadata["id"], "name": metadata["name"], "tables": source_input.tables})
+        else:
+            if not source_input.source_type or not source_input.name:
+                raise HTTPException(status_code=400, detail=f"新來源「{source_input.ref}」需要 name 與 source_type")
+            registered = save_source(SourceProfileRequest(project_id=project_id, name=source_input.name,
+                source_type=source_input.source_type, config=source_input.config))
+            source_ids = {table: registered["id"] for table in source_input.tables}
+            source_results.append({"ref": source_input.ref, "source_id": registered["id"], "name": registered["name"], "source_type": registered["source_type"], "tables": source_input.tables})
+        for table, source_id in source_ids.items():
+            table_items.append(DataPreflightBatchItem(kind="source", source_id=source_id, table=table))
+        if source_input.source_id:
+            source_results.append({"ref": source_input.ref, "source_id": source_input.source_id, "name": source.get("name"), "source_type": source.get("source_type"), "tables": source_input.tables})
+
+    preflight = data_import_batch_preflight(project_id, DataPreflightBatchRequest(tables=table_items, include_samples=body.include_samples))
+    plans = preflight["results"]
+    public_plans = _auto_build_public_tables(plans, body.include_samples)
+    missing_keys = [item for item in plans if item["suggestions"].get("primary_key", {}).get("generate_platform_id")]
+    if missing_keys:
+        return {"status": "changes_required", "project_id": project_id, "sources": source_results,
+                "tables": public_plans, "required_changes": [{"table": item["profile"]["table"], "source": item["source"],
+                    "primary_key": item["suggestions"]["primary_key"], "instructions": item["suggestions"].get("user_instructions", [])} for item in missing_keys],
+                "notice": "來源資料缺少可確認的穩定主鍵。請依建議修改來源後，使用回傳的 source_id 或重新上傳檔案再呼叫。來源已安全登錄；Mapping 尚未發布。"}
+
+    all_candidates = {candidate["candidate_id"] for item in plans for candidate in item.get("relation_candidates", [])}
+    unknown_confirmations = set(body.confirmed_relation_ids) - all_candidates
+    if unknown_confirmations:
+        raise HTTPException(status_code=400, detail={"message": "confirmed_relation_ids 包含本次分析不存在的候選關係", "unknown_ids": sorted(unknown_confirmations)})
+    unconfirmed = [{"table": item["profile"]["table"], **relation} for item in plans
+                   for relation in item["suggestions"].get("relation_suggestions", [])
+                   if relation.get("candidate_id") not in set(body.confirmed_relation_ids)]
+    for item in plans:
+        candidate_by_id = {candidate["candidate_id"]: candidate for candidate in item.get("relation_candidates", [])}
+        for relation in item["suggestions"].get("relation_suggestions", []):
+            candidate = candidate_by_id.get(relation.get("candidate_id"), {})
+            if relation.get("candidate_id") in set(body.confirmed_relation_ids) and not candidate.get("target_column_is_primary_key"):
+                unconfirmed.append({"table": item["profile"]["table"], **relation,
+                    "reason": "候選目標欄位不是已確認的唯一鍵，不能安全建立 Mapping 關係。"})
+    if unconfirmed:
+        return {"status": "review_required", "project_id": project_id, "sources": source_results, "tables": public_plans,
+                "relations_for_review": unconfirmed,
+                "notice": "AI 推測到可能的跨表關係，但樣本重疊不代表確定關係。請確認後，將確認的 candidate_id 放入 confirmed_relation_ids 再呼叫；尚未寫入 Mapping。"}
+
+    existing_mappings = get_mapping_service(project_id).list_mappings()
+    entity_for_ref: dict[str, str] = {}
+    used_entities = {item.get("entity") for item in existing_mappings}
+    for item in plans:
+        base = item["suggestions"]["entity"]["name"]
+        entity = base
+        if entity in used_entities:
+            suffix = 2
+            while f"{base}_{suffix}" in used_entities:
+                suffix += 1
+            entity = f"{base}_{suffix}"
+        used_entities.add(entity)
+        entity_for_ref[item["ref"]] = entity
+
+    source_table_entity: dict[tuple[str, str], str] = {}
+    for item in plans:
+        source_table_entity[(item["source"]["id"], item["profile"]["table"])] = entity_for_ref[item["ref"]]
+    for mapping in existing_mappings:
+        ingestion = mapping.get("ingestion") or {}
+        if ingestion.get("source_id") and ingestion.get("source_table"):
+            source_table_entity[(ingestion["source_id"], ingestion["source_table"])] = mapping.get("entity")
+
+    mapping_service_for_project = get_mapping_service(project_id)
+    created_entities: list[str] = []
+    for item in plans:
+        source = item["source"]
+        suggestion = item["suggestions"]
+        fields = suggestion.get("mapping", {}).get("field_mappings", [])
+        properties = {field["name"]: {"column": field["source_column"], "type": field["type"], "label": field["label"], "searchable": field["searchable"]} for field in fields}
+        relations: dict[str, Any] = {}
+        source_profile = state_repository.get_source(source["id"])
+        adapter = create_source_adapter(source_profile["source_type"], source_config_with_runtime_password(source_profile))
+        schema = adapter.inspect_schema()
+        table_schema = next((value for value in schema.get("tables", []) if value.get("name") == item["profile"]["table"]), {})
+        for foreign_key in table_schema.get("foreign_keys", []):
+            target_entity = source_table_entity.get((source["id"], foreign_key.get("target_table")))
+            if not target_entity or not foreign_key.get("column") or not foreign_key.get("target_column"):
+                continue
+            relation_name = f"{foreign_key['column']}_to_{target_entity}".replace(" ", "_")
+            relations[relation_name] = {"label": foreign_key.get("target_table"), "relationship_type": f"RELATED_TO_{target_entity.upper()}",
+                "ingestion": {"foreign_key": foreign_key["column"], "target_key": foreign_key["target_column"]},
+                "target": {"entity": target_entity}, "display": {"property": ""}}
+        for relation in suggestion.get("relation_suggestions", []):
+            if relation.get("candidate_id") not in body.confirmed_relation_ids:
+                continue
+            candidate = next((value for value in item.get("relation_candidates", []) if value["candidate_id"] == relation["candidate_id"]), None)
+            if not candidate:
+                continue
+            target_entity = source_table_entity.get((candidate.get("target_source_id"), candidate.get("target_table"))) or candidate.get("target_entity")
+            if not target_entity or not candidate.get("source_column") or not candidate.get("target_column"):
+                continue
+            relation_name = f"{candidate['source_column']}_to_{target_entity}".replace(" ", "_")
+            relations[relation_name] = {"label": candidate.get("target_entity_label") or candidate["target_table"],
+                "relationship_type": f"RELATED_TO_{target_entity.upper()}",
+                "ingestion": {"foreign_key": candidate["source_column"], "target_key": candidate["target_column"]},
+                "target": {"entity": target_entity}, "display": {"property": ""}}
+        mapping = {"entity": entity_for_ref[item["ref"]], "label": suggestion["entity"]["label"],
+            "source": {"node_label": entity_for_ref[item["ref"]]},
+            "display_property": suggestion["mapping"].get("display_property"),
+            "ingestion": {"source_type": source["source_type"], "source_id": source["id"], "source_table": item["profile"]["table"],
+                "primary_key": suggestion["primary_key"]["column"]}, "properties": properties, "relations": relations}
+        mapping_service_for_project.save_mapping(mapping)
+        created_entities.append(mapping["entity"])
+
+    try:
+        result = start_build(BuildRequest(project_id=project_id, source_id=plans[0]["source"]["id"],
+            validation_scope="affected", entity_names=created_entities))
+    except Exception:
+        for entity in created_entities:
+            mapping_service_for_project.delete_mapping(entity)
+        raise
+    return {"status": "published", "project_id": project_id, "sources": source_results,
+            "entities": created_entities, "mapping_version": result.get("mapping_version"),
+            "job_id": result.get("job_id"), "tables": public_plans,
+            "notice": "資料來源已完成分析，Mapping 已驗證並發布；圖譜會依既有來源讀取流程呈現資料。"}
 
 
 @router.post("/projects/{project_id}/data-preflight/preview")

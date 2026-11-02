@@ -50,9 +50,19 @@ class PostgreSQLSourceAdapter(SourceAdapter):
                 cursor.execute("SELECT kcu.column_name FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = 'public' AND tc.table_name = %s", (name,))
                 primary_keys = {item["column_name"] for item in cursor.fetchall()}
                 for column in columns: column["primary_key"] = column["name"] in primary_keys
+                cursor.execute("""SELECT kcu.column_name, ccu.table_name AS target_table,
+                    ccu.column_name AS target_column
+                    FROM information_schema.table_constraints tc
+                    JOIN information_schema.key_column_usage kcu
+                      ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
+                    JOIN information_schema.constraint_column_usage ccu
+                      ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema
+                    WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = 'public' AND tc.table_name = %s
+                    ORDER BY kcu.ordinal_position""", (name,))
+                foreign_keys = [{"column": item["column_name"], "target_table": item["target_table"], "target_column": item["target_column"]} for item in cursor.fetchall()]
                 cursor.execute(f"SELECT * FROM {quote_identifier(name)} LIMIT 5"); samples = cursor.fetchall()
                 cursor.execute(f"SELECT COUNT(*) AS count FROM {quote_identifier(name)}"); count = cursor.fetchone()["count"]
-                tables.append({"name": name, "row_count": count, "columns": columns, "foreign_keys": [], "sample_rows": samples})
+                tables.append({"name": name, "row_count": count, "columns": columns, "foreign_keys": foreign_keys, "sample_rows": samples})
         return {"source_type": self.source_type, "tables": tables}
 
     def table_columns(self, table: str) -> set[str]:

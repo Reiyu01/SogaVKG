@@ -302,6 +302,13 @@ def _fallback_suggestions(profile: dict[str, Any], candidates: list[dict[str, An
         "reason": ("目前沒有可沿用的單欄主鍵；建議新增專屬、穩定且唯一的識別欄位，為既有資料產生一次 UUID，後續更新保留原值。" if generate_key else assessment.get("reason", "沿用現有主鍵。")),
         "confidence": "high" if generate_key or assessment.get("declared_columns") or assessment.get("check_scope") == "full" else "medium",
     }
+    properties = []
+    for column in profile["columns"]:
+        raw_type = str(column.get("type") or "").casefold()
+        value_type = "number" if re.search(r"int|real|num|decimal|float|double", raw_type) else "boolean" if "bool" in raw_type else "string"
+        properties.append({"name": column["name"], "source_column": column["name"], "label": column["name"], "type": value_type,
+                           "searchable": value_type == "string", "reason": "規則式對應來源欄位；語意名稱可在 Mapping 階段調整。"})
+    preferred_display = next((name for name in ("name", "title", "label") if name in {column["name"] for column in profile["columns"]}), None)
     relations = [{"candidate_id": item["candidate_id"], "reason": f"兩表的識別欄位有相同值，請確認是否為實際關係。"} for item in candidates if item["source_coverage"] >= 0.8][:5]
     instructions = ([{"step": "新增主鍵欄位", "action": f"在「{profile['table']}」最前面新增「{primary_key['suggested_column_name']}」欄，為每筆資料產生一個唯一 UUID；既有資料產生一次後要保存，後續更新不可重新產生。", "reason": primary_key["reason"]}] if generate_key else [])
     instructions.extend({"step": "欄位整理", "action": f"在來源表「{profile['table']}」的「{item['column']}」欄移除每格文字前後空白。", "reason": item["reason"]} for item in cleanup)
@@ -309,9 +316,11 @@ def _fallback_suggestions(profile: dict[str, Any], candidates: list[dict[str, An
         candidate = next(candidate for candidate in candidates if candidate["candidate_id"] == item["candidate_id"])
         instructions.append({"step": "資料關係", "action": f"確認「{profile['table']}.{candidate['source_column']}」是否應連到「{candidate['target_table']}.{candidate['target_column']}」。", "reason": item["reason"]})
     return {
+        "review_status": "changes_required" if generate_key else "review_required" if relations else "ready",
         "summary": ("目前沒有可沿用的主鍵，建議新增專屬識別欄位，再依預覽處理其他項目。" if generate_key else f"目前有可沿用的主鍵「{assessment.get('column')}」，不需要再新增主鍵欄位。"),
         "entity": {"name": entity_hint, "label": str(profile.get("table", entity_hint)), "reason": "依來源資料表名稱產生初步 Entity 名稱，請確認。"},
         "primary_key": primary_key,
+        "mapping": {"display_property": preferred_display or (None if generate_key else assessment.get("column")), "field_mappings": properties},
         "cleanup_suggestions": cleanup,
         "relation_suggestions": relations,
         "user_instructions": instructions[:8],
@@ -320,87 +329,13 @@ def _fallback_suggestions(profile: dict[str, Any], candidates: list[dict[str, An
 
 
 def propose_import_plan(profile: dict[str, Any], candidates: list[dict[str, Any]], include_samples: bool = True, project_mappings: list[dict[str, Any]] | None = None) -> tuple[dict[str, Any], bool]:
-    base_url, model_name = os.getenv("MY_MODEL_BASE_URL"), os.getenv("MY_MODEL_NAME")
-    if not base_url or not model_name:
-        return _fallback_suggestions(profile, candidates, "模型尚未設定，使用規則式初步建議。"), False
-    safe_profile = {key: profile[key] for key in ("table", "source_type", "total_rows", "sampled_rows", "sampled", "columns", "candidate_primary_keys", "primary_key_assessment") if key in profile}
-    mapping_context = [{key: item.get(key) for key in ("entity", "label", "table", "primary_key")} for item in (project_mappings or [])]
-    if not include_samples:
-        safe_profile["columns"] = [{key: value for key, value in column.items() if key != "sample_values"} for column in safe_profile["columns"]]
-        candidates = [{key: value for key, value in item.items() if key != "sample_matches"} for item in candidates]
-    prompt = (
-        "你是資料導入前的整理建議助手。先理解目前資料表，再提出必要建議；只可根據資料摘要和候選關係，不得編造欄位、改資料或把低匹配率說成確定關係。"
-        "主鍵判斷優先依 PROFILE.primary_key_assessment：status=usable 時必須沿用指定 column，明確說明不用新增主鍵，generate_platform_id=false，suggested_column_name=null；不得再加第二個主鍵。status=needs_new_key 時才建議新增專屬穩定 ID 欄，值用 UUID 並保存，不用列號。candidate_primary_keys 只是抽樣線索，不能單憑抽樣宣稱全表唯一。若資料不足以確認，說明限制，不要假裝已驗證。"
-        "建議按必要性排序：先處理會阻礙匯入或識別資料的問題，再處理有證據的欄位清理，最後列出待人工確認的關係。沒有問題就回覆目前無需修改，不要為了提供建議而創造變更。"
-        "參考 PROJECT_MAPPINGS 中既有 Entity 命名及主鍵慣例，提出新的 Entity 名稱與標籤；不可重用既有 Entity 名稱，除非語意確實相同。Entity 名稱只能使用英文字母、數字與底線，且以英文字母開頭。"
-        "JSON 必須包含 entity:{name,label,reason}，Entity 名稱應參照 PROJECT_MAPPINGS 中的 fields、primary_key 與命名方式。"
-        "只輸出 JSON 物件，格式為 {summary:string, primary_key:{action:keep_existing|add_generated|review, column:string|null, suggested_column_name:string|null, generate_platform_id:boolean, reason:string, confidence:high|medium|low}, cleanup_suggestions:[...], relation_suggestions:[...], user_instructions:[...]}."
-        "保留主鍵時 column 必須填現有欄名，generate_platform_id=false；新增時 column=null、suggested_column_name 有值、generate_platform_id=true。關係只能引用 candidate_id。不要建議刪列或自行填補外鍵值。只有確有必要時才列 user_instructions；理由需引用提供的現況或統計。"
-        + ("欄位 sample_values 是使用者選取資料的少量樣本，僅供分析。" if include_samples else "使用者未同意傳送樣本值；只能使用欄位名稱、統計摘要與匹配統計，不得猜測實際資料值。") + "\nPROFILE="
-        + json.dumps(safe_profile, ensure_ascii=False, default=str)
-        + "\nRELATION_CANDIDATES=" + json.dumps(candidates, ensure_ascii=False, default=str)
-        + "\nPROJECT_MAPPINGS=" + json.dumps(mapping_context, ensure_ascii=False, default=str)
+    """Use the batch planner for one table too, keeping one prompt and contract."""
+    ref = str(profile.get("ref") or f"single:{profile.get('source_id', '')}:{profile.get('table', '')}")
+    selected = {**profile, "ref": ref}
+    plans, model_used = propose_import_batch_plans(
+        [selected], {ref: candidates}, include_samples, project_mappings
     )
-    try:
-        client = OpenAI(base_url=base_url, api_key=os.getenv("MY_MODEL_API_KEY", "not-needed"))
-        response = client.chat.completions.create(model=model_name, messages=[{"role": "user", "content": prompt}])
-        raw = response.choices[0].message.content or "{}"
-        start, end = raw.find("{"), raw.rfind("}")
-        suggestions = json.loads(raw[start:end + 1])
-        key = suggestions.get("primary_key")
-        if not isinstance(key, dict):
-            key = {}
-            suggestions["primary_key"] = key
-        fallback_primary_key = _fallback_suggestions(profile, candidates, "")["primary_key"]
-        # Key decisions are based on measured source facts, not free-form model
-        # output. This prevents the model from suggesting a duplicate key.
-        key.update(fallback_primary_key)
-        valid_candidates = {item["candidate_id"] for item in candidates}
-        suggestions["relation_suggestions"] = [item for item in suggestions.get("relation_suggestions", []) if item.get("candidate_id") in valid_candidates]
-        valid_columns = {item["name"] for item in profile["columns"]}
-        operations = {"trim_whitespace", "blank_to_null"}
-        suggestions["cleanup_suggestions"] = [{**item, "apply_by_default": True} for item in suggestions.get("cleanup_suggestions", []) if item.get("column") in valid_columns and item.get("operation") in operations]
-        instructions = suggestions.get("user_instructions")
-        if not isinstance(instructions, list):
-            instructions = []
-        normalized_instructions = [
-            {"step": str(item.get("step") or "建議")[:80], "action": str(item.get("action") or "")[:500], "reason": str(item.get("reason") or "")[:500]}
-            for item in instructions if isinstance(item, dict) and item.get("action")
-            and not re.search(r"主鍵|primary.?key", str(item.get("step", "")) + str(item.get("action", "")), re.IGNORECASE)
-        ][:7]
-        def instruction_order(item: dict[str, str]) -> tuple[int, int]:
-            text = f"{item['step']} {item['action']}".casefold()
-            if re.search(r"外鍵|關係|relation|foreign.?key", text):
-                return (2, 0)
-            if re.search(r"空值|格式|欄位整理|清理|trim|null", text):
-                return (0, 0)
-            return (1, 0)
-        normalized_instructions.sort(key=instruction_order)
-        if key["generate_platform_id"]:
-            key_instruction = {
-                "step": "新增主鍵欄位",
-                "action": f"在「{profile['table']}」最前面新增「{key['suggested_column_name']}」欄，為每筆資料產生一個唯一 UUID；既有資料產生一次後要保存，後續更新不可重新產生。",
-                "reason": key["reason"],
-            }
-            normalized_instructions = [key_instruction, *normalized_instructions]
-        suggestions["user_instructions"] = normalized_instructions[:8]
-        fallback = _fallback_suggestions(profile, candidates, "")
-        if key["action"] == "keep_existing":
-            key_name = key["column"]
-            suggestions["summary"] = f"現有主鍵「{key_name}」可沿用，不需要新增第二個主鍵欄位。"
-        else:
-            suggestions["summary"] = str(suggestions.get("summary") or fallback["summary"])
-        entity = suggestions.get("entity") if isinstance(suggestions.get("entity"), dict) else {}
-        entity_name = re.sub(r"[^A-Za-z0-9_]", "", str(entity.get("name", "")))
-        if not entity_name or not entity_name[0].isalpha():
-            entity_name = _fallback_suggestions(profile, candidates, "")["entity"]["name"]
-        suggestions["entity"] = {"name": entity_name, "label": str(entity.get("label") or profile.get("table") or entity_name),
-                                  "reason": str(entity.get("reason") or "參照專案既有 Mapping 慣例提出。")}
-        return suggestions, True
-    except Exception as error:
-        fallback = _fallback_suggestions(profile, candidates, f"AI 建議服務暫時無法使用，已回退規則式建議：{error}")
-        return fallback, False
-
+    return plans.get(ref, _fallback_suggestions(profile, candidates, "AI 未回傳有效結果，使用規則式初步建議。")), model_used
 
 def propose_import_batch_plans(profiles: list[dict[str, Any]], candidates_by_ref: dict[str, list[dict[str, Any]]], include_samples: bool = True, project_mappings: list[dict[str, Any]] | None = None) -> tuple[dict[str, dict[str, Any]], bool]:
     """Ask once about the selected batch so the model can reason across tables."""
@@ -417,11 +352,14 @@ def propose_import_batch_plans(profiles: list[dict[str, Any]], candidates_by_ref
     safe_candidates = {ref: values if include_samples else [{key: value for key, value in item.items() if key != "sample_matches"} for item in values] for ref, values in candidates_by_ref.items()}
     mapping_context = [{key: item.get(key) for key in ("entity", "label", "table", "primary_key", "fields", "relations")} for item in (project_mappings or [])]
     prompt = (
-        "你是資料導入前的整理建議助手。一次分析 SELECTED_TABLES 中所有已選表格，跨表比較欄位與候選值，並參照 PROJECT_MAPPINGS 中的既有 Entity、欄位、主鍵和關係。"
-        "只提出有資料依據的建議；關聯必須引用對應表格的 relation_candidates.candidate_id。樣本重疊只是線索，需說明匹配率及限制，不可當成確定關係。不得建議刪列或自行填外鍵。"
-        "每張表的主鍵判斷必須服從 primary_key_assessment：usable 時沿用指定欄位且不可新增第二個主鍵；needs_new_key 時建議新增專屬、穩定、唯一的 ID 欄並為既有列產生一次 UUID。沒有必要修改時明確回覆不需要修改。"
-        "JSON 格式：{tables:[{ref:string, summary:string, entity:{name,label,reason}, primary_key:{action, column, suggested_column_name, generate_platform_id, reason, confidence}, cleanup_suggestions:[{column,operation,reason}], relation_suggestions:[{candidate_id,reason}], user_instructions:[{step,action,reason}]}]}. "
-        "只能輸出 JSON。每個 ref 必須與輸入完全相同；欄位不得跨表引用。Entity 名稱以英文字母開頭，只用英文字母、數字與底線。"
+        "你是通用資料導入與 Mapping 顧問。一次分析 SELECTED_TABLES 中所有已選表格，理解欄位意義、資料形狀、識別欄位與跨表關係；同時參照 PROJECT_MAPPINGS 的 Entity、語意欄位、主鍵、來源及既有關係，避免重複建立概念或提出與現有 Mapping 衝突的命名。"
+        "每張表都要提供完整 mapping.field_mappings：逐一涵蓋來源欄位，source_column 必須逐字取自該表欄名；name 是可用於 Mapping 的穩定語意屬性名稱（英文 snake_case），label 是給使用者看的欄位名稱，type 只能是 string/number/boolean，searchable 是布林值，reason 簡述依據。不可虛構來源欄位；語意不明時保守沿用欄名。mapping.display_property 必須是 field_mappings 中的 name，選最適合圖譜節點顯示的名稱/標題欄，找不到時用 null。"
+        "主鍵判斷必須服從 primary_key_assessment：usable 時沿用指定欄位且不可新增第二個主鍵；needs_new_key 時建議新增專屬、穩定、唯一的 ID 欄，欄位放第一欄，既有列只產生一次 UUID 並永久保存，絕不可用列號或每次同步重生的值。不能因欄名像 id 就認定唯一。"
+        "關係必須引用本表 relation_candidates 的 candidate_id。區分資料庫明確外鍵與樣本值推測；只可把明確外鍵標成 decision=auto，其他 decision=review。提供 cardinality（one_to_one/many_to_one/one_to_many/unknown）、confidence、證據與限制。父表被多筆子表引用時 target 值重複是正常的一對多；樣本重疊不能單獨證明語意關係，也不能把未知目標當成已建立關係。"
+        "只提出有資料依據且排序的修改：先穩定主鍵，再必要欄位整理，接著確認關係，最後列 Mapping 建議。已有可用主鍵時明確說不需新增；沒有必要修改時 review_status=ready；必須由使用者改來源時為 changes_required；仍需確認語意或推測關係時為 review_required。不得建議刪列或自行填外鍵。"
+        "Entity 名稱只能使用英文字母、數字與底線且以英文字母開頭；不得與既有 Entity 撞名，除非確定是同一概念。user_instructions 依執行順序排列，理由引用欄名、統計或關聯證據。"
+        "JSON 格式：{tables:[{ref:string,review_status:ready|changes_required|review_required,summary:string,entity:{name,label,reason},primary_key:{action:keep_existing|add_generated|review,column:string|null,suggested_column_name:string|null,generate_platform_id:boolean,reason:string,confidence:high|medium|low},mapping:{display_property:string|null,field_mappings:[{source_column,name,label,type,searchable,reason}]},cleanup_suggestions:[{column,operation,reason}],relation_suggestions:[{candidate_id,decision:auto|review,cardinality,confidence,reason}],user_instructions:[{step,action,reason}]}]}. "
+        "只能輸出 JSON。每個 ref 必須與輸入完全相同；欄位不得跨表引用。"
         + ("欄位 sample_values 是使用者同意提供的少量樣本。" if include_samples else "使用者未同意提供樣本值，禁止推測實際值，只能依欄名和統計分析。")
         + "\nSELECTED_TABLES=" + json.dumps(safe_profiles, ensure_ascii=False, default=str)
         + "\nRELATION_CANDIDATES=" + json.dumps(safe_candidates, ensure_ascii=False, default=str)
@@ -455,8 +393,24 @@ def _normalize_batch_suggestion(profile: dict[str, Any], candidates: list[dict[s
         key = {}
     key.update(fallback["primary_key"])
     valid_candidates = {item["candidate_id"] for item in candidates}
+    candidate_by_id = {item["candidate_id"]: item for item in candidates}
     relations = suggestions.get("relation_suggestions")
-    suggestions["relation_suggestions"] = [item for item in relations if isinstance(item, dict) and item.get("candidate_id") in valid_candidates] if isinstance(relations, list) else []
+    normalized_relations = []
+    for item in relations if isinstance(relations, list) else []:
+        if not isinstance(item, dict) or item.get("candidate_id") not in valid_candidates:
+            continue
+        candidate = candidate_by_id[item["candidate_id"]]
+        decision = item.get("decision") if item.get("decision") in {"auto", "review"} else "review"
+        # Value overlap is evidence for review, never an automatic relation.
+        if candidate.get("analysis_scope") != "declared_foreign_key":
+            decision = "review"
+        normalized_relations.append({
+            "candidate_id": item["candidate_id"], "decision": decision,
+            "cardinality": item.get("cardinality") if item.get("cardinality") in {"one_to_one", "many_to_one", "one_to_many", "unknown"} else "unknown",
+            "confidence": item.get("confidence") if item.get("confidence") in {"high", "medium", "low"} else "low",
+            "reason": str(item.get("reason") or "依候選欄位與樣本統計提出，請確認語意與關係方向。")[:500],
+        })
+    suggestions["relation_suggestions"] = normalized_relations
     valid_columns = {item["name"] for item in profile["columns"]}
     cleanup = suggestions.get("cleanup_suggestions")
     suggestions["cleanup_suggestions"] = [{**item, "apply_by_default": True} for item in cleanup if isinstance(item, dict) and item.get("column") in valid_columns and item.get("operation") in {"trim_whitespace", "blank_to_null"}] if isinstance(cleanup, list) else []
@@ -475,6 +429,54 @@ def _normalize_batch_suggestion(profile: dict[str, Any], candidates: list[dict[s
     if not name or not name[0].isalpha():
         name = fallback["entity"]["name"]
     suggestions["entity"] = {"name": name, "label": str(entity.get("label") or profile["table"] or name), "reason": str(entity.get("reason") or "參照所選資料表與專案既有 Mapping 提出。")}
+    mapping = suggestions.get("mapping") if isinstance(suggestions.get("mapping"), dict) else {}
+    source_columns = {item["name"]: item for item in profile.get("columns", [])}
+    valid_types = {"string", "number", "boolean"}
+    normalized_fields = []
+    seen_sources: set[str] = set()
+    seen_names: set[str] = set()
+    fields = mapping.get("field_mappings")
+    for item in fields if isinstance(fields, list) else []:
+        if not isinstance(item, dict):
+            continue
+        source_column = item.get("source_column")
+        if source_column not in source_columns or source_column in seen_sources:
+            continue
+        raw_type = str(source_columns[source_column].get("type") or "").casefold()
+        inferred_type = "number" if re.search(r"int|real|num|decimal|float|double", raw_type) else "boolean" if "bool" in raw_type else "string"
+        prop_name = re.sub(r"[^A-Za-z0-9_]", "_", str(item.get("name") or source_column)).strip("_").lower() or "field"
+        if not prop_name[0].isalpha():
+            prop_name = f"field_{prop_name}"
+        base_name, suffix = prop_name, 2
+        while prop_name in seen_names:
+            prop_name, suffix = f"{base_name}_{suffix}", suffix + 1
+        seen_sources.add(source_column)
+        seen_names.add(prop_name)
+        normalized_fields.append({"source_column": source_column, "name": prop_name,
+                                  "label": str(item.get("label") or source_column)[:120],
+                                  "type": item.get("type") if item.get("type") in valid_types else inferred_type,
+                                  "searchable": bool(item.get("searchable", inferred_type == "string")),
+                                  "reason": str(item.get("reason") or "依來源欄位名稱與資料型別建立初步對應。")[:300]})
+    # Keep every real source column represented, even when the model omits one.
+    for source_column, column in source_columns.items():
+        if source_column in seen_sources:
+            continue
+        raw_type = str(column.get("type") or "").casefold()
+        value_type = "number" if re.search(r"int|real|num|decimal|float|double", raw_type) else "boolean" if "bool" in raw_type else "string"
+        prop_name = re.sub(r"[^A-Za-z0-9_]", "_", source_column).strip("_").lower() or "field"
+        if not prop_name[0].isalpha():
+            prop_name = f"field_{prop_name}"
+        base_name, suffix = prop_name, 2
+        while prop_name in seen_names:
+            prop_name, suffix = f"{base_name}_{suffix}", suffix + 1
+        seen_names.add(prop_name)
+        normalized_fields.append({"source_column": source_column, "name": prop_name, "label": source_column,
+                                  "type": value_type, "searchable": value_type == "string",
+                                  "reason": "AI 未提供此欄位建議；依欄名及資料型別保守保留。"})
+    requested_display = mapping.get("display_property")
+    display_property = requested_display if requested_display in seen_names else next((field["name"] for field in normalized_fields if field["name"].casefold() in {"name", "title", "label"}), None)
+    suggestions["mapping"] = {"display_property": display_property, "field_mappings": normalized_fields}
+    suggestions["review_status"] = "changes_required" if key["generate_platform_id"] else "review_required" if any(item["decision"] == "review" for item in normalized_relations) else "ready"
     suggestions["primary_key"] = key
     return suggestions
 

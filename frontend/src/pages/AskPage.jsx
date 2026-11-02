@@ -140,7 +140,7 @@ export default function AskPage({ projectId }) {
     <PageHeader eyebrow="AI query" title="AI 查詢" description="可以接續前一題追問；需要最新資料時，AI 會重新查詢來源。" actions={<button disabled={busy || !messages.length} onClick={() => { try { sessionStorage.removeItem(memoryKey(projectId)); } catch { /* Storage is optional. */ } setMessages([]); }}>清除對話</button>} />
     <div className="chat-history" ref={history}>
       {!messages.length && <><Empty title="從你的資料開始提問">可描述要查詢的資料類型、條件與希望取得的欄位；跨來源問題需要已設定的資料關係。</Empty>
-        {suggestedQuestions(mappings.data?.mappings).map((text) => <button key={text} style={{ display: 'block', marginBottom: 10, textAlign: 'left' }} onClick={() => setQuestion(text)}>{text} ↗</button>)}
+        {!!suggestedQuestions(mappings.data?.mappings).length && <div className="chat-suggestions" aria-label="建議問題">{suggestedQuestions(mappings.data?.mappings).map((text) => <button key={text} onClick={() => setQuestion(text)}>{text}<span aria-hidden="true">↗</span></button>)}</div>}
         {!mappings.loading && !mappings.data?.mappings?.length && <Link to={`/projects/${projectId}/build`}>先設定資料模型 →</Link>}
       </>}
       {messages.map((item) => <article className={`chat-message ${item.user ? 'chat-user' : ''}`} key={item.id}>{item.user ? <div style={{ whiteSpace: 'pre-wrap' }}>{item.user}</div> : <Answer item={item} />}</article>)}

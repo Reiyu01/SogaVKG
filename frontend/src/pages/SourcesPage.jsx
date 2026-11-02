@@ -44,11 +44,11 @@ export default function SourcesPage() {
   }
   return <div className="page"><PageHeader eyebrow="Data sources" title="資料來源" description="管理專案可用的資料來源。系統上傳檔保存在平台暫存區，外部來源則由平台唯讀連線。" actions={<Link className="button primary" to={`/projects/${projectId}/build?tab=configure`}>新增來源與模型</Link>} />
     <Notice error={error || sources.error || mappings.error} onRetry={sources.error || mappings.error ? () => { sources.reload(); mappings.reload(); } : undefined} /><Notice>{notice}</Notice>
-    {sources.loading ? <Loading /> : sources.data?.sources?.length ? <div className="card-grid">{sources.data.sources.map((source) => <article className="card" key={source.id}>
+    {sources.loading ? <Loading /> : sources.data?.sources?.length ? <div className="card-grid">{sources.data.sources.map((source) => <article className="card source-profile-card" key={source.id}>
       <div className="row-between"><Badge>{source.source_type === 'uploaded_file' ? '系統上傳檔' : source.source_type === 'prepared_dataset' ? '整理資料集' : source.source_type}</Badge><Badge tone={source.active ? 'good' : ''}>{source.active ? '已啟用' : '已停用'}</Badge></div><h3 style={{ marginTop: 16 }}>{source.name}</h3>
       <p className="muted" style={{ overflowWrap: 'anywhere' }}>{source.source_type === 'uploaded_file' ? `專案暫存檔 · ${source.config.upload_id}` : source.source_type === 'prepared_dataset' ? `專案保存 · Dataset ${source.config.dataset_id}` : source.config.path || (source.source_type === 'postgresql' ? `${source.config.host}:${source.config.port || 5432} / ${source.config.database}` : source.config.spreadsheet_id)}</p>
       {source.source_type === 'uploaded_file' && <p><Link to={`/data-import?project_id=${encodeURIComponent(projectId)}&upload_id=${encodeURIComponent(source.config.upload_id)}`}>查看上傳檔與整理預覽</Link></p>}
-      <p className="muted">使用此來源：{usedBy(source.id).map((item) => item.label || item.entity).join('、') || '尚無明確綁定的資料類型'}</p>
+      <div className="source-profile-usage"><span>使用此來源</span>{usedBy(source.id).length ? <div className="source-profile-entities">{usedBy(source.id).map((item) => <span key={item.entity}>{item.label || item.entity}</span>)}</div> : <span className="muted">尚無明確綁定的資料類型</span>}</div>
       <small aria-live="polite">{checks[source.id] || (source.credential_encryption_required ? '舊版憑證待加密 · 請設定平台加密金鑰後重新保存' : source.credential_configured ? '已設定憑證 · 尚未在本頁檢查連線' : '尚未設定憑證')}</small>
       <div className="actions" style={{ marginTop: 16 }}>
         {source.source_type !== 'uploaded_file' && source.source_type !== 'prepared_dataset' && <button disabled={!!busy} onClick={() => { setError(''); setEditing({ ...source, config: { ...source.config, password: '' } }); }}>編輯</button>}

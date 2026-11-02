@@ -98,6 +98,7 @@ class PasswordReset(BaseModel):
 class APIKeyRequest(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     expires_in_days: int = Field(default=90, ge=1, le=365)
+    scopes: list[str] = Field(default_factory=lambda: ["query:ai"], min_length=1, max_length=2)
 
 
 def _issue_session(user: dict) -> JSONResponse:
@@ -213,12 +214,16 @@ def _require_project_user(request: Request, project_id: str) -> dict:
 @router.post("/projects/{project_id}/api-keys")
 def create_project_api_key(project_id: str, body: APIKeyRequest, request: Request):
     user = _require_project_user(request, project_id)
+    supported_scopes = {"query:ai", "ingestion:write"}
+    scopes = list(dict.fromkeys(body.scopes))
+    if not scopes or set(scopes) - supported_scopes:
+        raise HTTPException(400, "API Key 權限包含不支援的 scope")
     token = "svkg_" + secrets.token_urlsafe(32)
     now = _now()
     key = {
         "id": str(uuid.uuid4()), "token_hash": _token_hash(token), "token_prefix": token[:12],
         "user_id": user["id"], "project_id": project_id, "name": body.name.strip(),
-        "scopes": ["query:ai"], "created_at": now.isoformat(),
+        "scopes": scopes, "created_at": now.isoformat(),
         "expires_at": (now + timedelta(days=body.expires_in_days)).isoformat(),
     }
     if not key["name"]:
@@ -268,7 +273,8 @@ def authenticate_project_api_key(request: Request, project_id: str, scope: str) 
 async def auth_scope_middleware(request: Request, call_next):
     path = request.url.path
     external_query_route = re.fullmatch(r"/api/v1/projects/[^/]+/query", path) is not None
-    if request.method == "OPTIONS" or path in {"/health", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc", "/integrations/google/callback"} or path.startswith("/automation/webhooks/") or path.startswith("/auth/") or path == "/notifications" or path.startswith("/notifications/") or external_query_route:
+    external_ingestion_route = re.fullmatch(r"/api/v1/projects/[^/]+/auto-build", path) is not None
+    if request.method == "OPTIONS" or path in {"/health", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc", "/integrations/google/callback"} or path.startswith("/automation/webhooks/") or path.startswith("/auth/") or path == "/notifications" or path.startswith("/notifications/") or external_query_route or external_ingestion_route:
         return await call_next(request)
     user = current_user(request)
     if not user:

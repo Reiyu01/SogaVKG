@@ -38,16 +38,21 @@
 
 外部呼叫端的逐步設定、Key 建立／撤銷、curl 與 Python 範例、回應解析及錯誤排查，請參閱 [外部 API 整合教學](EXTERNAL_API_INTEGRATION_GUIDE.md)。
 
-外部系統使用既有 HTTPS API，不需另開服務 port。API Key 必須由已登入且有專案存取權的使用者建立，固定綁定單一專案及 `query:ai` 權限；預設 90 天到期，最長 365 天。Key 原文只在建立時回傳一次，平台只保存 SHA-256 雜湊。每次呼叫都會重新確認 Key 狀態、所屬帳號啟用狀態及專案存取權。使用者停用、專案權限移除或 Key 撤銷後，呼叫即失效。
+外部系統使用既有 HTTPS API，不需另開服務 port。API Key 由已登入且有專案存取權的使用者建立，固定綁定單一專案；建立時選擇 `query:ai`、`ingestion:write` 權限。預設 90 天到期，最長 365 天。Key 原文只在建立時回傳一次，平台只保存 SHA-256 雜湊。每次呼叫都會重新確認 Key 狀態、所屬帳號啟用狀態及專案存取權。使用者停用、專案權限移除或 Key 撤銷後，呼叫即失效。
 
 | Method / Path | 認證／Body | 行為 |
 |---|---|---|
-| `POST /auth/projects/{project_id}/api-keys` | 網站登入 Cookie；`{name, expires_in_days?}` | 建立專案限定的 AI 查詢 Key。回 `{api_key, key}`；`api_key` 僅此次提供。 |
+| `POST /auth/projects/{project_id}/api-keys` | 網站登入 Cookie；`{name, expires_in_days?, scopes?: ["query:ai", "ingestion:write"]}` | 建立專案限定的 API Key。scope 預設 `query:ai`；回 `{api_key, key}`，`api_key` 僅此次提供。 |
 | `GET /auth/projects/{project_id}/api-keys` | 網站登入 Cookie | 列出目前使用者在此專案建立的 Key metadata，不回傳 Key 原文或雜湊。前端入口位於左側「API 整合」，由使用者選擇有權限的專案。 |
 | `DELETE /auth/projects/{project_id}/api-keys/{key_id}` | 網站登入 Cookie | 撤銷目前使用者建立的 Key。 |
 | `POST /api/v1/projects/{project_id}/query` | `Authorization: Bearer <API_KEY>`；`{question, expand_identity_mappings?}` | 以指定專案的 Mapping 執行 AI 自適應查詢，回應格式與 `/query/ask` 相同，並寫入查詢稽核紀錄。問題長度限制 1–2,000 字元。 |
+| `POST /api/v1/projects/{project_id}/auto-build` | `Authorization: Bearer <API_KEY>`，需 `ingestion:write`；`{sources, include_samples?, confirmed_relation_ids?}` | 以相同資料導入 AI 分析所選資料表，產生欄位 Mapping 建議；若缺主鍵或有未確認關係，回 `changes_required`／`review_required` 且不發布。符合條件時建立 Mapping 並發布版本，回 `published`。支援多來源、多表、SQLite、PostgreSQL、Google 試算表及 CSV／TSV／XLSX Base64 檔案；檔案單一上限 20 MB。 |
 
-外部 API Key 限制為每分鐘 30 次呼叫；超過時回 HTTP 429，並附 `Retry-After`。
+外部 API Key 限制為每分鐘 30 次呼叫；超過時回 HTTP 429，並附 `Retry-After`。`ingestion:write` 權限可以建立專案來源設定及 Mapping，請與單純查詢用途使用不同 Key。資料庫密碼與 Google Service Account JSON 會經既有憑證儲存流程加密，不會回傳在來源 Profile、工作紀錄或 API 回應中。
+
+`auto-build` 的 `sources` 每項格式為 `{ref, source_id?, name?, source_type?, config?, tables, filename?, file_base64?}`。已有專案來源時以 `source_id` 指定；新來源提供 `name`, `source_type`, `config`。`source_type` 支援 `sqlite`, `postgresql`, `google_sheets`。上傳檔案使用 `source_type: "uploaded_file"`、`filename` 與標準 Base64 `file_base64`；XLSX 的 `tables` 是工作表名稱，CSV／TSV 的表名為檔名（不含副檔名）。新來源設定會安全儲存，之後可直接在重試請求使用回應的 `source_id`，不必再次傳送憑證。
+
+成功決策回應的 `status` 有三種：`changes_required` 表示來源需先補上穩定唯一主鍵；`review_required` 表示 AI 找到待確認的候選關係，呼叫端確認後將對應 `candidate_id` 放入 `confirmed_relation_ids` 重試；`published` 表示欄位 Mapping 已驗證並建立 Mapping 版本。只有已確認唯一目標鍵的關係才會發布；資料庫明確宣告的外鍵由 Adapter Schema 自動加入 Mapping。樣本值重疊不會自動當成正式關係。當 `include_samples` 為 `false`（預設）時，樣本不送至 LLM，API 回應亦不含樣本預覽。
 
 範例：
 
