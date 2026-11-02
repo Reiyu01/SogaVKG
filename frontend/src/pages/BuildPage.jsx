@@ -181,6 +181,130 @@ function Input({ label, help, value, onChange, disabled = false, containerStyle,
   );
 }
 
+function BuildStatusOverview({ buildSources, schema, schemaError, schemaLoading, sourceId, sourceType, sourcePath, googleSheetsConfig, postgresConfig, knowledgeName, sources, selectedTables, entities, validation }) {
+  let overviewSources = buildSources.length
+    ? buildSources
+    : schema
+      ? [{
+          id: sourceId || 'adhoc',
+          name: sources.find((item) => item.id === sourceId)?.name || sourcePath.split('/').pop() || knowledgeName,
+          type: sourceType,
+          status: 'ready',
+          schema,
+        }]
+      : [];
+  const activeSource = sources.find((item) => item.id === sourceId);
+  if (activeSource && !overviewSources.some((item) => item.id === sourceId)) {
+    overviewSources = [...overviewSources, {
+      id: activeSource.id,
+      name: activeSource.name,
+      type: activeSource.source_type,
+      status: schemaError ? 'error' : 'pending',
+      error: schemaError || '',
+      schema: null,
+    }];
+  }
+  if (schemaLoading && sourceId && overviewSources.some((item) => item.id === sourceId)) {
+    overviewSources = overviewSources.map((item) => item.id === sourceId ? { ...item, status: 'loading' } : item);
+  }
+  if (!sourceId && (schemaError || schemaLoading)) {
+    overviewSources = [...overviewSources, {
+      id: `draft-${sourceType}`,
+      name: sourceType === 'google_sheets' ? googleSheetsConfig.spreadsheet_id || knowledgeName : sourceType === 'postgresql' ? postgresConfig.database || knowledgeName : sourcePath.split('/').pop() || knowledgeName,
+      type: sourceType,
+      status: schemaLoading ? 'loading' : 'error',
+      error: schemaError || '',
+      schema: null,
+    }];
+  }
+  const tables = overviewSources.flatMap((source) => (source.schema?.tables || []).map((table) => ({
+    ...table,
+    sourceId: source.id,
+    sourceName: source.name,
+    sourceStatus: source.status,
+  })));
+  const selectedCount = tables.filter((table) => selectedTables.includes(mappingKey({ sourceId: table.sourceId, sourceTable: table.name }))).length;
+  const entityKeys = new Set(entities.map(mappingKey));
+  const mappedCount = tables.filter((table) => {
+    const key = mappingKey({ sourceId: table.sourceId, sourceTable: table.name });
+    return selectedTables.includes(key) && entityKeys.has(key);
+  }).length;
+  const connectedCount = overviewSources.filter((source) => source.status === 'ready').length;
+  const failedCount = overviewSources.filter((source) => source.status === 'error').length;
+  const pendingCount = overviewSources.filter((source) => source.status === 'pending').length;
+  const loadingCount = overviewSources.filter((source) => source.status === 'loading').length;
+  const sourceTypeLabel = (type) => ({
+    postgresql: 'PostgreSQL 資料庫',
+    google_sheets: 'Google 試算表',
+    sqlite: 'SQLite 資料庫',
+    uploaded_file: '上傳檔案',
+    prepared_dataset: '整理資料集',
+  }[type] || type || '資料來源');
+
+  if (!overviewSources.length) return null;
+
+  const metricStyle = { minWidth: 120, padding: '8px 12px', borderRadius: 8, background: 'var(--surface-subtle, #f8fafc)' };
+  const statusStyle = (tone) => ({
+    display: 'inline-flex',
+    alignItems: 'center',
+    borderRadius: 6,
+    padding: '2px 8px',
+    color: tone === 'danger' ? 'var(--danger, #b42318)' : tone === 'success' ? 'var(--success, #16734a)' : 'var(--muted, #617389)',
+    background: tone === 'danger' ? '#fef3f2' : tone === 'success' ? '#ecfdf3' : '#f2f4f7',
+    fontSize: 12,
+    fontWeight: 600,
+  });
+
+  return (
+    <section aria-label="本次資料來源與表格狀態" aria-live="polite" style={{ marginBottom: 18, padding: 14, border: '1px solid var(--border, #e0e7ef)', borderRadius: 12, background: 'var(--surface, #fff)' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12, flexWrap: 'wrap', marginBottom: 10 }}>
+        <strong>本次資料狀態</strong>
+        {failedCount > 0 && <span style={{ color: 'var(--danger, #b42318)', fontSize: 13 }}>{failedCount} 個來源需要處理</span>}
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 }}>
+        <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>來源連線</div><strong>{connectedCount}/{overviewSources.length} 成功</strong>{loadingCount > 0 && <small style={{ display: 'block', color: 'var(--muted, #617389)' }}>{loadingCount} 個連線中</small>}{pendingCount > 0 && <small style={{ display: 'block', color: 'var(--muted, #617389)' }}>{pendingCount} 個尚未驗證</small>}</div>
+        <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>已選取資料表</div><strong>{selectedCount}/{tables.length}</strong></div>
+        <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>Mapping 草稿</div><strong>{mappedCount}/{selectedCount}</strong></div>
+        <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>模型驗證</div><strong style={{ color: validation ? (validation.valid ? 'var(--success, #16734a)' : 'var(--danger, #b42318)') : 'inherit' }}>{validation ? (validation.valid ? '通過' : `需修正 · ${validation.errors?.length || 0} 項`) : '尚未檢查'}</strong></div>
+      </div>
+      <details style={{ marginTop: 10 }}>
+        <summary style={{ cursor: 'pointer', color: 'var(--accent, #1769aa)', fontSize: 13, fontWeight: 600 }}>查看來源與資料表明細</summary>
+        <div style={{ maxHeight: 300, overflowY: 'auto', marginTop: 10, display: 'grid', gap: 10 }}>
+          {overviewSources.map((source) => {
+            const sourceTables = tables.filter((table) => table.sourceId === source.id);
+            const failed = source.status === 'error';
+            return (
+              <section key={source.id} style={{ padding: 12, borderRadius: 8, background: 'var(--surface-subtle, #f8fafc)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <div><strong>{source.name}</strong><span style={{ marginLeft: 8, color: 'var(--muted, #617389)', fontSize: 12 }}>{sourceTypeLabel(source.type)}</span></div>
+                  <span style={statusStyle(failed ? 'danger' : source.status === 'ready' ? 'success' : 'muted')}>{failed ? '連線失敗' : source.status === 'ready' ? `連線成功 · ${sourceTables.length} 張表` : source.status === 'loading' ? '連線中…' : '尚未驗證'}</span>
+                </div>
+                {failed && <div role="alert" style={{ marginTop: 6, color: 'var(--danger, #b42318)', fontSize: 13 }}>{source.error || '請回到來源設定重新驗證。'}</div>}
+                {sourceTables.length > 0 && <div style={{ display: 'grid', gap: 5, marginTop: 8 }}>
+                  {sourceTables.map((table) => {
+                    const key = mappingKey({ sourceId: table.sourceId, sourceTable: table.name });
+                    const selected = selectedTables.includes(key);
+                    const hasMapping = entityKeys.has(key);
+                    const mappedEntity = entities.find((entity) => mappingKey(entity) === key);
+                    const wasValidated = mappedEntity && validation?.checked_entities?.includes(mappedEntity.entity);
+                    const validationFailed = wasValidated && !validation.valid;
+                    const status = !selected ? '未納入' : validationFailed ? '驗證未通過' : wasValidated ? '驗證通過' : hasMapping ? 'Mapping 草稿已建立' : '待設定 Mapping';
+                    return <div key={key} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '5px 0', borderTop: '1px solid var(--border, #e0e7ef)', fontSize: 13 }}>
+                      <span>{table.name}<span style={{ marginLeft: 8, color: 'var(--muted, #617389)', fontSize: 12 }}>{Number.isFinite(table.row_count) ? `${table.row_count} 筆` : ''}</span></span>
+                      <span style={statusStyle(validationFailed ? 'danger' : wasValidated ? 'success' : 'muted')}>{status}</span>
+                    </div>;
+                  })}
+                </div>}
+                {!failed && sourceTables.length === 0 && <div style={{ marginTop: 6, color: 'var(--muted, #617389)', fontSize: 13 }}>沒有可選取的資料表。</div>}
+              </section>
+            );
+          })}
+        </div>
+      </details>
+    </section>
+  );
+}
+
 export default function BuildPage({ projectId: fixedProjectId, initialSourceId = null }) {
   const navigate = useNavigate();
   const [restoredDraft] = useState(() => readBuildDraft(fixedProjectId));
@@ -756,6 +880,11 @@ async function startBuild() {
   }
 }
 
+  function goToStep(nextStep) {
+    if (nextStep !== 5) setValidation(null);
+    setStep(nextStep);
+  }
+
   function renderStep() {
     if (step === 0) {
     return (
@@ -783,6 +912,7 @@ async function startBuild() {
                   const source = sources.find((item) => item.id === event.target.value);
                   setSourceId(source?.id || null);
                   setSchema(null);
+                  setSchemaError(null);
                   if (!source) { setSourceType('sqlite'); return; }
                   setSourceType(source.source_type);
                   setSourcePath(source.config.path || '');
@@ -822,7 +952,7 @@ async function startBuild() {
             ].map((type) => (
                 <button
                 key={type}
-                onClick={() => { setSourceType(type); setSourceId(null); setSchema(null); }}
+                onClick={() => { setSourceType(type); setSourceId(null); setSchema(null); setSchemaError(null); }}
                 style={{
                     border:
                     sourceType === type
@@ -862,6 +992,7 @@ async function startBuild() {
                 onChange={(value) => {
                 setSourcePath(value);
                 setSourceId(null);
+                setSchemaError(null);
                 }}
             />
             <button
@@ -2580,7 +2711,7 @@ async function startBuild() {
           {steps.map((label, index) => (
             <button
               key={label}
-              onClick={() => setStep(index)}
+              onClick={() => goToStep(index)}
               style={{
                 border:
                   step === index
@@ -2600,6 +2731,22 @@ async function startBuild() {
           ))}
         </div>
 
+        <BuildStatusOverview
+          buildSources={buildSources}
+          schema={schema}
+          schemaError={schemaError}
+          sourceId={sourceId}
+          sourceType={sourceType}
+          sourcePath={sourcePath}
+          googleSheetsConfig={googleSheetsConfig}
+          postgresConfig={postgresConfig}
+          knowledgeName={knowledgeName}
+          sources={sources}
+          selectedTables={selectedTables}
+          entities={entities}
+          validation={validation}
+        />
+
         {renderStep()}
 
         <div
@@ -2610,7 +2757,7 @@ async function startBuild() {
           }}
         >
           <button
-            onClick={() => setStep((s) => Math.max(0, s - 1))}
+            onClick={() => goToStep(Math.max(0, step - 1))}
             disabled={step === 0}
             style={{
               border: '1px solid #ddd',
@@ -2626,7 +2773,7 @@ async function startBuild() {
           {step < steps.length - 1 && (
             <button
               disabled={(step === 0 && !buildSources.some((item) => item.status !== 'error')) || (step === 1 && !selectedTables.length)}
-              onClick={() => setStep((s) => Math.min(steps.length - 1, s + 1))}
+              onClick={() => goToStep(Math.min(steps.length - 1, step + 1))}
               style={{
                 border: 'none',
                 background: '#185fa5',
