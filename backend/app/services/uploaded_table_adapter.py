@@ -178,6 +178,26 @@ class UploadedTableAdapter:
             else: raise ValueError(f"Unsupported uploaded count filter: {operator!r}")
         return int(len(frame))
 
+    def group_value_counts(self, table: str, *, primary_key: str, group_column: str, filters: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        frame = self._transformed_frame(table)
+        requested = {primary_key, group_column} | {item["column"] for item in (filters or [])}
+        if not requested <= set(frame.columns):
+            raise ValueError(f"Unknown grouped count column(s): {sorted(requested - set(frame.columns))}")
+        frame = frame[frame[primary_key].notna() & frame[primary_key].map(lambda value: bool(str(value).strip()))]
+        for item in filters or []:
+            column, operator, expected = item["column"], item["operator"], item.get("value")
+            if operator == "=": frame = frame[frame[column] == expected]
+            elif operator == "!=": frame = frame[frame[column] != expected]
+            elif operator == "IN": frame = frame[frame[column].isin(expected if isinstance(expected, list) else [])]
+            elif operator == "LIKE": frame = frame[frame[column].astype(str).str.contains(str(expected).replace("%", ""), case=False, regex=False)]
+            elif operator == ">": frame = frame[frame[column] > expected]
+            elif operator == ">=": frame = frame[frame[column] >= expected]
+            elif operator == "<": frame = frame[frame[column] < expected]
+            elif operator == "<=": frame = frame[frame[column] <= expected]
+            else: raise ValueError(f"Unsupported uploaded count filter: {operator!r}")
+        grouped = frame.groupby(group_column, dropna=False).size().sort_values(ascending=False)
+        return [{"value": None if pd.isna(value) else value, "count": int(count)} for value, count in grouped.items()]
+
 
 def upload_directory(root: Path, project_id: str, upload_id: str) -> Path:
     """Resolve a validated project/upload pair without trusting path segments."""

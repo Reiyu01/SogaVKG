@@ -53,7 +53,7 @@ export default function DataImportPage() {
   const [registering, setRegistering] = useState(false);
   const [workspaceResourceName, setWorkspaceResourceName] = useState('');
   const [workspaceVisibility, setWorkspaceVisibility] = useState('private');
-  const [sourceForm, setSourceForm] = useState({ source_type: 'postgresql', name: '', host: '', port: '5432', database: '', username: '', password: '', spreadsheet_id: '', service_account_json: '' });
+  const [sourceForm, setSourceForm] = useState({ source_type: 'postgresql', name: '', host: '', port: '5432', database: '', username: '', password: '', path: '', spreadsheet_id: '', service_account_json: '' });
   const upload = (imports.data?.imports || []).find((item) => item.id === uploadId);
   const selectedResource = (reusableResources.data?.resources || []).find((item) => item.id === resourceId);
   const selectedSource = (workspaceMode && workspaceSourceScope === 'user' ? personalSources.data?.sources || [] : sources.data?.sources || []).find((item) => item.id === sourceId);
@@ -85,6 +85,7 @@ export default function DataImportPage() {
 
   function setImportTarget(value) {
     setUploadId(''); setSourceId(''); setResourceId(''); setSourceSchema(null); setAnalysis(null); setBatchResults([]); setBatchSelections([]); setConsent(false);
+    if (value === 'workspace') setSourceForm((current) => ({ ...current, source_type: current.source_type === 'sqlite' ? 'postgresql' : current.source_type }));
     setParams(value === 'workspace' ? { workspace: '1' } : { project_id: value }, { replace: true });
   }
 
@@ -109,16 +110,36 @@ export default function DataImportPage() {
     if (!files.length || (!workspaceMode && !projectId) || busy) return;
     setBusy(true); setError(''); setSourceVerified(false); setVerificationMessage('');
     try {
-      let firstResult = null;
+      const uploaded = [];
       for (const file of files) {
         const result = await request(workspaceMode ? '/resource-library/imports' : `/builder/projects/${encodeURIComponent(projectId)}/imports`, {
           method: 'POST', body: file,
           headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-Filename': encodeURIComponent(file.name) },
         });
-        firstResult ||= result;
+        uploaded.push(result);
       }
+      const selectedProjectId = workspaceMode ? '' : projectId;
+      const additions = uploaded.flatMap((file) => (file.tables || []).map((table) => ({
+        kind: 'upload', id: file.id, projectId: selectedProjectId,
+        sourceScope: 'project', table: table.name, sourceName: file.name,
+        headerIssues: table.header_issues,
+        ref: `upload:${selectedProjectId}:${file.id}:${table.name}`,
+      })));
+      const invalid = additions.filter((item) => item.headerIssues?.blank_headers?.length || item.headerIssues?.duplicate_headers?.length);
+      const valid = additions.filter((item) => !item.headerIssues?.blank_headers?.length && !item.headerIssues?.duplicate_headers?.length);
+      const existing = new Set(batchSelections.map((item) => item.ref));
+      const unique = valid.filter((item) => !existing.has(item.ref));
+      const available = Math.max(0, 20 - batchSelections.length);
+      const omitted = Math.max(0, unique.length - available);
+      setBatchSelections([...batchSelections, ...unique.slice(0, available)]);
+      const firstResult = uploaded[0];
       if (firstResult) { setUploadId(firstResult.id); setTableName(firstResult.tables?.[0]?.name || ''); }
+      setBatchResults([]); setAnalysis(null); setBatchUsedAi(false); setVerifiedBatchRefs([]); setConfirmedRelations({});
       setFiles([]); setConsent(false); imports.reload();
+      const notes = [];
+      if (invalid.length) notes.push(`${invalid.length} 張工作表因欄名空白或重複，未加入清單`);
+      if (omitted) notes.push(`${omitted} 張表超過每批 20 張上限，未加入清單`);
+      setVerificationMessage(`已上傳 ${uploaded.length} 個檔案，加入 ${valid.length - omitted} 張資料表至本次清單${notes.length ? `；${notes.join('；')}` : ''}。`);
     } catch (e) { setError(e.message); imports.reload(); }
     finally { setBusy(false); }
   }
@@ -130,15 +151,29 @@ export default function DataImportPage() {
     setVerificationMessage('');
   }
 
-  async function savePersonalSource(event) {
+  async function saveImportSource(event) {
     event.preventDefault(); setBusy(true); setError('');
     try {
       const config = sourceForm.source_type === 'postgresql'
-        ? { host: sourceForm.host, port: Number(sourceForm.port || 5432), database: sourceForm.database, username: sourceForm.username, password: sourceForm.password }
-        : { spreadsheet_id: sourceForm.spreadsheet_id, service_account_json: sourceForm.service_account_json };
-      await request('/resource-library/sources', { method: 'POST', body: JSON.stringify({ name: sourceForm.name.trim(), source_type: sourceForm.source_type, config }) });
-      setSourceForm((current) => ({ ...current, name: '', password: '', service_account_json: '' }));
-      personalSources.reload(); setError('');
+        ? { host: sourceForm.host.trim(), port: Number(sourceForm.port || 5432), database: sourceForm.database.trim(), username: sourceForm.username.trim(), password: sourceForm.password }
+        : sourceForm.source_type === 'sqlite'
+          ? { path: sourceForm.path.trim() }
+          : { spreadsheet_id: sourceForm.spreadsheet_id.trim(), service_account_json: sourceForm.service_account_json };
+      let saved;
+      if (workspaceMode) {
+        saved = await request('/resource-library/sources', { method: 'POST', body: JSON.stringify({ name: sourceForm.name.trim(), source_type: sourceForm.source_type, config }) });
+        personalSources.reload();
+        setSourceId(saved.id);
+        const schema = await request(`/resource-library/sources/${encodeURIComponent(saved.id)}/schema`, { method: 'POST' });
+        setSourceSchema(schema); setTableName(schema.tables?.[0]?.name || '');
+      } else {
+        const schema = await request('/builder/source/schema', { method: 'POST', body: JSON.stringify({ source_type: sourceForm.source_type, config }) });
+        saved = await request('/builder/sources', { method: 'POST', body: JSON.stringify({ project_id: projectId, name: sourceForm.name.trim(), source_type: sourceForm.source_type, config }) });
+        sources.reload(); setSourceId(saved.id); setSourceSchema(schema); setTableName(schema.tables?.[0]?.name || '');
+      }
+      setSourceForm((current) => ({ ...current, name: saved.name, password: '', path: '', service_account_json: '' }));
+      setSourceVerified(false); setConsent(false); setAnalysis(null); setBatchResults([]);
+      setVerificationMessage(`連線成功，已保存「${saved.name}」並載入資料表。`);
     } catch (e) { setError(e.message); }
     finally { setBusy(false); }
   }
@@ -269,7 +304,9 @@ export default function DataImportPage() {
         const freshRef = freshResult.ref;
         const nextResult = { ...freshResult, source_snapshot: { mode, sourceId: mode === 'source' ? analysis.source_snapshot.sourceId : '', sourceScope: analysis.source_snapshot?.sourceScope, projectId: analysis.source_snapshot?.projectId || '', uploadId: mode === 'upload' ? uploadId : '', verifiedUploadId: mode === 'upload' ? uploadId : undefined, tableName: analysisTable } };
         setBatchResults((current) => current.map((item) => item.ref === analysis.ref ? nextResult : item));
-        setConfirmedRelations((current) => { const next = { ...current }; delete next[analysis.ref]; delete next[freshRef]; return next; });
+        // Relation candidate IDs can change after a fresh preview. Never carry
+        // confirmations from the old sample into the newly generated plan.
+        setConfirmedRelations({});
         setAnalysis(nextResult);
         setSourceVerified(true);
         setVerifiedBatchRefs((current) => [...current.filter((ref) => ref !== analysis.ref && ref !== freshRef), freshRef]);
@@ -338,7 +375,7 @@ export default function DataImportPage() {
           source_type: 'uploaded_file', config: { upload_id: uploadIdForTable, table_name: snapshot.tableName },
         }) });
         if (!source?.id) throw new Error(`無法準備來源「${item.source?.name || ''}」的資料表「${snapshot.tableName}」。`);
-        prepared.push({ ...item, sourceId: source.id });
+        prepared.push({ ...item, sourceId: source.id, sourceProfile: source });
       }
       const generatedEntities = prepared.map((item) => {
         const sourceTable = item.source_snapshot.tableName;
@@ -354,23 +391,106 @@ export default function DataImportPage() {
           }), relations: [], _batchRef: item.ref };
       });
       const entityBySourceTable = new Map(generatedEntities.map((entity) => [`${entity.sourceId}::${entity.sourceTable}`, entity.entity]));
-      for (const item of prepared) {
-        const sourceEntity = generatedEntities.find((entity) => entity._batchRef === item.ref);
-        const confirmed = new Set(confirmedRelations[item.ref] || []);
-        sourceEntity.relations = (item.relation_candidates || []).filter((candidate) => confirmed.has(candidate.candidate_id)).flatMap((candidate) => {
-          const target = prepared.find((entry) => entry.source?.id === candidate.target_source_id && entry.profile.table === candidate.target_table);
-          const targetEntity = target ? generatedEntities.find((entity) => entity._batchRef === target.ref)?.entity : entityBySourceTable.get(`${candidate.target_source_id}::${candidate.target_table}`) || candidate.target_entity;
-          if (!targetEntity || !candidate.source_column || !candidate.target_column) return [];
-          return [{ name: `${candidate.source_column}_to_${targetEntity}`.replace(/[^A-Za-z0-9_]/g, '_'), label: `${candidate.target_table}`, relationshipType: `RELATED_TO_${targetEntity.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`, foreignKey: candidate.source_column, targetEntity, targetKey: candidate.target_column, displayProperty: '' }];
-        });
-        delete sourceEntity._batchRef;
+      // Use the exact canonical candidate shown in the unified relation list.
+      // Previously confirmation was stored per table/candidate and then
+      // reconstructed from each table's raw candidates; when the list
+      // canonicalized duplicate directions, that second lookup could miss it.
+      for (const entry of relationChoices.filter((choice) => confirmedRelations[choice.groupKey])) {
+        const candidate = entry.candidate;
+        const sourceItem = prepared.find((item) => item.ref === entry.resultRef);
+        const sourceEntity = generatedEntities.find((entity) => entity._batchRef === entry.resultRef);
+        if (!sourceItem || !sourceEntity) continue;
+        const target = prepared.find((item) => item.source?.id === candidate.target_source_id && item.profile.table === candidate.target_table);
+        const targetEntity = target
+          ? generatedEntities.find((entity) => entity._batchRef === target.ref)?.entity
+          : entityBySourceTable.get(`${candidate.target_source_id}::${candidate.target_table}`) || candidate.target_entity;
+        if (!targetEntity || !candidate.source_column || !candidate.target_column) continue;
+        const relation = {
+          name: `${candidate.source_column}_to_${targetEntity}`.replace(/[^A-Za-z0-9_]/g, '_'),
+          label: `${candidate.target_table}`,
+          relationshipType: `RELATED_TO_${targetEntity.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`,
+          foreignKey: candidate.source_column,
+          targetEntity,
+          targetKey: candidate.target_column,
+          displayProperty: '',
+        };
+        if (!sourceEntity.relations.some((item) => item.foreignKey === relation.foreignKey && item.targetEntity === relation.targetEntity && item.targetKey === relation.targetKey)) {
+          sourceEntity.relations.push(relation);
+        }
       }
+      generatedEntities.forEach((entity) => { delete entity._batchRef; });
       const selectedTables = generatedEntities.map((entity) => `${entity.sourceId}::${entity.sourceTable}`);
       const first = generatedEntities[0];
-      window.sessionStorage.setItem(`sogavkg:builder-draft:${projectId}`, JSON.stringify({ projectId, step: 2, knowledgeName: '批次匯入資料模型', sourceType: first.sourceType, sourceId: first.sourceId, schema: null, selectedTables, entities: generatedEntities, selectedTemplateId: '' }));
+      const batchBuildSources = new Map();
+      for (const item of prepared) {
+        const sourceIdForItem = item.sourceId;
+        const sourceType = item.source?.source_type || (item.source_snapshot.mode === 'upload' ? 'uploaded_file' : '');
+        const sourceName = item.sourceProfile?.name || item.source?.name || item.source_snapshot.tableName;
+        if (!batchBuildSources.has(sourceIdForItem)) {
+          batchBuildSources.set(sourceIdForItem, { id: sourceIdForItem, name: sourceName, type: sourceType, status: 'ready', schema: { source_type: sourceType, tables: [] } });
+        }
+        const profile = item.profile || {};
+        batchBuildSources.get(sourceIdForItem).schema.tables.push({
+          name: item.source_snapshot.tableName,
+          row_count: profile.total_rows,
+          columns: (profile.columns || []).map((column) => ({
+            name: column.name, type: column.type, nullable: column.nullable,
+            primary_key: Boolean(column.source_primary_key || column.primary_key || profile.primary_key_assessment?.column === column.name),
+          })),
+          foreign_keys: profile.declared_foreign_keys || [],
+        });
+      }
+      const buildSourcesForDraft = [...batchBuildSources.values()];
+      window.sessionStorage.setItem(`sogavkg:builder-draft:${projectId}`, JSON.stringify({ origin: 'data_import_batch', projectId, step: 2, knowledgeName: '批次匯入資料模型', sourceType: first.sourceType, sourceId: first.sourceId, schema: buildSourcesForDraft[0]?.schema || null, buildSources: buildSourcesForDraft, selectedTables, entities: generatedEntities, selectedTemplateId: '' }));
       navigate(`/projects/${encodeURIComponent(projectId)}/build?tab=configure`);
     } catch (e) { setError(e.message); }
     finally { setRegistering(false); }
+  }
+
+  const relationCandidatesForBatch = batchResults.flatMap((result) => (result.suggestions?.relation_suggestions || []).flatMap((suggestion) => {
+    const candidate = result.relation_candidates?.find((entry) => entry.candidate_id === suggestion.candidate_id);
+    if (!candidate) return [];
+    let sourceResult = result;
+    let canonicalCandidate = candidate;
+    if (!candidate.target_column_is_primary_key) {
+      const reverse = batchResults.flatMap((other) => (other.relation_candidates || []).map((entry) => ({ result: other, candidate: entry }))).find(({ result: other, candidate: entry }) =>
+        other.source?.id === candidate.target_source_id && other.profile?.table === candidate.target_table
+        && entry.target_source_id === result.source?.id && entry.target_table === result.profile?.table
+        && entry.source_column === candidate.target_column && entry.target_column === candidate.source_column
+        && entry.target_column_is_primary_key
+      );
+      if (reverse) { sourceResult = reverse.result; canonicalCandidate = reverse.candidate; }
+    }
+    const sourceColumn = sourceResult.profile?.columns?.find((column) => column.name === canonicalCandidate.source_column);
+    return [{
+      resultRef: sourceResult.ref, candidate: canonicalCandidate, suggestion,
+      sourceTable: sourceResult.profile?.table || canonicalCandidate.source_entity_hint,
+      sourceIsPrimaryKey: Boolean(sourceColumn?.source_primary_key || sourceColumn?.primary_key || sourceResult.suggestions?.primary_key?.column === canonicalCandidate.source_column),
+      groupKey: [
+        `${sourceResult.source?.id || ''}:${sourceResult.profile?.table || ''}.${canonicalCandidate.source_column}`,
+        `${canonicalCandidate.target_source_id || ''}:${canonicalCandidate.target_table}.${canonicalCandidate.target_column}`,
+      ].sort().join('↔'),
+    }];
+  }));
+  const relationChoicesByKey = new Map();
+  for (const entry of relationCandidatesForBatch) {
+    const group = relationChoicesByKey.get(entry.groupKey) || [];
+    group.push(entry);
+    relationChoicesByKey.set(entry.groupKey, group);
+  }
+  const relationChoices = [...relationChoicesByKey.values()].map((group) => group.sort((left, right) =>
+    Number(Boolean(right.candidate.target_column_is_primary_key)) - Number(Boolean(left.candidate.target_column_is_primary_key))
+    || Number(left.sourceIsPrimaryKey) - Number(right.sourceIsPrimaryKey)
+    || Number(right.candidate.source_coverage || 0) - Number(left.candidate.source_coverage || 0)
+  )[0]);
+
+  function confirmBatchRelation(entry, checked) {
+    setConfirmedRelations((current) => {
+      const next = { ...current };
+      if (checked) next[entry.groupKey] = true;
+      else delete next[entry.groupKey];
+      return next;
+    });
   }
 
   async function saveBatchToWorkspace() {
@@ -407,10 +527,8 @@ export default function DataImportPage() {
           const field = propertyByColumn.get(column.name);
           return [field?.name || column.name, { column: column.name, label: field?.label || column.name, type: field?.type || (/int|real|num|decimal|float|double/i.test(column.type || '') ? 'number' : /bool/i.test(column.type || '') ? 'boolean' : 'string'), searchable: field?.searchable ?? true }];
         }));
-        const confirmed = new Set(confirmedRelations[item.ref] || []);
-        const relations = (item.suggestions?.relation_suggestions || []).filter((suggestion) => confirmed.has(suggestion.candidate_id)).flatMap((suggestion) => {
-          const candidate = (item.relation_candidates || []).find((entry) => entry.candidate_id === suggestion.candidate_id);
-          if (!candidate) return [];
+        const relations = relationChoices.filter((choice) => choice.resultRef === item.ref && confirmedRelations[choice.groupKey]).flatMap((choice) => {
+          const candidate = choice.candidate;
           const target = entityBases.find(({ item: targetItem }) => targetItem.source?.id === candidate.target_source_id && targetItem.profile.table === candidate.target_table);
           const targetEntity = target && entityNamesByRef.get(target.item.ref);
           if (!targetEntity || !candidate.source_column || !candidate.target_column) return [];
@@ -449,7 +567,8 @@ export default function DataImportPage() {
         <label className="button data-import-browse">選擇檔案<input type="file" multiple accept=".csv,.tsv,.xlsx,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => { selectFiles(event.target.files); event.target.value = ''; }} /></label>
       </div>
       {files.length > 0 && <div className="data-import-pending-files"><div className="data-import-list-heading"><strong>待上傳檔案</strong><span>{files.length} 個</span></div><ul>{files.map((file) => <li key={`${file.name}-${file.size}-${file.lastModified}`}><span className="data-import-file-mark" aria-hidden="true">{file.name.toLowerCase().endsWith('.xlsx') ? 'XLSX' : file.name.toLowerCase().endsWith('.tsv') ? 'TSV' : 'CSV'}</span><span>{file.name}<small>{Math.max(1, Math.round(file.size / 1024))} KB</small></span></li>)}</ul></div>}
-      <div className="actions data-import-upload-actions"><button className="primary" disabled={!files.length || busy} onClick={uploadFile}>{busy ? '處理中…' : `上傳 ${files.length || ''} 個檔案至${workspaceMode ? '通用資源區' : '專案'}`}</button></div>
+      <div className="actions data-import-upload-actions"><button className="primary" disabled={!files.length || busy || batchSelections.length >= 20} onClick={uploadFile}>{busy ? '上傳並讀取中…' : `上傳並加入本次資料清單${files.length ? ` · ${files.length} 個檔案` : ''}`}</button></div>
+      {verificationMessage && !analysis && <p className="muted" role="status">{verificationMessage}</p>}
       {imports.loading ? <Loading text="載入檔案…" /> : imports.data?.imports?.length ? <div className="data-import-upload-list"><div className="data-import-list-heading"><strong>已上傳檔案</strong><span>{imports.data.imports.length} 個檔案</span></div><ul>{imports.data.imports.map((item) => <li key={item.id} className={uploadId === item.id ? 'is-selected' : ''}><span className="data-import-file-mark" aria-hidden="true">CSV</span><span className="data-import-file-info"><strong>{item.name}</strong><small>{item.tables?.length || 0} 張工作表 · v{item.revision || 1}</small></span><span className="data-import-file-tables">{item.tables?.map((table) => table.name).join('、') || '無可用工作表'}</span><button type="button" disabled={busy} onClick={() => { setUploadId(item.id); setTableName(item.tables?.[0]?.name || ''); setSourceVerified(false); setConsent(false); }}>選用</button><button type="button" className="data-import-delete-file" disabled={busy} onClick={() => deleteUpload(item)}>刪除</button></li>)}</ul></div> : null}
       {imports.data?.imports?.length ? <div className="form-grid" style={{ marginTop: 16 }}>
         <label>暫存檔案<select value={uploadId} onChange={(event) => { setUploadId(event.target.value); setSourceVerified(false); setVerificationMessage(''); setConsent(false); }}>
@@ -468,11 +587,12 @@ export default function DataImportPage() {
           <label>資料表／工作表<select value={selectedTable?.name || ''} disabled={!sourceSchema} onChange={(event) => { setTableName(event.target.value); setAnalysis(null); setConsent(false); }}>{(tables || []).map((item) => <option value={item.name} key={item.name}>{item.name}（{item.row_count ?? '未知'} 列{selectedSource?.config?.transformations?.[item.name] ? ' · 已保存整理規則' : ''}）</option>)}</select></label>
         </div>
         {sourceSchema?.tables?.length > 1 && <p className="muted">此來源有 {sourceSchema.tables.length} 張表，可逐張導入。</p>}
-        {workspaceMode && workspaceSourceScope === 'user' && <details className="data-import-connection-form"><summary>新增個人連線</summary><form onSubmit={savePersonalSource}><div className="form-grid"><label>連線名稱<input required maxLength={120} value={sourceForm.name} onChange={(event) => setSourceForm({ ...sourceForm, name: event.target.value })} placeholder="例如：實驗室 PostgreSQL" /></label><label>來源類型<select value={sourceForm.source_type} onChange={(event) => setSourceForm({ ...sourceForm, source_type: event.target.value })}><option value="postgresql">PostgreSQL</option><option value="google_sheets">Google Sheets</option></select></label>{sourceForm.source_type === 'postgresql' ? <><label>Host<input required value={sourceForm.host} onChange={(event) => setSourceForm({ ...sourceForm, host: event.target.value })} /></label><label>Port<input required type="number" min="1" max="65535" value={sourceForm.port} onChange={(event) => setSourceForm({ ...sourceForm, port: event.target.value })} /></label><label>Database<input required value={sourceForm.database} onChange={(event) => setSourceForm({ ...sourceForm, database: event.target.value })} /></label><label>Username<input required value={sourceForm.username} onChange={(event) => setSourceForm({ ...sourceForm, username: event.target.value })} /></label><label>密碼<input required type="password" autoComplete="new-password" value={sourceForm.password} onChange={(event) => setSourceForm({ ...sourceForm, password: event.target.value })} /></label></> : <><label>試算表 ID<input required value={sourceForm.spreadsheet_id} onChange={(event) => setSourceForm({ ...sourceForm, spreadsheet_id: event.target.value })} /></label><label>Service Account JSON<input required type="file" accept=".json,application/json" onChange={async (event) => { const file = event.target.files?.[0]; if (!file) return; try { const text = await file.text(); const value = JSON.parse(text); if (value.type !== 'service_account' || !value.private_key || !value.client_email) throw new Error('憑證格式無效'); setSourceForm((current) => ({ ...current, service_account_json: text })); setError(''); } catch (e) { setError(e.message); } }} /></label></>}</div><div className="actions"><button className="primary" disabled={busy}>{busy ? '保存中…' : '加密保存連線'}</button></div></form></details>}
+        {(!workspaceMode || workspaceSourceScope === 'user') && <details className="data-import-connection-form"><summary>{workspaceMode ? '新增個人連線' : '新增此專案的資料來源'}</summary><form onSubmit={saveImportSource}><div className="form-grid"><label>連線名稱<input required maxLength={120} value={sourceForm.name} onChange={(event) => setSourceForm({ ...sourceForm, name: event.target.value })} placeholder="例如：實驗室 PostgreSQL" /></label><label>來源類型<select value={sourceForm.source_type} onChange={(event) => setSourceForm({ ...sourceForm, source_type: event.target.value })}><option value="postgresql">PostgreSQL 資料庫</option>{!workspaceMode && <option value="sqlite">SQLite 資料庫</option>}<option value="google_sheets">Google 試算表</option></select></label>{sourceForm.source_type === 'postgresql' ? <><label>Host<input required value={sourceForm.host} onChange={(event) => setSourceForm({ ...sourceForm, host: event.target.value })} placeholder="例如 127.0.0.1" /></label><label>Port<input required type="number" min="1" max="65535" value={sourceForm.port} onChange={(event) => setSourceForm({ ...sourceForm, port: event.target.value })} /></label><label>Database<input required value={sourceForm.database} onChange={(event) => setSourceForm({ ...sourceForm, database: event.target.value })} /></label><label>Username<input required value={sourceForm.username} onChange={(event) => setSourceForm({ ...sourceForm, username: event.target.value })} /></label><label>密碼<input required type="password" autoComplete="new-password" value={sourceForm.password} onChange={(event) => setSourceForm({ ...sourceForm, password: event.target.value })} /></label></> : sourceForm.source_type === 'sqlite' ? <label>SQLite 路徑<input required value={sourceForm.path} onChange={(event) => setSourceForm({ ...sourceForm, path: event.target.value })} placeholder="SogaVKG 主機上的 .db 檔案路徑" /><small>路徑是 SogaVKG 後端主機可讀取的位置。</small></label> : <><label>試算表 ID<input required value={sourceForm.spreadsheet_id} onChange={(event) => setSourceForm({ ...sourceForm, spreadsheet_id: event.target.value })} /></label><label>Service Account JSON<input required type="file" accept=".json,application/json" onChange={async (event) => { const file = event.target.files?.[0]; if (!file) return; try { const text = await file.text(); const value = JSON.parse(text); if (value.type !== 'service_account' || !value.private_key || !value.client_email) throw new Error('憑證格式無效'); setSourceForm((current) => ({ ...current, service_account_json: text })); setError(''); } catch (e) { setError(e.message); } }} /></label></>}</div><p className="muted">先測試連線並讀取資料表，成功後才會保存到目前匯入目標；密碼或 Google 憑證會加密保存。</p><div className="actions"><button className="primary" disabled={busy}>{busy ? '測試並保存中…' : '測試連線並載入資料表'}</button></div></form></details>}
+        {verificationMessage && !analysis && <p className="muted" role="status">{verificationMessage}</p>}
         {(workspaceMode && workspaceSourceScope === 'user' ? personalSources.loading : sources.loading) && <Loading text="載入資料來源…" />}{(workspaceMode && workspaceSourceScope === 'user' ? personalSources.error : sources.error) && <Notice error={workspaceMode && workspaceSourceScope === 'user' ? personalSources.error : sources.error} onRetry={workspaceMode && workspaceSourceScope === 'user' ? personalSources.reload : sources.reload} />}{error && !sourceSchema && <Notice error>{error}</Notice>}
       </> : <div className="resource-source-picker"><label>選擇資源包<select value={resourceId} onChange={(event) => setResourceId(event.target.value)}><option value="">選擇可查看的資源</option>{(reusableResources.data?.resources || []).map((resource) => <option key={resource.id} value={resource.id}>{resource.name} · {resource.package?.mappings?.length || 0} 個實體</option>)}</select></label>{reusableResources.loading && <Loading text="載入可用資源…" />}{reusableResources.error && <Notice error={reusableResources.error} onRetry={reusableResources.reload} />}{selectedResource && <div className="resource-source-summary"><strong>{selectedResource.name}</strong><p>{(selectedResource.package?.mappings || []).map((mapping) => mapping.label || mapping.entity).join('、')}</p><small>來源描述與 Mapping 會一起套用；密碼及外部憑證需在目標專案另行設定。</small></div>}</div>}
       {workspaceMode && <div className="form-grid" style={{ marginTop: 16 }}><label>資源名稱<input value={workspaceResourceName} onChange={(event) => setWorkspaceResourceName(event.target.value)} placeholder="例如：實驗設備與維護工單" /></label><label>保存可見範圍<select value={workspaceVisibility} onChange={(event) => setWorkspaceVisibility(event.target.value)}><option value="private">私人（只有我和管理者）</option><option value="organization">組織內所有登入使用者</option></select></label></div>}
-      {sourceMode !== 'resource' && <div className="actions" style={{ marginTop: 16 }}><button type="button" disabled={!selectedTable || busy || batchSelections.length >= 20 || (sourceMode === 'upload' ? !uploadId : !sourceId || workspaceMode && workspaceSourceScope === 'project' && !workspaceSourceProjectId)} onClick={addSelectedTable}>加入本次分析</button></div>}
+      {sourceMode !== 'resource' && <div className="actions" style={{ marginTop: 16 }}><button type="button" disabled={!selectedTable || busy || batchSelections.length >= 20 || (sourceMode === 'upload' ? !uploadId : !sourceId || workspaceMode && workspaceSourceScope === 'project' && !workspaceSourceProjectId)} onClick={addSelectedTable}>加入所選資料表</button><small>將上方選取的一張表加入右側本次資料清單。</small></div>}
       </div>
       {sourceMode !== 'resource' && <aside className={`data-import-batch ${batchSelections.length ? 'has-items' : 'is-empty'}`} aria-label="本次選取資料表">
         <div className="data-import-list-heading"><div><strong>本次資料清單</strong><small>{batchSelections.length ? '已加入的資料表會一起交由 AI 比對。' : '選擇來源並加入資料表。'}</small></div><span>{batchSelections.length} / 20</span></div>
@@ -491,24 +611,42 @@ export default function DataImportPage() {
     </section>
     <Notice error={error || imports.error} onRetry={imports.error ? imports.reload : undefined} />
     {analysis && <section className="card data-import-result" aria-label="AI 資料整理結果">
+      {relationChoices.length > 0 && <section className="data-import-unified-relations" aria-label="本次資料關聯建議">
+        <div className="data-import-unified-relations-heading"><div><h3>本次批次的關聯建議</h3><p>已合併各資料表的建議；每條關係只需確認一次。</p></div><span>{relationChoices.filter((entry) => confirmedRelations[entry.groupKey]).length} / {relationChoices.length} 已確認</span></div>
+        <div className="data-import-unified-relations-list">{relationChoices.map((entry) => {
+          const candidate = entry.candidate;
+          const sourceResult = batchResults.find((item) => item.ref === entry.resultRef);
+          const targetInBatch = batchResults.some((item) => item.source?.id === candidate.target_source_id && item.profile?.table === candidate.target_table);
+          const targetMapped = Boolean(candidate.target_mapping_exists && candidate.target_entity);
+          const targetAvailable = targetInBatch || (!workspaceMode && targetMapped);
+          const targetKeyValid = Boolean(candidate.target_column_is_primary_key);
+          const checked = Boolean(confirmedRelations[entry.groupKey]);
+          const sourceLabel = sourceResult?.suggestions?.entity?.label || entry.sourceTable;
+          const targetLabel = candidate.target_entity_label || candidate.target_entity || candidate.target_table;
+          const cardinalityLabel = { many_to_one: '多對一', one_to_many: '一對多', one_to_one: '一對一' }[entry.suggestion.cardinality] || '';
+          const hint = !targetKeyValid
+            ? '目標欄位尚未確認為唯一鍵，不能安全建立此關係。'
+            : !targetAvailable
+              ? '請將目標資料表加入本批次，或先在專案建立其 Mapping。'
+              : targetInBatch
+                ? '確認後會與本批次 Mapping 一起帶入專案。'
+                : '確認後會連到專案中既有的 Mapping。';
+          return <label className="data-import-relation-choice" key={entry.groupKey}>
+            <input type="checkbox" checked={checked} disabled={!targetAvailable || !targetKeyValid} onChange={(event) => confirmBatchRelation(entry, event.target.checked)} />
+            <span><strong>{sourceLabel}</strong> <code>{entry.sourceTable}.{candidate.source_column}</code> <span aria-hidden="true">→</span> <strong>{targetLabel}</strong> <code>{candidate.target_table}.{candidate.target_column}</code>
+              <small>{cardinalityLabel ? `${cardinalityLabel} · ` : ''}{entry.suggestion.reason || `樣本值涵蓋率：${Math.round((candidate.source_coverage || 0) * 100)}%。`} {hint}</small>
+            </span>
+          </label>;
+        })}</div>
+      </section>}
       {batchResults.length > 1 && <nav className="data-import-result-tabs" aria-label="分析結果資料表">{batchResults.map((result) => <button type="button" key={result.ref} className={analysis.ref === result.ref ? 'active' : ''} aria-current={analysis.ref === result.ref ? 'page' : undefined} onClick={() => selectBatchResult(result)}>{result.profile.table}<small>{result.source.name}</small></button>)}</nav>}
       <div className="data-import-chat">
         <div className="data-import-avatar" aria-hidden="true">AI</div>
         <div className="data-import-message">
           <div className="data-import-speaker">資料整理助手</div>
           <p>{suggestions?.summary || `我看過「${analysisTableName}」的欄位與資料，以下列出有依據的建議。`}</p>
-          {suggestions?.user_instructions?.map((item, index) => <p key={`${item.step}-${index}`}><strong>{item.step}：</strong>{item.action}{item.reason ? ` ${item.reason}` : ''}</p>)}
+          {suggestions?.user_instructions?.filter((item) => item.step !== '資料關係').map((item, index) => <p key={`${item.step}-${index}`}><strong>{item.step}：</strong>{item.action}{item.reason ? ` ${item.reason}` : ''}</p>)}
           {suggestions?.mapping?.field_mappings?.length > 0 && <details className="data-import-field-mapping"><summary>檢視 AI 建議欄位對應（{suggestions.mapping.field_mappings.length} 欄）</summary><div className="table-scroll"><table><thead><tr><th>來源欄位</th><th>Mapping 屬性</th><th>顯示名稱</th><th>節點顯示</th></tr></thead><tbody>{suggestions.mapping.field_mappings.map((field) => <tr key={field.source_column}><td><code>{field.source_column}</code></td><td><code>{field.name}</code></td><td>{field.label}</td><td>{field.name === suggestions.mapping.display_property ? '是' : ''}</td></tr>)}</tbody></table></div></details>}
-          {suggestions?.relation_suggestions?.map((item) => {
-            const candidate = analysis.relation_candidates?.find((entry) => entry.candidate_id === item.candidate_id);
-            if (!candidate) return null;
-            const checked = (confirmedRelations[analysis.ref] || []).includes(item.candidate_id);
-            const targetInBatch = batchResults.some((result) => result.source?.id === candidate.target_source_id && result.profile.table === candidate.target_table);
-            const targetMapped = Boolean(candidate.target_mapping_exists && candidate.target_entity);
-            const targetAvailable = targetInBatch || (!workspaceMode && targetMapped);
-            const targetHint = targetInBatch ? (workspaceMode ? '勾選後會一併保存至資源 Mapping。' : '勾選後會帶入本次批次 Mapping 草稿。') : targetMapped && !workspaceMode ? '勾選後會連到專案中既有的 Mapping。' : '目標資料表未包含在本次批次中，請於 Mapping 設定關係。';
-            return <label className="data-import-relation-choice" key={item.candidate_id}><input type="checkbox" checked={checked} disabled={!targetAvailable} onChange={(event) => { const isChecked = event.target.checked; setConfirmedRelations((current) => { const selected = new Set(current[analysis.ref] || []); if (isChecked) selected.add(item.candidate_id); else selected.delete(item.candidate_id); return { ...current, [analysis.ref]: [...selected] }; }); }} /><span><strong>建議關聯：</strong><code>{analysisTableName}.{candidate.source_column}</code> → <code>{candidate.target_entity || candidate.target_table}.{candidate.target_column}</code><small>{item.reason || `樣本值涵蓋率：${Math.round(candidate.source_coverage * 100)}%。`} {targetHint}</small></span></label>;
-          })}
           {suggestions?.primary_key?.generate_platform_id && <details className="data-import-source-guide"><summary>查看 {sourceEditGuide.title} 的修改方式</summary><p>{sourceEditGuide.body}</p>{sourceEditGuide.code && <pre><code>{sourceEditGuide.code}</code></pre>}</details>}
           {suggestions?.cleanup_suggestions?.length > 0 && <p><strong>這次預覽的整理：</strong>{suggestions.cleanup_suggestions.filter((item) => item.apply_by_default).map((item) => item.operation === 'trim_whitespace' ? `移除「${item.column}」前後空白` : `將「${item.column}」空白字串轉成空值`).join('；') || '沒有欄位清理操作'}。下方右側可查看結果。</p>}
           {suggestions?.primary_key?.action === 'keep_existing' && !suggestions?.user_instructions?.length && !suggestions?.relation_suggestions?.length && !suggestions?.cleanup_suggestions?.length && <p className="muted">目前沒有其他必須修改的項目。</p>}
@@ -518,7 +656,7 @@ export default function DataImportPage() {
       <div className="data-import-preview-heading"><div><h2>修改前後預覽</h2><p>左側是目前資料，右側是套用建議後的預覽。</p></div></div>
       <div className="data-import-preview-grid"><PreviewTable title="修改前" rows={analysis.preview.original_rows} /><PreviewTable title="修改後" rows={analysis.preview.rows} originalRows={analysis.preview.original_rows} highlightChanges illustrativeColumns={analysis.preview.illustrative_columns} /></div>
       {suggestions?.primary_key?.generate_platform_id && <p className="data-import-footnote">新增欄位中的 UUID 是預覽示意值；正式修改時，請在來源表為每筆資料產生並保存唯一值。這裡不會寫入或修改來源。</p>}
-      {!workspaceMode && <div className="data-import-next"><div><strong>{sourceVerified ? '來源主鍵已確認' : '先修改來源再繼續'}</strong><span>{suggestions?.primary_key?.action === 'keep_existing' ? `將沿用「${keyColumn}」作為主鍵，可直接前往 Mapping。` : analysis.source_snapshot?.mode === 'upload' ? `請先重新上傳修改後的檔案（目前建議欄位：${keyColumn}），再檢查新檔案。` : `在來源新增「${keyColumn}」並填入穩定值後，重新讀取來源欄位。`}</span>{verificationMessage && <span role="status">{verificationMessage}</span>}</div><div className="actions"><button disabled={busy || registering} onClick={verifyUpdatedSource}>{busy ? '讀取中…' : '重新讀取並確認欄位'}</button><button className="primary" disabled={!sourceVerified || registering || busy} onClick={continueToMapping}>{registering ? '準備來源…' : '前往 Mapping 建置'}</button></div></div>}
+      {!workspaceMode && batchResults.length === 1 && <div className="data-import-next"><div><strong>{sourceVerified ? '來源主鍵已確認' : '先修改來源再繼續'}</strong><span>{suggestions?.primary_key?.action === 'keep_existing' ? `將沿用「${keyColumn}」作為主鍵，可直接前往 Mapping。` : analysis.source_snapshot?.mode === 'upload' ? `請先重新上傳修改後的檔案（目前建議欄位：${keyColumn}），再檢查新檔案。` : `在來源新增「${keyColumn}」並填入穩定值後，重新讀取來源欄位。`}</span>{verificationMessage && <span role="status">{verificationMessage}</span>}</div><div className="actions"><button disabled={busy || registering} onClick={verifyUpdatedSource}>{busy ? '讀取中…' : '重新讀取並確認欄位'}</button><button className="primary" disabled={!sourceVerified || registering || busy} onClick={continueToMapping}>{registering ? '準備來源…' : '前往 Mapping 建置'}</button></div></div>}
       {workspaceMode ? <div className="data-import-next data-import-batch-next"><div><strong>保存通用資源</strong><span>批次資料表、Mapping 草稿和來源檔案會保存到資源庫；不會寫回原始檔。</span><small>已確認 {verifiedBatchRefs.filter((ref) => batchResults.some((item) => item.ref === ref)).length} / {batchResults.length} 張</small></div><button className="primary" disabled={registering || busy || batchResults.some((item) => !verifiedBatchRefs.includes(item.ref))} onClick={saveBatchToWorkspace}>{registering ? '保存中…' : `保存 ${batchResults.length} 張表至資源庫`}</button></div> : batchResults.length > 1 && <div className="data-import-next data-import-batch-next"><div><strong>批次 Mapping</strong><span>將 {batchResults.length} 張已確認的資料表一起帶入建置頁，保留各自來源，並可設定跨表關係。</span><small>已確認 {verifiedBatchRefs.filter((ref) => batchResults.some((item) => item.ref === ref)).length} / {batchResults.length} 張</small></div><button className="primary" disabled={registering || busy || batchResults.some((item) => !verifiedBatchRefs.includes(item.ref))} onClick={continueBatchToMapping}>{registering ? '準備批次來源…' : '批次帶入 Mapping'}</button></div>}
     </section>}
   </main>;

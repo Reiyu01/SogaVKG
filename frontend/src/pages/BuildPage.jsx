@@ -262,7 +262,7 @@ function BuildStatusOverview({ buildSources, schema, schemaError, schemaLoading,
         {failedCount > 0 && <span style={{ color: 'var(--danger, #b42318)', fontSize: 13 }}>{failedCount} 個來源需要處理</span>}
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 }}>
-        <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>來源連線</div><strong>{connectedCount}/{overviewSources.length} 成功</strong>{loadingCount > 0 && <small style={{ display: 'block', color: 'var(--muted, #617389)' }}>{loadingCount} 個連線中</small>}{pendingCount > 0 && <small style={{ display: 'block', color: 'var(--muted, #617389)' }}>{pendingCount} 個尚未驗證</small>}</div>
+        <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>來源狀態</div><strong>{connectedCount}/{overviewSources.length} 可用</strong>{loadingCount > 0 && <small style={{ display: 'block', color: 'var(--muted, #617389)' }}>{loadingCount} 個讀取中</small>}{pendingCount > 0 && <small style={{ display: 'block', color: 'var(--muted, #617389)' }}>{pendingCount} 個待檢查</small>}</div>
         <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>已選取資料表</div><strong>{selectedCount}/{tables.length}</strong></div>
         <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>Mapping 草稿</div><strong>{mappedCount}/{selectedCount}</strong></div>
         <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>模型驗證</div><strong style={{ color: validation ? (validation.valid ? 'var(--success, #16734a)' : 'var(--danger, #b42318)') : 'inherit' }}>{validation ? (validation.valid ? '通過' : `需修正 · ${validation.errors?.length || 0} 項`) : '尚未檢查'}</strong></div>
@@ -277,7 +277,7 @@ function BuildStatusOverview({ buildSources, schema, schemaError, schemaLoading,
               <section key={source.id} style={{ padding: 12, borderRadius: 8, background: 'var(--surface-subtle, #f8fafc)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <div><strong>{source.name}</strong><span style={{ marginLeft: 8, color: 'var(--muted, #617389)', fontSize: 12 }}>{sourceTypeLabel(source.type)}</span></div>
-                  <span style={statusStyle(failed ? 'danger' : source.status === 'ready' ? 'success' : 'muted')}>{failed ? '連線失敗' : source.status === 'ready' ? `連線成功 · ${sourceTables.length} 張表` : source.status === 'loading' ? '連線中…' : '尚未驗證'}</span>
+                  <span style={statusStyle(failed ? 'danger' : source.status === 'ready' ? 'success' : 'muted')}>{failed ? '讀取失敗' : source.status === 'ready' ? `${source.type === 'uploaded_file' ? '檔案已讀取' : '來源可讀取'} · ${sourceTables.length} 張表` : source.status === 'loading' ? '讀取中…' : '待檢查'}</span>
                 </div>
                 {failed && <div role="alert" style={{ marginTop: 6, color: 'var(--danger, #b42318)', fontSize: 13 }}>{source.error || '請回到來源設定重新驗證。'}</div>}
                 {sourceTables.length > 0 && <div style={{ display: 'grid', gap: 5, marginTop: 8 }}>
@@ -295,7 +295,7 @@ function BuildStatusOverview({ buildSources, schema, schemaError, schemaLoading,
                     </div>;
                   })}
                 </div>}
-                {!failed && sourceTables.length === 0 && <div style={{ marginTop: 6, color: 'var(--muted, #617389)', fontSize: 13 }}>沒有可選取的資料表。</div>}
+                {!failed && sourceTables.length === 0 && <div style={{ marginTop: 6, color: 'var(--muted, #617389)', fontSize: 13 }}>{source.status === 'ready' ? '本次沒有選取資料表。' : '資料表清單尚未載入。'}</div>}
               </section>
             );
           })}
@@ -308,7 +308,7 @@ function BuildStatusOverview({ buildSources, schema, schemaError, schemaLoading,
 export default function BuildPage({ projectId: fixedProjectId, initialSourceId = null }) {
   const navigate = useNavigate();
   const [restoredDraft] = useState(() => readBuildDraft(fixedProjectId));
-  const [hasRestoredDraft, setHasRestoredDraft] = useState(Boolean(restoredDraft) && !initialSourceId);
+  const [hasRestoredDraft, setHasRestoredDraft] = useState(Boolean(restoredDraft) && !initialSourceId && restoredDraft?.origin !== 'data_import_batch');
   const [step, setStep] = useState(initialSourceId ? 0 : restoredDraft?.step ?? 0);
 
   const [knowledgeName, setKnowledgeName] = useState(restoredDraft?.knowledgeName || '未命名知識圖譜');

@@ -6,6 +6,65 @@ import { request, useUnsavedChanges } from './api';
 
 const stateKey = (projectId) => `sogavkg:graph-view:${projectId}`;
 const palette = ['#185fa5', '#13734d', '#8056b3', '#a26419', '#247f8c', '#a44572'];
+const escapeXml = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character]);
+function graphNodeColor(node, metadata) {
+  const color = metadata[node.data.entity]?.color;
+  if (color) return color;
+  return String(node.style?.border || '').match(/#[0-9a-f]{3,8}\b/i)?.[0] || palette[0];
+}
+function createGraphExportSvg(nodes, edges, metadata) {
+  const nodeSizes = nodes.map((node) => ({
+    node,
+    width: node.measured?.width || node.width || Number.parseFloat(node.style?.width) || 210,
+    height: node.measured?.height || node.height || Number.parseFloat(node.style?.height) || 88,
+  }));
+  const padding = 48;
+  const headerHeight = 78;
+  const minX = Math.min(...nodeSizes.map(({ node }) => node.position.x));
+  const minY = Math.min(...nodeSizes.map(({ node }) => node.position.y));
+  const maxX = Math.max(...nodeSizes.map(({ node, width }) => node.position.x + width));
+  const maxY = Math.max(...nodeSizes.map(({ node, height }) => node.position.y + height));
+  const graphWidth = Math.max(1, maxX - minX);
+  const graphHeight = Math.max(1, maxY - minY);
+  const width = Math.ceil(graphWidth + padding * 2);
+  const sourceNames = [...new Map(Object.values(metadata).map((item) => [item.name, item])).values()];
+  const legendColumns = Math.max(1, Math.floor((width - padding * 2) / 240));
+  const legendRows = Math.ceil(sourceNames.length / legendColumns);
+  const footerHeight = Math.max(62, legendRows * 22 + 24);
+  const height = Math.ceil(graphHeight + padding * 2 + headerHeight + footerHeight);
+  const xOf = (node) => node.position.x - minX + padding;
+  const yOf = (node) => node.position.y - minY + padding + headerHeight;
+  const sizes = new Map(nodeSizes.map(({ node, width: nodeWidth, height: nodeHeight }) => [node.id, { width: nodeWidth, height: nodeHeight }]));
+  const nodeById = new Map(nodes.map((node) => [node.id, node]));
+  const sourceLegend = sourceNames.map((source, index) => {
+    const x = padding + (index % legendColumns) * 240;
+    const y = height - footerHeight + 24 + Math.floor(index / legendColumns) * 22;
+    return `<circle cx="${x}" cy="${y - 4}" r="6" fill="${escapeXml(source.color)}"/><text x="${x + 14}" y="${y}" class="legend" textLength="210" lengthAdjust="spacingAndGlyphs">${escapeXml(source.name || '來源未標示')}</text>`;
+  }).join('');
+  const edgeSvg = edges.map((edge) => {
+    const source = nodeById.get(edge.source), target = nodeById.get(edge.target);
+    if (!source || !target) return '';
+    const fromSize = sizes.get(source.id), toSize = sizes.get(target.id);
+    const x1 = xOf(source) + fromSize.width, y1 = yOf(source) + fromSize.height / 2;
+    const x2 = xOf(target), y2 = yOf(target) + toSize.height / 2;
+    const bend = Math.max(42, Math.abs(x2 - x1) * 0.45);
+    const label = edge.label ? `<text x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 8}" text-anchor="middle" class="edge-label">${escapeXml(edge.label)}</text>` : '';
+    const stroke = edge.style?.stroke || '#94a3b8';
+    const dash = edge.style?.strokeDasharray ? ' stroke-dasharray="5 4"' : '';
+    return `<path d="M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}" fill="none" stroke="${escapeXml(stroke)}" stroke-width="2"${dash} marker-end="url(#arrow)"/>${label}`;
+  }).join('');
+  const nodesSvg = nodeSizes.map(({ node, width: nodeWidth, height: nodeHeight }) => {
+    const x = xOf(node), y = yOf(node), color = graphNodeColor(node, metadata);
+    const title = String(node.data.displayName || node.data.entity || '未命名節點');
+    const titleLines = title.match(/.{1,14}/gu) || [title];
+    const titleSvg = titleLines.slice(0, 3).map((line, index) => `<text x="${x + 18}" y="${y + 31 + index * 21}" class="title">${escapeXml(line)}</text>`).join('');
+    const subY = y + Math.min(nodeHeight - 13, 38 + Math.min(titleLines.length, 3) * 18);
+    const subtitle = `${node.data.kind === 'entity' ? '資料類型' : node.data.entity || ''} · ${node.data.sourceName || '來源未標示'}`;
+    const borderRadius = node.data.kind === 'entity' ? 12 : 10;
+    return `<g><rect x="${x}" y="${y}" width="${nodeWidth}" height="${nodeHeight}" rx="${borderRadius}" fill="#ffffff" stroke="${escapeXml(color)}" stroke-width="2"/><rect x="${x}" y="${y}" width="6" height="${nodeHeight}" rx="3" fill="${escapeXml(color)}"/>${titleSvg}<text x="${x + 18}" y="${subY}" class="subtitle" textLength="${Math.max(30, nodeWidth - 32)}" lengthAdjust="spacingAndGlyphs">${escapeXml(subtitle)}</text></g>`;
+  }).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs><marker id="arrow" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><path d="M0,0 L9,3.5 L0,7 z" fill="#94a3b8"/></marker><style>text{font-family:Arial,"Noto Sans TC",sans-serif}.heading{font-size:21px;font-weight:700;fill:#172b4d}.meta{font-size:12px;fill:#64748b}.title{font-size:14px;font-weight:700;fill:#1e293b}.subtitle{font-size:10px;fill:#64748b}.edge-label{font-size:10px;fill:#475569;paint-order:stroke;stroke:#fff;stroke-width:5px;stroke-linejoin:round}.legend{font-size:11px;fill:#475569}</style></defs><rect width="100%" height="100%" fill="#f7fafb"/><text x="${padding}" y="36" class="heading">知識圖譜</text><text x="${padding}" y="58" class="meta">${nodes.length} 個節點 · ${edges.length} 條連線 · 僅包含目前已載入資料</text><g>${edgeSvg}</g><g>${nodesSvg}</g>${sourceLegend}</svg>`;
+}
 function displayNode(node) {
   return { ...node, sourcePosition: 'right', targetPosition: 'left', data: { ...node.data, label: <div><strong>{node.data.displayName || node.data.entity}</strong><div style={{ fontSize: 11, color: '#64748b' }}>{node.data.kind === 'entity' ? '資料類型' : node.data.entity} · {node.data.sourceName || '來源未標示'}</div></div> } };
 }
@@ -152,6 +211,7 @@ function LazyProjectedGraph({ projectId }) {
   const [searchEntity, setSearchEntity] = useState('');
   const [searchResults, setSearchResults] = useState([]);
   const [searchBusy, setSearchBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [searchMessage, setSearchMessage] = useState('');
   const snapshot = useRef(null);
   const expanding = useRef(new Set());
@@ -290,11 +350,48 @@ function LazyProjectedGraph({ projectId }) {
     try { sessionStorage.removeItem(stateKey(projectId)); } catch { /* Optional cache. */ }
     setReady(false); setReload((value) => value + 1);
   }
+  async function downloadGraphPng() {
+    if (exporting || !nodes.length) return;
+    setExporting(true); setStatus('正在產生圖譜 PNG…');
+    let svgUrl;
+    try {
+      const svg = createGraphExportSvg(nodes, edges, metadata);
+      svgUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+      const image = new Image();
+      await new Promise((resolve, reject) => {
+        image.onload = resolve;
+        image.onerror = () => reject(new Error('瀏覽器無法產生圖譜預覽。'));
+        image.src = svgUrl;
+      });
+      const maxPixels = 32_000_000;
+      const scale = Math.min(2, 12000 / image.width, 12000 / image.height, Math.sqrt(maxPixels / (image.width * image.height)));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.floor(image.width * scale));
+      canvas.height = Math.max(1, Math.floor(image.height * scale));
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('瀏覽器無法建立圖片畫布。');
+      context.fillStyle = '#f7fafb'; context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const png = await new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('PNG 圖片輸出失敗。')), 'image/png'));
+      const downloadUrl = URL.createObjectURL(png);
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      link.download = `knowledge-graph-${new Date().toISOString().replace(/[:.]/g, '-')}.png`;
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+      setStatus(`已下載圖譜 PNG（${nodes.length} 個節點、${edges.length} 條連線）。`);
+    } catch (cause) {
+      setStatus(`下載失敗：${cause.message || '無法產生圖譜 PNG。'}`);
+    } finally {
+      if (svgUrl) URL.revokeObjectURL(svgUrl);
+      setExporting(false);
+    }
+  }
   return <div className="graph-workspace" aria-busy={!ready} style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: 0 }}>
     <div className="graph-toolbar" style={{ padding: '12px 18px', background: '#fff', borderBottom: '1px solid #e1e7ef' }}>
       <div className="row-between"><div><strong>知識圖譜</strong><small style={{ marginLeft: 12 }}>目前載入 {nodes.length} 個節點 · {edges.length} 條連線</small></div><div className="actions">
         {[['network', '網路'], ['tree', '分層'], ['radial', '環狀']].map(([value, label]) => <button key={value} aria-pressed={activeLayout === value} className={activeLayout === value ? 'primary' : ''} onClick={() => arrange(value)}>{label}</button>)}
-        <button onClick={() => { setTableOpen(!tableOpen); if (!tableEntity) setTableEntity(nodes[0]?.data.entity || ''); }}>實例列表</button><button onClick={() => flow?.fitView({ padding: .25 })}>適合視窗</button><button onClick={reset}>重新載入</button>
+        <button onClick={() => { setTableOpen(!tableOpen); if (!tableEntity) setTableEntity(nodes[0]?.data.entity || ''); }}>實例列表</button><button onClick={() => flow?.fitView({ padding: .25 })}>適合視窗</button><button onClick={downloadGraphPng} disabled={!ready || !nodes.length || exporting}>{exporting ? '產生中…' : '下載 PNG'}</button><button onClick={reset}>重新載入</button>
       </div></div>
       <div className="row-between" style={{ marginTop: 8 }}><small role="status">{status}</small><div className="actions"><select aria-label="定位節點" value={locate} onChange={(event) => { setLocate(event.target.value); const node = nodes.find((item) => item.id === event.target.value); if (node) flow?.fitView({ nodes: [node], maxZoom: 1.3, padding: .5 }); }}><option value="">定位節點…</option>{nodes.map((node) => <option key={node.id} value={node.id}>{node.data.displayName} · {node.data.entity}</option>)}</select></div></div>
       <form onSubmit={searchGraph} className="actions" style={{ marginTop: 10, alignItems: 'center' }} aria-label="搜尋圖譜實例" aria-busy={searchBusy}>

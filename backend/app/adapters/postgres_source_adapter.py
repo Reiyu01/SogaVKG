@@ -128,6 +128,15 @@ class PostgreSQLSourceAdapter(SourceAdapter):
             cursor.execute(sql, params)
             return int(cursor.fetchone()["count"])
 
+    def group_value_counts(self, table: str, *, primary_key: str, group_column: str, filters: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        from app.adapters.sqlalchemy_core import group_value_counts, postgres_engine
+        credential_ref = self.config.get("credential_ref")
+        password = self.config.get("password") or os.getenv(credential_ref or "")
+        if not password:
+            raise ValueError("PostgreSQL source has no saved password; enter it in the source settings or configure a credential_ref environment variable")
+        engine = postgres_engine(str(self.config["host"]), int(self.config.get("port", 5432)), str(self.config["database"]), str(self.config["username"]), password)
+        return group_value_counts(engine, table, primary_key=primary_key, group_column=group_column, filters=filters)
+
     def group_count_rows(self, table: str, *, primary_key: str, group_column: str, keys: set[Any], filters: list[dict[str, Any]] | None = None) -> dict[Any, int]:
         available = self.table_columns(table)
         if primary_key not in available or group_column not in available or any(item["column"] not in available for item in (filters or [])):

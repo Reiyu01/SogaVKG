@@ -3,9 +3,15 @@ import { Link, useParams } from 'react-router-dom';
 import { Loading, Notice, PageHeader } from '../ui';
 
 const documents = {
-  'table-design': { title: '通用資料表設計 SOP', file: 'DATA_TABLE_DESIGN_SOP.md' },
-  'data-import': { title: '資料導入教學', file: 'DATA_IMPORT_TUTORIAL.md' },
+  'table-design': { title: '通用資料表設計 SOP', description: '主鍵、外鍵、欄位與資料表的通用設計方式。', file: 'DATA_TABLE_DESIGN_SOP.md' },
+  'data-import': { title: '資料導入教學', description: '從選擇來源、AI 檢查到預覽並進入 Mapping。', file: 'DATA_IMPORT_TUTORIAL.md' },
+  'auto-build-api': { title: 'Auto-build API 使用教學', description: '使用專案 API Key 導入來源、自動分析資料並發布 Mapping。', file: 'AUTO_BUILD_API_TUTORIAL.md' },
 };
+
+function headingId(value, index) {
+  const latin = value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  return `${latin || 'section'}-${index + 1}`;
+}
 
 function inline(text, keyPrefix) {
   const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
@@ -17,7 +23,7 @@ function inline(text, keyPrefix) {
     const link = piece.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
     if (link) {
       const [, label, rawHref] = link;
-      const internalDocuments = { 'DATA_TABLE_DESIGN_SOP.md': '/guide/docs/table-design', 'DATA_IMPORT_TUTORIAL.md': '/guide/docs/data-import' };
+      const internalDocuments = { 'DATA_TABLE_DESIGN_SOP.md': '/guide/docs/table-design', 'DATA_IMPORT_TUTORIAL.md': '/guide/docs/data-import', 'AUTO_BUILD_API_TUTORIAL.md': '/guide/docs/auto-build-api' };
       const href = internalDocuments[rawHref] || (/^https?:\/\//i.test(rawHref) || rawHref.startsWith('/') ? rawHref : `/docs/${rawHref}`);
       const external = /^https?:\/\//i.test(href);
       return <a key={key} href={href} target={external ? '_blank' : undefined} rel={external ? 'noreferrer' : undefined}>{label}</a>;
@@ -47,7 +53,11 @@ function Markdown({ source }) {
         continue;
       }
       const heading = line.match(/^(#{1,3})\s+(.+)$/);
-      if (heading) { result.push({ type: `h${heading[1].length}`, value: heading[2] }); index += 1; continue; }
+      if (heading) {
+        result.push({ type: `h${heading[1].length}`, value: heading[2], id: headingId(heading[2], result.length) });
+        index += 1;
+        continue;
+      }
       if (/^---+$/.test(line)) { result.push({ type: 'rule' }); index += 1; continue; }
       if (line.startsWith('>')) {
         const quote = [];
@@ -89,11 +99,17 @@ function Markdown({ source }) {
     return result;
   }, [source]);
 
-  return <article className="markdown-body">{blocks.map((block, index) => {
+  const headings = blocks.filter((block) => block.type === 'h2' || block.type === 'h3');
+  return <div className="guide-document-layout">
+    {headings.length > 1 && <nav className="guide-document-toc" aria-label="本頁章節">
+      <strong>本頁內容</strong>
+      <ul>{headings.map((heading) => <li className={heading.type === 'h3' ? 'nested' : ''} key={heading.id}><a href={`#${heading.id}`}>{heading.value}</a></li>)}</ul>
+    </nav>}
+    <article className="markdown-body guide-doc-markdown">{blocks.map((block, index) => {
     const key = `block-${index}`;
-    if (block.type === 'h1') return <h1 key={key}>{inline(block.value, key)}</h1>;
-    if (block.type === 'h2') return <h2 key={key}>{inline(block.value, key)}</h2>;
-    if (block.type === 'h3') return <h3 key={key}>{inline(block.value, key)}</h3>;
+    if (block.type === 'h1') return <h1 id={block.id} key={key}>{inline(block.value, key)}</h1>;
+    if (block.type === 'h2') return <h2 id={block.id} key={key}>{inline(block.value, key)}</h2>;
+    if (block.type === 'h3') return <h3 id={block.id} key={key}>{inline(block.value, key)}</h3>;
     if (block.type === 'p') return <p key={key}>{inline(block.value, key)}</p>;
     if (block.type === 'quote') return <blockquote key={key}>{inline(block.value, key)}</blockquote>;
     if (block.type === 'rule') return <hr key={key} />;
@@ -103,7 +119,8 @@ function Markdown({ source }) {
       return <List key={key}>{block.items.map((item, itemIndex) => <li key={`${key}-${itemIndex}`}>{inline(item, `${key}-${itemIndex}`)}</li>)}</List>;
     }
     return <div className="markdown-table-wrap" key={key}><table><thead><tr>{block.headers.map((header, cellIndex) => <th key={cellIndex}>{inline(header, `${key}-head-${cellIndex}`)}</th>)}</tr></thead><tbody>{block.rows.map((row, rowIndex) => <tr key={`${key}-row-${rowIndex}`}>{block.headers.map((_, cellIndex) => <td key={cellIndex}>{inline(row[cellIndex] || '', `${key}-${rowIndex}-${cellIndex}`)}</td>)}</tr>)}</tbody></table></div>;
-  })}</article>;
+  })}</article>
+  </div>;
 }
 
 export default function DocumentationPage() {
@@ -127,7 +144,7 @@ export default function DocumentationPage() {
 
   if (!document) return <main className="page"><Notice error={error} /><Link to="/guide">回使用教學</Link></main>;
   return <main className="page document-page">
-    <PageHeader eyebrow="User documentation" title={document.title} description="資料表設計與資料導入使用同一套主鍵和關係規則。" actions={<Link className="button" to="/guide">回使用教學</Link>} />
+    <PageHeader eyebrow="使用教學" title={document.title} description={document.description} actions={<Link className="button" to="/guide">所有教學</Link>} />
     <Notice error={error} />
     {loading ? <Loading text="載入教學文件…" /> : <Markdown source={source} />}
   </main>;

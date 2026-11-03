@@ -1173,20 +1173,47 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
     unknown_confirmations = set(body.confirmed_relation_ids) - all_candidates
     if unknown_confirmations:
         raise HTTPException(status_code=400, detail={"message": "confirmed_relation_ids 包含本次分析不存在的候選關係", "unknown_ids": sorted(unknown_confirmations)})
-    unconfirmed = [{"table": item["profile"]["table"], **relation} for item in plans
-                   for relation in item["suggestions"].get("relation_suggestions", [])
-                   if relation.get("candidate_id") not in set(body.confirmed_relation_ids)]
+    confirmed_relation_ids = set(body.confirmed_relation_ids)
+    declared_relation_candidate_ids: set[str] = set()
+    unconfirmed = []
+    invalid_confirmations = []
     for item in plans:
         candidate_by_id = {candidate["candidate_id"]: candidate for candidate in item.get("relation_candidates", [])}
+        declared_foreign_keys = item.get("profile", {}).get("declared_foreign_keys", [])
         for relation in item["suggestions"].get("relation_suggestions", []):
-            candidate = candidate_by_id.get(relation.get("candidate_id"), {})
-            if relation.get("candidate_id") in set(body.confirmed_relation_ids) and not candidate.get("target_column_is_primary_key"):
-                unconfirmed.append({"table": item["profile"]["table"], **relation,
-                    "reason": "候選目標欄位不是已確認的唯一鍵，不能安全建立 Mapping 關係。"})
+            candidate_id = relation.get("candidate_id")
+            candidate = candidate_by_id.get(candidate_id, {})
+            is_declared = any(
+                foreign_key.get("column") == candidate.get("source_column")
+                and foreign_key.get("target_table") == candidate.get("target_table")
+                and foreign_key.get("target_column") == candidate.get("target_column")
+                for foreign_key in declared_foreign_keys
+            )
+            if is_declared:
+                # Database-declared FKs are authoritative and are added from
+                # adapter schema below; they should not require an AI review.
+                declared_relation_candidate_ids.add(candidate_id)
+                continue
+            if not candidate.get("target_column_is_primary_key"):
+                # A non-unique target cannot become a safe Mapping relation.
+                # Keep it as advisory data in the plan, but do not block an
+                # otherwise valid build. Explicitly trying to confirm it is an
+                # input error with a useful explanation.
+                if candidate_id in confirmed_relation_ids:
+                    invalid_confirmations.append({"table": item["profile"]["table"], **relation,
+                        "reason": "目標欄位不是已確認的唯一鍵，不能建立 Mapping 關係。"})
+                continue
+            if candidate_id not in confirmed_relation_ids:
+                unconfirmed.append({"table": item["profile"]["table"], **relation})
+    if invalid_confirmations:
+        raise HTTPException(status_code=400, detail={
+            "message": "部分 confirmed_relation_ids 指向非唯一目標欄位，不能建立關係",
+            "invalid_relations": invalid_confirmations,
+        })
     if unconfirmed:
         return {"status": "review_required", "project_id": project_id, "sources": source_results, "tables": public_plans,
                 "relations_for_review": unconfirmed,
-                "notice": "AI 推測到可能的跨表關係，但樣本重疊不代表確定關係。請確認後，將確認的 candidate_id 放入 confirmed_relation_ids 再呼叫；尚未寫入 Mapping。"}
+                "notice": "AI 推測到可能且目標欄位為唯一鍵的跨表關係。請確認後，將選定的 candidate_id 放入 confirmed_relation_ids 再呼叫；資料庫已宣告的外鍵會自動建立，非唯一目標欄位的候選只供參考。尚未寫入 Mapping。"}
 
     existing_mappings = get_mapping_service(project_id).list_mappings()
     entity_for_ref: dict[str, str] = {}
@@ -1231,6 +1258,22 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
         table_schema = next((value for value in schema.get("tables", []) if value.get("name") == item["profile"]["table"]), {})
         for foreign_key in table_schema.get("foreign_keys", []):
             target_entity = source_table_entity.get((source["id"], foreign_key.get("target_table")))
+            if not target_entity:
+                # A caller may register the same physical database again under
+                # a new source profile ID. In that case its declared FK still
+                # targets a table that is already mapped under the old source
+                # ID. Resolve the exact FK candidate discovered against the
+                # existing project Mapping instead of requiring profile IDs
+                # to be identical.
+                mapped_candidate = next((candidate for candidate in item.get("relation_candidates", [])
+                    if candidate.get("source_column") == foreign_key.get("column")
+                    and candidate.get("target_table") == foreign_key.get("target_table")
+                    and candidate.get("target_column") == foreign_key.get("target_column")
+                    and candidate.get("target_mapping_exists")
+                    and candidate.get("target_entity")
+                    and candidate.get("target_column_is_primary_key")), None)
+                if mapped_candidate:
+                    target_entity = mapped_candidate["target_entity"]
             if not target_entity or not foreign_key.get("column") or not foreign_key.get("target_column"):
                 continue
             relation_name = f"{foreign_key['column']}_to_{target_entity}".replace(" ", "_")
@@ -1238,7 +1281,7 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
                 "ingestion": {"foreign_key": foreign_key["column"], "target_key": foreign_key["target_column"]},
                 "target": {"entity": target_entity}, "display": {"property": ""}}
         for relation in suggestion.get("relation_suggestions", []):
-            if relation.get("candidate_id") not in body.confirmed_relation_ids:
+            if relation.get("candidate_id") not in confirmed_relation_ids or relation.get("candidate_id") in declared_relation_candidate_ids:
                 continue
             candidate = next((value for value in item.get("relation_candidates", []) if value["candidate_id"] == relation["candidate_id"]), None)
             if not candidate:

@@ -79,6 +79,23 @@ class SourceAdapter(ABC):
         rows = [row for row in rows if row.get(primary_key) is not None and str(row[primary_key]).strip()]
         return sum(1 for row in rows if all(_matches_source_filter(row.get(item["column"]), item["operator"], item.get("value")) for item in (filters or [])))
 
+    def group_value_counts(self, table: str, *, primary_key: str, group_column: str, filters: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        """Exact fallback grouping for non-SQL sources; SQL adapters push this down."""
+        available = self.table_columns(table)
+        requested = {primary_key, group_column} | {item["column"] for item in (filters or [])}
+        if not requested <= available:
+            raise ValueError(f"Unknown grouped count column(s): {sorted(requested - available)}")
+        counts: dict[Any, int] = {}
+        for row in self.read_rows(table):
+            key = row.get(primary_key)
+            if key is None or not str(key).strip():
+                continue
+            if not all(_matches_source_filter(row.get(item["column"]), item["operator"], item.get("value")) for item in (filters or [])):
+                continue
+            value = row.get(group_column)
+            counts[value] = counts.get(value, 0) + 1
+        return [{"value": value, "count": count} for value, count in sorted(counts.items(), key=lambda item: (-item[1], str(item[0])))]
+
     def group_count_rows(self, table: str, *, primary_key: str, group_column: str, keys: set[Any], filters: list[dict[str, Any]] | None = None) -> dict[Any, int]:
         """Count valid records by a relation key; SQL adapters should push this down."""
         if not keys:
@@ -216,6 +233,10 @@ class SQLiteSourceAdapter(SourceAdapter):
         sql = f"SELECT COUNT(*) FROM {quote_identifier(table)} WHERE {' AND '.join(clauses)}"
         with self._connection() as connection:
             return int(connection.execute(sql, params).fetchone()[0])
+
+    def group_value_counts(self, table: str, *, primary_key: str, group_column: str, filters: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        from app.adapters.sqlalchemy_core import group_value_counts, sqlite_engine
+        return group_value_counts(sqlite_engine(str(self.path)), table, primary_key=primary_key, group_column=group_column, filters=filters)
 
     def group_count_rows(self, table: str, *, primary_key: str, group_column: str, keys: set[Any], filters: list[dict[str, Any]] | None = None) -> dict[Any, int]:
         available = self.table_columns(table)
@@ -404,6 +425,13 @@ class TransformingSourceAdapter(SourceAdapter):
         if not affected:
             return self.adapter.count_rows(table, primary_key=primary_key, filters=filters, key_column=key_column, keys=keys)
         return SourceAdapter.count_rows(self, table, primary_key=primary_key, filters=filters, key_column=key_column, keys=keys)
+
+    def group_value_counts(self, table: str, *, primary_key: str, group_column: str, filters: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        transformed_columns = {item.get("column") for item in self.transformations.get(table, [])}
+        requested = {primary_key, group_column} | {item["column"] for item in (filters or [])}
+        if transformed_columns & requested:
+            return SourceAdapter.group_value_counts(self, table, primary_key=primary_key, group_column=group_column, filters=filters)
+        return self.adapter.group_value_counts(table, primary_key=primary_key, group_column=group_column, filters=filters)
 
     def find_rows(self, table: str, column: str | None = None, value: Any = None, limit: int = 300, *, columns: set[str] | None = None) -> list[dict[str, Any]]:
         rules = self.transformations.get(table, [])

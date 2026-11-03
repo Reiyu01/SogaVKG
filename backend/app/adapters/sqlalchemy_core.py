@@ -89,3 +89,31 @@ def count_rows(engine: Engine, table_name: str, *, primary_key: str, filters: li
         statement = statement.where(*(_filter_expression(table.c[item["column"]], item["operator"], item.get("value")) for item in filters))
     with engine.connect() as connection:
         return int(connection.execute(statement).scalar_one())
+
+
+def group_value_counts(
+    engine: Engine,
+    table_name: str,
+    *,
+    primary_key: str,
+    group_column: str,
+    filters: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Return exact per-value counts using source-side SQL aggregation."""
+    table = _table(engine, table_name)
+    requested = {primary_key, group_column} | {item["column"] for item in (filters or [])}
+    if not requested <= set(table.c.keys()):
+        raise ValueError("Invalid grouped count table or Mapping column")
+    statement = select(
+        table.c[group_column].label("value"),
+        func.count().label("count"),
+    ).where(table.c[primary_key].is_not(None))
+    statement = statement.where(func.trim(cast(table.c[primary_key], String)) != "")
+    if filters:
+        statement = statement.where(*(
+            _filter_expression(table.c[item["column"]], item["operator"], item.get("value"))
+            for item in filters
+        ))
+    statement = statement.group_by(table.c[group_column]).order_by(func.count().desc())
+    with engine.connect() as connection:
+        return [{"value": row["value"], "count": int(row["count"])} for row in connection.execute(statement).mappings()]

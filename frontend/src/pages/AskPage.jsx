@@ -36,26 +36,42 @@ function compactResponse(response) {
   return {
     ...response,
     reply: String(response.reply || '').slice(0, 5000),
-    result: result ? { ...result, data: Array.isArray(result.data) ? result.data.slice(0, 20) : result.data } : result,
+    result: result ? { ...result, data: Array.isArray(result.data) ? result.data.slice(0, 20) : result.data,
+      display_truncated: Array.isArray(result.data) && result.data.length > 20 } : result,
+    verified_aggregations: Array.isArray(response.verified_aggregations) ? response.verified_aggregations.map((item) => ({
+      ...item, data: Array.isArray(item.data) ? item.data.slice(0, 50) : item.data,
+      display_truncated: Array.isArray(item.data) && item.data.length > 50,
+    })) : response.verified_aggregations,
     adaptive_summaries: Array.isArray(response.adaptive_summaries) ? response.adaptive_summaries.slice(0, 20) : [],
     translated_query: response.translated_query ? { tool_calls: (response.translated_query.tool_calls || []).slice(0, 20) } : undefined,
   };
 }
 function Answer({ item }) {
-  if (item.loading) return <><Loading text={item.activity || 'AI 正在查詢資料…'} />{item.trace?.length > 0 && <ol className="step-list">{item.trace.map((step, index) => <li key={index}><span className="step-number">{step.error ? '!' : step.done ? '✓' : '…'}</span><div><strong>{step.entity || step.tool}</strong><div className="muted">{step.source || '正在選擇資料來源'}{step.done ? ` · ${step.count ?? 0} 筆` : ''}</div>{step.error && <small>{step.error}</small>}</div></li>)}</ol>}</>;
+  if (item.loading) return <><Loading text={item.activity || 'AI 正在查詢資料…'} />{item.trace?.length > 0 && <ol className="step-list">{item.trace.map((step, index) => <li key={index}><span className="step-number">{step.error ? '!' : step.done ? '✓' : '…'}</span><div><strong>{step.entity || step.tool}</strong><div className="muted">{step.source || '正在選擇資料來源'}{step.done ? ` · ${step.count ?? 0} 筆${step.hasMore ? ' · 還有後續資料' : step.complete ? ' · 本次結果完整' : ''}` : ''}</div>{step.error && <small>{step.error}</small>}</div></li>)}</ol>}</>;
   const data = item.response;
   const rows = data?.result?.data || [];
   const aggregation = data?.result?.aggregation;
   const fields = [...new Set(rows.flatMap((row) => Object.keys(row)))];
   const partial = (!data?.success || item.error) && !!data?.result;
   const status = item.cancelled ? '已停止等待' : partial ? '部分結果' : item.error || data?.success === false ? '執行失敗' : data?.type === 'chat' ? '一般回答' : aggregation?.operation === 'row_count' ? '精確計數' : aggregation?.operation === 'group_count' ? '關聯筆數統計' : rows.length ? '查詢結果' : '查無符合資料';
+  const returnedCount = Number.isFinite(data?.result?.count) ? data.result.count : rows.length;
+  const resultLabel = data?.result?.display_truncated
+    ? `顯示前 ${rows.length} 筆，共 ${returnedCount} 筆（聊天記憶僅保留前 20 筆）`
+    : data?.result?.has_more
+      ? `目前顯示 ${rows.length} 筆，還有後續資料`
+      : data?.result?.offset > 0
+        ? `目前頁面 ${rows.length} 筆（從第 ${data.result.offset + 1} 筆開始）`
+        : data?.result?.complete
+          ? `符合條件的完整結果 ${rows.length} 筆`
+          : `目前結果 ${rows.length} 筆`;
   return <>
     <Badge tone={item.error || partial || data?.success === false ? 'warning' : 'good'}>{status}</Badge>
     {(item.error || data?.error) && <p role="alert" style={{ color: '#b42318', marginTop: 12 }}>{item.error || data.error}</p>}
     {data?.reply && <Markdown source={data.reply} className="chat-answer-markdown markdown-body" />}
     {data?.notice && <p className="muted">{data.notice}</p>}
     {partial && <p className="muted">以下為最後成功步驟的資料，可能尚未回答原始問題。</p>}
-    {data?.result && (aggregation?.operation === 'row_count' ? <div className="card metric" style={{ marginTop: 14 }}><span>{aggregation.exact ? '符合條件的資料總筆數（精確）' : '符合條件的資料筆數'}</span><strong>{aggregation.value}</strong></div> : <><small>{aggregation?.operation === 'group_count' ? `已統計 ${data.result.count ?? rows.length} 筆來源資料` : `目前結果 ${data.result.count ?? rows.length} 筆`}</small>{rows.length ? <div className="table-scroll" style={{ marginTop: 10 }}><table><thead><tr>{fields.map((field) => <th key={field}>{field === 'related_count' ? '關聯資料筆數' : field}</th>)}</tr></thead><tbody>{rows.map((row, i) => <tr key={i}>{fields.map((field) => <td key={field}>{cellText(row[field])}</td>)}</tr>)}</tbody></table></div> : <p className="muted">此步驟沒有符合的資料，可確認搜尋名稱或調整條件。</p>}</>)}
+    {data?.result && (aggregation?.operation === 'row_count' ? <div className="card metric" style={{ marginTop: 14 }}><span>{aggregation.exact ? '符合條件的資料總筆數（精確）' : '符合條件的資料筆數'}</span><strong>{aggregation.value}</strong></div> : <><small>{aggregation?.operation === 'group_count' ? `精確分組統計 · 共 ${aggregation.total_record_count ?? data.result.count ?? rows.length} 筆來源資料` : resultLabel}</small>{rows.length ? <div className="table-scroll" style={{ marginTop: 10 }}><table><thead><tr>{fields.map((field) => <th key={field}>{field === 'related_count' ? '關聯資料筆數' : field === 'value' && aggregation?.operation === 'group_count' ? aggregation.group_by : field === 'count' && aggregation?.operation === 'group_count' ? '筆數' : field}</th>)}</tr></thead><tbody>{rows.map((row, i) => <tr key={i}>{fields.map((field) => <td key={field}>{cellText(row[field])}</td>)}</tr>)}</tbody></table></div> : <p className="muted">此步驟沒有符合的資料，可確認搜尋名稱或調整條件。</p>}</>)}
+    {data?.verified_aggregations?.filter((item) => item.aggregation?.operation === 'group_count' && !(aggregation?.operation === 'group_count' && data.result?.entity === item.entity && aggregation.group_by === item.aggregation.group_by)).map((item, index) => <section className="card" style={{ marginTop: 14 }} key={`${item.entity}-${item.aggregation.group_by}-${index}`}><strong>系統精確分組統計 · {item.entity} · {item.aggregation.group_by}</strong><small style={{ display: 'block', marginTop: 5 }}>共統計 {item.aggregation.total_record_count} 筆有效資料{item.display_truncated ? `；以下顯示前 ${item.data.length} 個分組` : ''}</small><div className="table-scroll" style={{ marginTop: 10 }}><table><thead><tr><th>{item.aggregation.group_by}</th><th>筆數</th></tr></thead><tbody>{(item.data || []).map((group, groupIndex) => <tr key={`${String(group.value)}-${groupIndex}`}><td>{cellText(group.value)}</td><td>{group.count}</td></tr>)}</tbody></table></div></section>)}
     {data?.adaptive_summaries?.length > 0 && <details style={{ marginTop: 16 }}><summary>工具查詢紀錄 · {data.adaptive_summaries.length} 次</summary><ol className="step-list">{data.adaptive_summaries.map((step, index) => <li key={step.step_id || index}><span className="step-number">{step.error ? '!' : '✓'}</span><div><strong>{step.entity || step.tool}</strong><div className="muted">{step.source || '來源未提供'} · {step.operation === 'count' ? `精確計數 ${step.result_count} 筆` : `${step.result_count ?? 0} 筆`}</div>{step.error && <small>{step.error}</small>}</div></li>)}</ol></details>}
     {data?.translated_query && <details style={{ marginTop: 12 }}><summary>技術細節</summary><pre>{JSON.stringify(data.translated_query, null, 2)}</pre></details>}
   </>;
@@ -109,7 +125,7 @@ export default function AskPage({ projectId }) {
             if (item.id !== id) return item;
             const trace = [...(item.trace || [])];
             const pending = [...trace].reverse().find((step) => !step.done);
-            if (pending) Object.assign(pending, { done: true, source: event.source, count: event.count, error: event.error });
+            if (pending) Object.assign(pending, { done: true, source: event.source, count: event.count, hasMore: event.has_more, complete: event.complete, error: event.error });
             return { ...item, activity: 'AI 正在整理查詢結果…', trace };
           }));
         } else if (event.type === 'complete') finalResponse = event.response;
@@ -127,9 +143,10 @@ export default function AskPage({ projectId }) {
         if (done) break;
       }
       if (finalResponse) {
-        const turns = [...previousTurns, { question: text, response: compactResponse(finalResponse) }].slice(-12);
-        try { sessionStorage.setItem(memoryKey(projectId), JSON.stringify(turns)); } catch { /* Browser storage can be disabled or full. */ }
-        setMessages(turnsToMessages(turns));
+        const displayTurns = [...previousTurns, { question: text, response: finalResponse }].slice(-12);
+        const memoryTurns = [...previousTurns, { question: text, response: compactResponse(finalResponse) }].slice(-12);
+        try { sessionStorage.setItem(memoryKey(projectId), JSON.stringify(memoryTurns)); } catch { /* Browser storage can be disabled or full. */ }
+        setMessages(turnsToMessages(displayTurns));
       }
       else if (!current.signal.aborted) throw new Error('查詢串流提前結束，沒有收到完成結果。');
     } catch (error) {

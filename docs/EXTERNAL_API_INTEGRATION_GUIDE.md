@@ -33,7 +33,7 @@ export BASE_URL="https://vkg.example.com"
 export PROJECT_ID="替換成專案ID"
 ```
 
-Project ID 可由已登入帳號呼叫 `GET /builder/projects` 取得；專案成員通常也可從 SogaVKG 專案網址或專案資訊中找到 ID。
+Project ID 可由已登入帳號呼叫 `GET /builder/projects` 取得；專案成員通常也可從 SogaVKG 專案網址或專案資訊中找到 ID。若使用網頁左側的「API 整合」，在頁面選好專案後，畫面產生的呼叫網址會自動帶入該 Project ID，不需要自行查找或替換。
 
 ## 3. 登入並建立 API Key
 
@@ -186,33 +186,132 @@ print(result.get("result", {}))
 
 ## 7. 使用 API 導入並自動建立 Mapping
 
-在 API Key 管理畫面建立含 `ingestion:write` 的 Key。這個端點使用與網頁「資料導入」相同的 AI 分析規則：參考本次資料表與專案既有 Mapping，建議欄位語意、主鍵與可能關係。請求不傳 `include_samples` 或設為 `false` 時，樣本不會送給模型；只有在資料負責人允許時才設成 `true`。
+在「API 整合」頁建立含 `ingestion:write` 權限的 API Key。Auto-build 會檢查指定資料表、參照專案已存在的 Mapping，提出欄位／主鍵／關係建議；符合發布條件後才儲存 Mapping 並建立版本。它不會修改外部資料表，也不會替資料庫新增欄位。
 
-以下以 PostgreSQL 為例。密碼由執行 curl 的伺服器環境變數提供，不要把真實密碼寫進命令或文件：
+### 7.1 網址與請求格式
+
+```text
+POST {BASE_URL}/api/v1/projects/{PROJECT_ID}/auto-build
+Authorization: Bearer <API_KEY>
+Content-Type: application/json
+```
+
+Body 最外層格式：
+
+```json
+{
+  "sources": [
+    {
+      "ref": "本次請求中的來源代號",
+      "source_id": "既有來源 ID（可省略）",
+      "tables": ["本次要處理的資料表"]
+    }
+  ],
+  "include_samples": false,
+  "confirmed_relation_ids": []
+}
+```
+
+### 7.2 參數說明
+
+| 參數 | 位置 | 必要性 | 意義與限制 |
+|---|---|---:|---|
+| `PROJECT_ID` | URL | 必填 | 要建立 Mapping 的專案。API Key 也必須綁定這個專案並有 `ingestion:write` 權限。API 整合頁選好專案後，頁面範例會自動帶入此 ID。 |
+| `sources` | Body | 必填 | 本次要處理的來源清單，至少 1 個，最多 20 個來源；一次最多處理 20 張表。 |
+| `sources[].ref` | Body | 必填 | 本次請求內來源的識別代號，需唯一，長度 1–80 字元。用來把回應中的分析結果對回請求來源；不是 Source ID 或 Project ID。 |
+| `sources[].source_id` | Body | 選填 | SogaVKG 已保存的來源設定 ID。來源必須屬於 URL 指定的專案且已啟用。提供後重用儲存的連線與憑證；`name`、`source_type`、`config` 不需要再傳。 |
+| `sources[].name` | Body | 新來源必填 | 在 SogaVKG 來源清單中顯示的名稱，最多 120 字元。只在未提供 `source_id` 時使用。 |
+| `sources[].source_type` | Body | 新來源必填 | `postgresql`、`sqlite`、`google_sheets` 或 `uploaded_file`。未提供既有 `source_id` 時必填。 |
+| `sources[].config` | Body | 新連線必填 | 來源連線設定。依來源類型提供；密碼或 Service Account 憑證會使用平台的加密憑證儲存。 |
+| `sources[].tables` | Body | 必填 | 此來源本次要分析的資料表名稱清單，至少 1 張。PostgreSQL／SQLite 填資料表名；Google 試算表填工作表名稱；XLSX 填工作表名稱；CSV／TSV 填檔名（不含副檔名）。 |
+| `sources[].filename` | Body | 上傳檔必填 | 上傳檔案原始檔名，副檔名支援 `.csv`、`.tsv`、`.xlsx`。 |
+| `sources[].file_base64` | Body | 上傳檔必填 | 檔案原始 bytes 的標準 Base64 字串。單檔最多 20 MB；單次請求上傳檔合計最多 50 MB。不要先 Base64 編碼已編碼的文字。 |
+| `include_samples` | Body | 選填，預設 `false` | `false` 時不把樣本值交給 LLM，回應也會省略樣本值與預覽；`true` 時會把少量樣本提供給 LLM，回應可能包含樣本欄位。請先確認資料負責人允許傳送樣本。系統仍會在後端使用有限樣本做關聯比對。 |
+| `confirmed_relation_ids` | Body | 選填，預設 `[]` | 對先前回應中 `relations_for_review` 的關係表示確認，放入對應 `candidate_id` 後重試。只確認目標唯一鍵正確且業務語意成立的關係。最多 100 個 ID。資料庫已宣告的外鍵會自動建立，不需放入此清單。 |
+
+PostgreSQL `config`：`host`、`database`、`username` 必填，`port` 通常為 `5432`；另提供 `password` 或伺服器環境變數名稱 `credential_ref`。SQLite 使用 `{"path":"後端可讀取的資料庫檔案路徑"}`。Google 試算表使用 `spreadsheet_id`，並提供 `service_account_json` 或 `credential_ref`；可用 `credential_source_id` 共用同專案已保存的 Google 憑證來源。上傳檔使用 `source_type: "uploaded_file"`、`filename`、`file_base64`，不需要 `config`。
+
+**不要在文件、shell history 或版本庫中放真實密碼與 API Key。** 以下範例以互動輸入方式取得 PostgreSQL 密碼。
+
+### 7.3 範例 A：直接提供新的 PostgreSQL 連線
 
 ```bash
-export PGHOST="db.example.internal"
 read -rsp "PostgreSQL password: " PG_PASSWORD
 echo
 
 curl -sS -X POST "$BASE_URL/api/v1/projects/$PROJECT_ID/auto-build" \
   -H "Authorization: Bearer $SOGAVKG_API_KEY" \
   -H "Content-Type: application/json" \
-  -d "{\"include_samples\":false,\"sources\":[{\"ref\":\"lab-db\",\"name\":\"實驗室資料庫\",\"source_type\":\"postgresql\",\"config\":{\"host\":\"$PGHOST\",\"port\":5432,\"database\":\"lab\",\"username\":\"vkg_app\",\"password\":\"$PG_PASSWORD\"},\"tables\":[\"assets\",\"maintenance_tickets\"]}]}"
+  -d "{\"include_samples\":false,\"sources\":[{\"ref\":\"lab-db\",\"name\":\"實驗室資料庫\",\"source_type\":\"postgresql\",\"config\":{\"host\":\"db.example.internal\",\"port\":5432,\"database\":\"lab\",\"username\":\"vkg_app\",\"password\":\"$PG_PASSWORD\"},\"tables\":[\"assets\",\"maintenance_tickets\"]}]}"
 
 unset PG_PASSWORD
 ```
 
-每個來源項目提供唯一 `ref`、來源類型與連線設定，再列出本次要處理的 `tables`。支援 PostgreSQL、SQLite、Google 試算表；CSV、TSV、XLSX 可透過 `filename` 與 `file_base64` 送入，單檔上限 20 MB。新來源的密碼或 Google 憑證會走與網頁相同的加密保存流程；之後重試可用回應內 `source_id` 指向已儲存來源，不必重傳秘密。
+省略 `source_id` 代表這次建立一筆新的 SogaVKG 來源設定；回應 `sources[]` 會附上建立後的 ID。不要在使用者修正資料後重送整份連線設定，否則會新增另一筆來源並產生不同的關係候選 ID。
 
-API 依資料檢查結果回傳下列狀態：
+### 7.4 範例 B：使用已保存的來源，僅建置新增的一張表
 
-- `ai_unavailable`：模型服務未設定或未成功分析。這次不會發布；檢查 SogaVKG 模型連線後，使用回傳的來源 ID 重試。
-- `changes_required`：沒有可確認的穩定主鍵。回應含 AI 建議及 `source_id`；請先在來源補上並保存唯一 ID，再以該來源 ID 重試。新上傳檔案則重新上傳修改後版本。
-- `review_required`：AI 找到可能的跨表關係。檢查 `relations_for_review` 的來源欄、目標欄和證據；確認後將選定的 `candidate_id` 放入 `confirmed_relation_ids` 重試。樣本重疊本身不會自動寫成關係。
-- `published`：Mapping 通過驗證並建立 Mapping 版本。資料仍由圖譜的現有來源 Adapter 讀取，不會複製進另一個圖資料庫。資料庫明確宣告的外鍵可自動形成 Mapping 關係；推測關係需先確認，而且目標欄必須是已確認的唯一鍵。
+`source_id` 是 SogaVKG 來源設定 ID，不是資料庫名稱或 Project ID。可在「API 整合」頁選好專案後查看，或由登入網站呼叫 `GET /builder/sources?project_id={PROJECT_ID}`。如果既有 Mapping 只需新增第三張表，就只列第三張表，不要把已發布的舊表再放回 `tables`：
 
-當模型建議補主鍵時，端點不會建立半完成 Mapping。修正來源後重試才會進入發布；端點也不會替使用者回寫 Google 試算表或外部資料庫。
+```bash
+curl -sS -X POST "$BASE_URL/api/v1/projects/$PROJECT_ID/auto-build" \
+  -H "Authorization: Bearer $SOGAVKG_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"sources":[{"ref":"inspection-table","source_id":"SOURCE_ID","tables":["demo_inspections"]}],"include_samples":false}'
+```
+
+新表若引用既有 Mapping，分析會參照專案中既有 Entity／欄位／關係資訊，並計算關係候選。LLM 收到的是選取表格剖析、既有 Mapping 摘要與候選證據，不會直接讀取整張圖譜或任意執行 SQL。關聯探索可能讀取既有 Mapping 對應來源的有限投影資料；資料庫宣告的外鍵優先自動建立。`include_samples: true` 才會把樣本值傳給 LLM。
+
+### 7.5 範例 C：處理待確認關係並重試
+
+如果回傳 `review_required`，檢查 `relations_for_review`。例如回應列出：
+
+```json
+{
+  "status": "review_required",
+  "sources": [{"ref": "inspection-table", "source_id": "SOURCE_ID"}],
+  "relations_for_review": [
+    {"table": "demo_inspections", "candidate_id": "CANDIDATE_ID", "decision": "review", "cardinality": "many_to_one", "confidence": "high", "reason": "候選關係的判斷依據"}
+  ]
+}
+```
+
+`relations_for_review` 提供待確認 ID 與理由；到同一張表的 `tables[].relation_candidates` 找出相同 `candidate_id`，查看 `source_column`、`target_table`、`target_column` 和鍵唯一性。確認這是正確且目標欄為唯一鍵的業務關係後，把 `candidate_id` 放進頂層 `confirmed_relation_ids`，並使用原回應的 `source_id` 重試：
+
+```bash
+curl -sS -X POST "$BASE_URL/api/v1/projects/$PROJECT_ID/auto-build" \
+  -H "Authorization: Bearer $SOGAVKG_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"sources":[{"ref":"inspection-table","source_id":"SOURCE_ID","tables":["demo_inspections"]}],"confirmed_relation_ids":["CANDIDATE_ID"],"include_samples":false}'
+```
+
+`source_id` 讓重試沿用相同來源設定，候選關係才可對回先前分析。每次重新直接傳連線設定會建立新來源 ID；候選 ID 也會變更。不要確認指向非唯一欄位的關係。若是資料庫已宣告外鍵，不需手動確認；若重試仍要求確認，請檢查部署的後端版本。
+
+### 7.6 範例 D：上傳 CSV／XLSX
+
+把檔案先編成標準 Base64，再放入 `file_base64`。例如 Linux/macOS 可用 `base64 -w 0`（macOS 可改 `base64 < file.csv | tr -d '\\n'`）：
+
+```bash
+FILE_BASE64="$(base64 -w 0 inspections.csv)"
+curl -sS -X POST "$BASE_URL/api/v1/projects/$PROJECT_ID/auto-build" \
+  -H "Authorization: Bearer $SOGAVKG_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d "{\"sources\":[{\"ref\":\"inspection-upload\",\"name\":\"檢驗記錄\",\"source_type\":\"uploaded_file\",\"filename\":\"inspections.csv\",\"file_base64\":\"$FILE_BASE64\",\"tables\":[\"inspections\"]}],\"include_samples\":false}"
+unset FILE_BASE64
+```
+
+XLSX 的 `tables` 填工作表名稱；CSV／TSV 的表名填檔名（不含副檔名）。如果來源需要修改後重試，使用回應中對應資料表的 `source_id`；如果檔案內容已修改，請重新上傳新版本。
+
+### 7.7 回應狀態與後續動作
+
+| `status` | 代表什麼 | 後續處理 |
+|---|---|---|
+| `ai_unavailable` | AI 未成功分析；本次沒有發布 Mapping。來源可能已先保存。 | 檢查模型服務；若回應有 `source_id`，使用它重試，避免重複建立來源。 |
+| `changes_required` | 至少一張表缺少可確認的穩定主鍵；Mapping 未發布。 | 按 `required_changes` 修改原始資料。完成修改後用回應的 `source_id` 重試；若是上傳檔，重新上傳修改後版本。 |
+| `review_required` | 有目標為唯一鍵、尚未確認的推測關係；Mapping 未發布。 | 檢查 `relations_for_review`，只確認語意正確的關係，再把其 `candidate_id` 放入 `confirmed_relation_ids` 重試。資料庫宣告外鍵自動處理，非唯一目標候選只供參考、不阻擋發布。 |
+| `published` | Mapping 已驗證、儲存並建立 Mapping 版本。 | 查看 `entities`、`mapping_version`、`job_id`；前往專案圖譜確認節點和關係。 |
+
+成功回應頂層會有 `status: "published"`、`project_id`、`sources`、`entities`、`mapping_version`、`job_id` 和 `notice`。`sources` 內的 `source_id` 是 SogaVKG 來源設定 ID；`entities` 是本次建立的語意資料類型。Mapping 發布後，圖譜仍透過原始來源 Adapter 讀取資料，不會複製整份資料至圖資料庫。
 
 常用回應欄位：
 

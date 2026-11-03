@@ -387,6 +387,34 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         )
         return len(rows)
 
+    def group_value_counts(self, table: str, *, primary_key: str, group_column: str, filters: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        query_started = time.perf_counter()
+        requested = {primary_key, group_column} | {item["column"] for item in (filters or [])}
+        available = set(self._load_headers(table))
+        if not requested <= available:
+            raise ValueError(f"Unknown grouped count column(s): {sorted(requested - available)}")
+        last_row = len(self._excel_tables[table][1]) + 1 if self._excel_file else self._worksheet(table).row_count
+        rows, metrics = self._read_projected_rows(table, requested, 2, last_row)
+        counts: Counter = Counter()
+        for row in rows:
+            key = row.get(primary_key)
+            if key is None or not str(key).strip():
+                continue
+            if not all(_matches_source_filter(row.get(item["column"]), item["operator"], item.get("value")) for item in (filters or [])):
+                continue
+            counts[row.get(group_column)] += 1
+        result = [{"value": value, "count": count} for value, count in counts.most_common()]
+        self.last_query_metrics = {
+            **metrics, "table": table, "filters": len(filters or []), "rows_returned": len(result),
+            "matched_count": sum(counts.values()), "operation": "group_count",
+            "duration_ms": round((time.perf_counter() - query_started) * 1000),
+        }
+        logger.info(
+            "Google Sheets group count worksheet=%s columns=%d rows_read=%d cells_read=%d cache_hit=%s requests=%d duration_ms=%d",
+            table, len(requested), metrics["rows_read"], metrics["cells_read"], metrics["cache_hit"], metrics["read_requests"], self.last_query_metrics["duration_ms"],
+        )
+        return result
+
     def _load_table(self, table: str) -> tuple[list[str], list[dict[str, Any]]]:
         if table in self._tables:
             return self._tables[table]

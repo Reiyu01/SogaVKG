@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Badge, Empty, Loading, Notice, PageHeader } from '../ui';
 import { request, useResource } from '../api';
 import { apiUrl } from '../config';
@@ -11,6 +11,7 @@ export default function ProjectApiKeysPage() {
   const project = (projects.data?.projects || []).find((item) => item.id === requestedProjectId) || projects.data?.projects?.[0];
   const projectId = project?.id || '';
   const resource = useResource(projectId ? `/auth/projects/${encodeURIComponent(projectId)}/api-keys` : '/auth/me');
+  const sourceProfiles = useResource(projectId ? `/builder/sources?project_id=${encodeURIComponent(projectId)}` : '/auth/me');
   const [name, setName] = useState('');
   const [expiresInDays, setExpiresInDays] = useState('90');
   const [scopes, setScopes] = useState(['query:ai']);
@@ -53,9 +54,10 @@ export default function ProjectApiKeysPage() {
 
   const endpoint = new URL(apiUrl(`/api/v1/projects/${encodeURIComponent(projectId)}/query`), window.location.origin).toString();
   const autoBuildEndpoint = new URL(apiUrl(`/api/v1/projects/${encodeURIComponent(projectId)}/auto-build`), window.location.origin).toString();
+  const savedSources = sourceProfiles.data?.sources || [];
   return <div className="page">
     <PageHeader eyebrow="API integration" title="外部系統 API" description="為外部系統建立專案限定的 API Key，並逐一授予所需權限。Key 只會在建立時顯示一次。" />
-    <Notice error={error || projects.error || resource.error} onRetry={projects.error ? projects.reload : resource.error ? resource.reload : undefined} />
+    <Notice error={error || projects.error || resource.error || sourceProfiles.error} onRetry={projects.error ? projects.reload : resource.error ? resource.reload : sourceProfiles.error ? sourceProfiles.reload : undefined} />
     <Notice>{notice}</Notice>
     <section className="card" style={{ marginBottom: 20 }}>
       <label>選擇專案<select aria-label="選擇 API Key 專案" disabled={projects.loading || !projectId} value={projectId} onChange={(event) => { setRevealedKey(''); setNotice(''); setError(''); setSearchParams({ project_id: event.target.value }); }}>
@@ -100,7 +102,11 @@ export default function ProjectApiKeysPage() {
       <h2>呼叫方式</h2>
       <p className="muted">使用 HTTPS 發送 POST。請勿把 Key 放在 URL、前端程式碼或日誌中。</p>
       <pre style={{ overflowX: 'auto', padding: 16, background: '#f5f7fa', borderRadius: 8 }}><code>{`curl -X POST '${endpoint}' \\\n  -H 'Authorization: Bearer $SOGAVKG_API_KEY' \\\n  -H 'Content-Type: application/json' \\\n  -d '{"question":"有哪些尚未完成的維護工單？"}'`}</code></pre>
-      {scopes.includes('ingestion:write') && <><h3 style={{ marginTop: 24 }}>資料導入與自動建置</h3><p className="muted">自動建置會先使用與網頁資料導入相同的 AI 分析。若缺少穩定主鍵或關係需要確認，API 會回傳建議且不發布 Mapping；修正後可帶回來源 ID 重試。資料庫密碼或 Google 憑證放在 HTTPS JSON body，後端會加密保存。</p><pre style={{ overflowX: 'auto', padding: 16, background: '#f5f7fa', borderRadius: 8 }}><code>{`curl -X POST '${autoBuildEndpoint}' \\\n  -H 'Authorization: Bearer $SOGAVKG_API_KEY' \\\n  -H 'Content-Type: application/json' \\\n  -d '{"sources":[{"ref":"maintenance-db","name":"維護資料庫","source_type":"postgresql","config":{"host":"db.example.internal","port":5432,"database":"lab","username":"app_user","password":"由呼叫端安全載入"},"tables":["assets","maintenance_tickets"]}],"include_samples":false}'`}</code></pre></>}
+      <div className="row-between" style={{ marginTop: 24, alignItems: 'baseline' }}><h3 style={{ margin: 0 }}>資料導入與自動建置</h3><Link to="/guide/docs/auto-build-api">完整參數與重試教學 →</Link></div><p className="muted">以下網址已代入目前選取的專案（Project ID：<code>{projectId}</code>），呼叫時不必另外查找或手動填入 Project ID。呼叫 Auto-build 的 API Key 必須授予「資料導入與自動建置（ingestion:write）」權限。若缺少穩定主鍵或關係需要確認，API 會回傳建議且不發布 Mapping。資料庫密碼或 Google 憑證放在 HTTPS JSON body，後端會加密保存。</p><pre style={{ overflowX: 'auto', padding: 16, background: '#f5f7fa', borderRadius: 8 }}><code>{`curl -X POST '${autoBuildEndpoint}' \\\n  -H 'Authorization: Bearer $SOGAVKG_API_KEY' \\\n  -H 'Content-Type: application/json' \\\n  -d '{"sources":[{"ref":"maintenance-db","name":"維護資料庫","source_type":"postgresql","config":{"host":"db.example.internal","port":5432,"database":"lab","username":"app_user","password":"由呼叫端安全載入"},"tables":["assets","maintenance_tickets"]}],"include_samples":false}'`}</code></pre>
+        <h4>使用專案中已保存的來源</h4><p className="muted"><code>source_id</code> 是 SogaVKG 儲存的「資料來源設定 ID」，代表一組已保存的連線設定；不是 PostgreSQL 資料庫名稱、Google 試算表 ID，也不是 Project ID。使用它可以重用已保存的連線憑證，不必在每次自動建置請求重傳密碼或 Google 憑證。來源必須屬於目前專案且已啟用。</p>
+        {sourceProfiles.loading ? <p className="muted">載入此專案的來源…</p> : savedSources.length > 0 ? <div className="table-scroll"><table><thead><tr><th>來源</th><th>類型</th><th>狀態</th><th>Source ID</th></tr></thead><tbody>{savedSources.map((source) => <tr key={source.id}><td>{source.name}</td><td>{({ postgresql: 'PostgreSQL', google_sheets: 'Google 試算表', sqlite: 'SQLite', uploaded_file: '上傳檔案' })[source.source_type] || source.source_type}</td><td>{source.active ? '已啟用' : '已停用'}</td><td><code style={{ overflowWrap: 'anywhere' }}>{source.id}</code></td></tr>)}</tbody></table></div> : <p className="muted">此專案目前沒有已保存的資料來源；可先用上方範例建立來源。</p>}
+        <p className="muted">使用既有來源時，提供此處的 Source ID 和要建置的資料表名稱即可：</p><pre style={{ overflowX: 'auto', padding: 16, background: '#f5f7fa', borderRadius: 8 }}><code>{`curl -X POST '${autoBuildEndpoint}' \\\n  -H 'Authorization: Bearer $SOGAVKG_API_KEY' \\\n  -H 'Content-Type: application/json' \\\n  -d '{"sources":[{"ref":"existing-source","source_id":"貼上上方 Source ID","tables":["資料表名稱"]}],"include_samples":false}'`}</code></pre>
+        <p className="muted">第一次呼叫新來源設定時，不傳 <code>source_id</code>，改傳 <code>source_type</code> 和 <code>config</code>。回應的 <code>sources[].source_id</code> 可在修正主鍵或確認關係後重試時使用。</p>
     </section>
     </>}
   </div>;

@@ -1,34 +1,117 @@
-import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Loading, Notice, PageHeader } from '../ui';
-import { useResource } from '../api';
-import { suggestedQuestions } from '../modelInsights';
+import { PageHeader } from '../ui';
 
-function ProjectExamples({ projectId }) {
-  const { data, loading, error, reload } = useResource(`/builder/mappings?project_id=${projectId}`);
-  if (loading) return <Loading />;
-  if (error) return <Notice error={error} onRetry={reload} />;
-  const questions = suggestedQuestions(data?.mappings);
-  return questions.length ? <div className="actions">{questions.map((question) => <Link className="button" key={question} to={`/projects/${projectId}/ask?question=${encodeURIComponent(question)}`}>{question}</Link>)}</div> : <p className="muted">這個專案尚未設定資料模型，完成後會顯示對應的提問建議。</p>;
-}
+const learningSteps = [
+  {
+    number: '01',
+    title: '先整理資料表',
+    description: '用穩定主鍵識別每筆資料，用外鍵描述資料之間的連結。',
+    link: '/guide/docs/table-design',
+    linkLabel: '閱讀資料表設計 SOP',
+  },
+  {
+    number: '02',
+    title: '匯入資料來源',
+    description: '連接資料庫、試算表或上傳檔案；可先看 AI 建議與修改前後預覽。',
+    link: '/guide/docs/data-import',
+    linkLabel: '查看資料導入步驟',
+  },
+  {
+    number: '03',
+    title: '建立資料模型',
+    description: '確認資料類型、欄位顯示名稱及來源之間的關係，再驗證 Mapping。',
+    link: '/projects',
+    linkLabel: '前往專案建置',
+  },
+  {
+    number: '04',
+    title: '發布並探索',
+    description: '發布模型後，到圖譜查看實體與關係，或用 AI 查詢專案資料。',
+    link: '/projects',
+    linkLabel: '查看專案列表',
+  },
+];
+
+const resources = [
+  {
+    category: '資料設計',
+    title: '通用資料表設計 SOP',
+    description: '主鍵、外鍵、資料表拆分與欄位命名原則。',
+    to: '/guide/docs/table-design',
+  },
+  {
+    category: '資料導入',
+    title: '資料導入教學',
+    description: '從選來源、AI 檢查到預覽和後續 Mapping。',
+    to: '/guide/docs/data-import',
+  },
+  {
+    category: 'API 整合',
+    title: 'Auto-build API 教學',
+    description: '用 API 傳入資料來源，自動分析並建立 Mapping。',
+    to: '/guide/docs/auto-build-api',
+  },
+];
+
 export default function UserGuidePage() {
-  const projects = useResource('/builder/projects');
-  const [selected, setSelected] = useState('');
-  const projectId = selected || projects.data?.projects?.[0]?.id;
-  return <main className="page"><PageHeader eyebrow="Getting started" title="使用教學" description="由你的資料定義領域。先連接來源，再建立共用模型，就能從圖譜與自然語言探索資料。" />
-    <div className="card-grid">{[
-      ['01', '建立專案', '為你的資料範圍命名。不同專案各自管理來源、流程、資料模型與版本。'],
-      ['02', '連接結構化來源', '連接資料庫或試算表，選擇資料表，定義資料類型與欄位。'],
-      ['03', '建立文件流程', '上傳文件、設定抽取欄位；可將抽取名稱對齊既有資料，再逐筆審核。核准後才加入模型。'],
-      ['04', '設定資料關係', '資料關聯描述實際資料連結；概念對齊描述不同來源中的同一概念。'],
-      ['05', '檢查與探索', '驗證模型並保存版本，在知識圖譜展開資料，或使用 AI 查詢。'],
-    ].map(([number, title, description]) => <article className="card" key={number}><span className="eyebrow">{number}</span><h3>{title}</h3><p className="muted">{description}</p></article>)}</div>
-    <section className="card"><h2>整理資料與匯入</h2><p className="muted">先依通用 SOP 設計表格中的資料類型、主鍵與外鍵，再到資料導入頁執行檢查、預覽及保存。兩份教學使用同一套鍵值規則。</p><div className="actions"><Link className="button" to="/guide/docs/table-design">通用資料表設計 SOP</Link><Link className="button" to="/guide/docs/data-import">資料導入 SOP</Link><Link className="button primary" to="/data-import">前往資料導入</Link></div></section>
-    <section className="card"><h2>依專案模型試用提問</h2><p className="muted">建議問題從選定專案的資料類型與關係產生。帶有「請填入搜尋值」的問題，送出前請換成你的資料值。</p>
-      <Notice error={projects.error} onRetry={projects.reload} />
-      <label>選擇專案<select style={{ display: 'block', margin: '8px 0 20px', minWidth: 220 }} value={projectId || ''} onChange={(event) => setSelected(event.target.value)}><option value="" disabled>請選擇專案</option>{projects.data?.projects?.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
-      {projectId ? <ProjectExamples key={projectId} projectId={projectId} /> : <Link className="button primary" to="/projects">建立第一個專案</Link>}
-      {projectId && <p style={{ marginTop: 20 }}><Link className="button" to={`/projects/${projectId}/pipelines`}>開啟此專案的文件流程</Link></p>}
+  return <main className="page user-guide-page">
+    <PageHeader
+      eyebrow="使用教學"
+      title="從資料來源到可探索的圖譜"
+      description="依序整理資料、建立模型並發布。你可以從網頁操作，也可以透過 Auto-build API 自動建置。"
+      actions={<Link className="button primary" to="/data-import">開始資料導入</Link>}
+    />
+
+    <section className="guide-overview" aria-labelledby="guide-overview-title">
+      <div className="guide-overview-copy">
+        <span className="guide-kicker">建置流程</span>
+        <h2 id="guide-overview-title">四個步驟，完成一個可查詢的資料模型</h2>
+        <p>先確定資料如何識別與連結，再選擇手動建置或 API 自動建置。設定完成後，圖譜與 AI 查詢會使用同一份 Mapping。</p>
+      </div>
+      <div className="guide-flow" aria-label="整理資料、匯入來源、建立模型、發布探索">
+        {learningSteps.map((step, index) => <div className="guide-flow-step" key={step.number}>
+          <span>{step.number}</span>
+          <strong>{step.title}</strong>
+          {index < learningSteps.length - 1 && <i aria-hidden="true" />}
+        </div>)}
+      </div>
     </section>
+
+    <div className="guide-main-grid">
+      <section className="guide-journey" aria-labelledby="guide-journey-title">
+        <div className="guide-section-heading">
+          <div><span className="guide-kicker">操作路徑</span><h2 id="guide-journey-title">建置一個專案</h2></div>
+          <Link to="/projects">開啟專案列表</Link>
+        </div>
+        <ol className="guide-steps-list">
+          {learningSteps.map((step) => <li className="guide-step" key={step.number}>
+            <span className="guide-step-number" aria-hidden="true">{step.number}</span>
+            <div className="guide-step-content">
+              <h3>{step.title}</h3>
+              <p>{step.description}</p>
+              <Link to={step.link}>{step.linkLabel}<span aria-hidden="true"> →</span></Link>
+            </div>
+          </li>)}
+        </ol>
+      </section>
+
+      <aside className="guide-resources" aria-labelledby="guide-resources-title">
+        <div className="guide-section-heading">
+          <div><span className="guide-kicker">參考文件</span><h2 id="guide-resources-title">依任務查看</h2></div>
+        </div>
+        <nav className="guide-resource-list" aria-label="使用教學文件">
+          {resources.map((resource) => <Link className="guide-resource" to={resource.to} key={resource.to}>
+            <span className="guide-resource-category">{resource.category}</span>
+            <strong>{resource.title}</strong>
+            <span className="guide-resource-description">{resource.description}</span>
+            <span className="guide-resource-arrow" aria-hidden="true">→</span>
+          </Link>)}
+        </nav>
+        <div className="guide-note">
+          <strong>資料關係與概念對齊不同</strong>
+          <p>資料關係連接實際資料列；概念對齊則表示不同來源的資料類型指向同一個領域概念。</p>
+        </div>
+      </aside>
+    </div>
   </main>;
 }
