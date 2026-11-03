@@ -118,6 +118,8 @@ class PlatformStateRepository:
                     expires_at TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS idx_user_sessions_expires_at
+                    ON user_sessions(expires_at);
                 CREATE TABLE IF NOT EXISTS project_members (
                     project_id TEXT NOT NULL,
                     user_id TEXT NOT NULL,
@@ -414,6 +416,7 @@ class PlatformStateRepository:
 
     def create_session(self, token_hash: str, user_id: str, expires_at: str, created_at: str) -> None:
         with self._connection() as connection:
+            connection.execute("DELETE FROM user_sessions WHERE expires_at <= ?", (created_at,))
             connection.execute("INSERT INTO user_sessions VALUES (?,?,?,?)", (token_hash, user_id, expires_at, created_at))
 
     def get_session_user(self, token_hash: str, now: str) -> dict[str, Any] | None:

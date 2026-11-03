@@ -52,6 +52,10 @@ router = APIRouter(
     tags=["Knowledge Builder"],
 )
 external_router = APIRouter(prefix="/api/v1", tags=["External API"])
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_AUTO_BUILD_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_UPLOAD_BASE64_CHARS = ((MAX_UPLOAD_BYTES + 2) // 3) * 4 + 16
+MAX_AUTO_BUILD_UPLOAD_BASE64_CHARS = ((MAX_AUTO_BUILD_UPLOAD_BYTES + 2) // 3) * 4 + 16
 
 mapping_service = MappingService(
     MAPPING_DIR
@@ -137,7 +141,7 @@ class AutoBuildSourceRequest(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
     tables: list[str] = Field(min_length=1, max_length=20)
     filename: str | None = Field(default=None, max_length=255)
-    file_base64: str | None = None
+    file_base64: str | None = Field(default=None, max_length=MAX_UPLOAD_BASE64_CHARS)
 
 class AutoBuildRequest(BaseModel):
     sources: list[AutoBuildSourceRequest] = Field(min_length=1, max_length=20)
@@ -302,10 +306,18 @@ def resolve_sqlite_path(
 
     db_path = db_path.resolve()
 
-    if not db_path.exists():
+    allowed_roots = [
+        Path(item.strip()).expanduser().resolve()
+        for item in os.getenv("SOGAVKG_SQLITE_ALLOWED_ROOTS", "").split(",")
+        if item.strip()
+    ]
+    if allowed_roots and not any(db_path.is_relative_to(root) for root in allowed_roots):
+        raise HTTPException(status_code=403, detail="SQLite files must be inside an administrator-approved data directory.")
+
+    if not db_path.is_file():
         raise HTTPException(
             status_code=404,
-            detail=f"SQLite database not found: {db_path}",
+            detail="SQLite database file was not found or is not a regular file.",
         )
 
     return db_path
@@ -328,11 +340,9 @@ def sources_for_request(request: BuildRequest, fallback_path: Path | None = None
 
 @router.get("/health")
 def builder_health():
-
     return {
         "status": "ok",
-        "mapping_dir": str(MAPPING_DIR),
-        "sqlite_db": str(SQLITE_DB_PATH) if SQLITE_DB_PATH else None,
+        "service": "knowledge-builder",
     }
 
 
@@ -1096,6 +1106,7 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
     seen_refs: set[str] = set()
     total_upload_bytes = 0
     selected_table_count = 0
+    total_upload_encoded_chars = 0
     for source_input in body.sources:
         if source_input.ref in seen_refs:
             raise HTTPException(status_code=400, detail=f"來源 ref 重複：{source_input.ref}")
@@ -1117,12 +1128,15 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
                 raise HTTPException(status_code=400, detail=f"上傳來源「{source_input.ref}」需要 filename 與 file_base64")
             if len(source_input.file_base64) > ((MAX_UPLOAD_BYTES + 2) // 3) * 4 + 16:
                 raise HTTPException(status_code=413, detail="上傳檔案單一檔案上限為 20 MB")
+            total_upload_encoded_chars += len(source_input.file_base64)
+            if total_upload_encoded_chars > MAX_AUTO_BUILD_UPLOAD_BASE64_CHARS:
+                raise HTTPException(status_code=413, detail="單次自動建置的上傳檔案合計不可超過 50 MB")
             try:
                 file_content = base64.b64decode(source_input.file_base64, validate=True)
             except (ValueError, base64.binascii.Error) as error:
                 raise HTTPException(status_code=400, detail=f"來源「{source_input.ref}」的 file_base64 格式錯誤") from error
             total_upload_bytes += len(file_content)
-            if total_upload_bytes > 50 * 1024 * 1024:
+            if total_upload_bytes > MAX_AUTO_BUILD_UPLOAD_BYTES:
                 raise HTTPException(status_code=413, detail="單次自動建置的上傳檔案合計不可超過 50 MB")
             metadata = _store_auto_build_upload(project_id, source_input.filename, file_content)
             table_names = {item["name"] for item in metadata["tables"]}
@@ -1502,7 +1516,6 @@ def full_source_primary_key_check(project_id: str, body: PrimaryKeyCheckRequest)
         raise source_error_http_exception(source["source_type"], error, prefix="檢查識別欄位失敗") from error
 
 
-MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 ALLOWED_UPLOAD_EXTENSIONS = {".csv", ".tsv", ".xlsx"}
 
 

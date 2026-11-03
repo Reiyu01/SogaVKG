@@ -1198,7 +1198,7 @@ async function startBuild() {
                     marginTop: 3,
                     }}
                 >
-                    {table.row_count} rows
+                    {Number.isFinite(table.row_count) ? `${table.row_count} 筆` : '筆數未知'}
                 </div>
                 {selectedTemplateId && <select aria-label={`${table.name} 的範本概念`} value={currentMappedEntity?.entity || ''} onChange={(event) => {
                   const selectedEntity = currentMappedEntity;

@@ -51,7 +51,7 @@ SogaVKG 讓資料具有一致且可查詢的語意：
 
 ### 1. 啟動後端
 
-需要 Python 3。於專案根目錄執行：
+開發環境需 Python 3.12。於專案根目錄執行：
 
 ```bash
 cd backend
@@ -61,6 +61,21 @@ pip install -r requirements.txt
 cp .env.example .env
 uvicorn app.main:app --reload --port 8000
 ```
+
+### 正式環境
+
+正式環境使用 Python 3.12，並安裝已鎖定版本與套件雜湊的依賴清單：
+
+```bash
+cd backend
+python3.12 -m venv .venv
+. .venv/bin/activate
+pip install --require-hashes -r requirements.lock.txt
+```
+
+正式服務請設定 `SOGAVKG_ENV=production`，不要使用 `--reload`。啟動時會檢查管理者帳密、憑證加密金鑰、HTTPS Cookie、CORS 網域及 `SOGAVKG_SQLITE_ALLOWED_ROOTS`；正式環境也會停用互動式 API 文件。SQLite 來源只允許設定在管理者核准的目錄內。請使用 HTTPS 反向代理及受監控的服務程序，設定持久化資料目錄、與 `SOGAVKG_MAX_REQUEST_BODY_BYTES` 相符的代理端本文上限，以及 `/auth/login` 和 `/auth/register` 的來源 IP 速率限制。資料庫連線出口也應由防火牆限制；若 PostgreSQL 位於私有網段，只在 `SOGAVKG_POSTGRES_ALLOWED_CIDRS` 加入該資料庫所需的 CIDR。
+
+`requirements.txt` 保留作為可讀的直接依賴清單；部署使用 `requirements.lock.txt`。升級套件時應更新鎖定檔並在部署前執行相容性與安全掃描。
 
 `.env` 中的 `MY_MODEL_*` 只在使用自然語言查詢時需要設定。`SQLITE_DB_PATH` 是舊有單一來源流程的可選預設值；新版專案流程請直接在介面建立資料來源。
 

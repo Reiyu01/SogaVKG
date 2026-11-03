@@ -1,5 +1,6 @@
 from dotenv import load_dotenv
 from pathlib import Path
+import os
 
 # Resolve credentials relative to the backend itself, rather than the shell's
 # current directory.  This keeps source credential references working whether
@@ -14,14 +15,26 @@ from app.api.automation_flows import router as automation_flows_router, google_c
 from app.api.auth import router as auth_router, auth_scope_middleware, bootstrap_admin
 from app.api.notifications import router as notifications_router
 from app.api.resource_library import router as resource_library_router
+from fastapi.middleware.cors import CORSMiddleware
+from app.middleware import RequestBodyLimitMiddleware
+
+PRODUCTION_MODE = os.getenv("SOGAVKG_ENV", "development").strip().lower() == "production"
 app = FastAPI(
     title="Laboratory Data Platform",
-    version="0.1.0",
+    version=os.getenv("SOGAVKG_VERSION", "0.1.0"),
+    docs_url=None if PRODUCTION_MODE else "/docs",
+    redoc_url=None if PRODUCTION_MODE else "/redoc",
+    openapi_url=None if PRODUCTION_MODE else "/openapi.json",
 )
 app.middleware("http")(auth_scope_middleware)
-import os
 
-from fastapi.middleware.cors import CORSMiddleware
+
+def configured_max_request_bytes() -> int:
+    default = 120 * 1024 * 1024
+    try:
+        return max(1 * 1024 * 1024, min(int(os.getenv("SOGAVKG_MAX_REQUEST_BODY_BYTES", str(default))), 512 * 1024 * 1024))
+    except ValueError:
+        return default
 
 
 def configured_origins() -> list[str]:
@@ -30,6 +43,33 @@ def configured_origins() -> list[str]:
     return [origin.strip() for origin in value.split(",") if origin.strip()]
 
 
+def validate_production_config() -> None:
+    if not PRODUCTION_MODE:
+        return
+    problems = []
+    if os.getenv("SOGAVKG_COOKIE_SECURE", "false").strip().lower() != "true":
+        problems.append("SOGAVKG_COOKIE_SECURE=true is required behind HTTPS")
+    if not os.getenv("SOGAVKG_TOKEN_ENCRYPTION_KEY", "").strip():
+        problems.append("SOGAVKG_TOKEN_ENCRYPTION_KEY is required")
+    if len(os.getenv("SOGAVKG_ADMIN_PASSWORD", "")) < 12 or not os.getenv("SOGAVKG_ADMIN_EMAIL", "").strip():
+        problems.append("SOGAVKG_ADMIN_EMAIL and a 12+ character SOGAVKG_ADMIN_PASSWORD are required")
+    if not os.getenv("SOGAVKG_SQLITE_ALLOWED_ROOTS", "").strip():
+        problems.append("SOGAVKG_SQLITE_ALLOWED_ROOTS must restrict SQLite files to approved data directories")
+    origins = configured_origins()
+    if not origins or any(not origin.startswith("https://") or "localhost" in origin or "127.0.0.1" in origin for origin in origins):
+        problems.append("CORS_ALLOW_ORIGINS must contain only deployed HTTPS origins")
+    key = os.getenv("SOGAVKG_TOKEN_ENCRYPTION_KEY", "").strip()
+    if key:
+        try:
+            from cryptography.fernet import Fernet
+            Fernet(key.encode("ascii"))
+        except (ImportError, ValueError, UnicodeEncodeError):
+            problems.append("SOGAVKG_TOKEN_ENCRYPTION_KEY must be a valid Fernet key")
+    if problems:
+        raise RuntimeError("Invalid production configuration: " + "; ".join(problems))
+
+
+app.add_middleware(RequestBodyLimitMiddleware, max_bytes=configured_max_request_bytes())
 app.add_middleware(
     CORSMiddleware,
     allow_origins=configured_origins(),
@@ -52,6 +92,7 @@ app.include_router(auth_router)
 
 @app.on_event("startup")
 def ensure_bootstrap_admin():
+    validate_production_config()
     bootstrap_admin()
 
 

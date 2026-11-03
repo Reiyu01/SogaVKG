@@ -19,6 +19,13 @@ class SourceAdapter(ABC):
     @abstractmethod
     def read_rows(self, table: str) -> list[dict[str, Any]]: ...
 
+    def iter_rows(self, table: str, *, columns: set[str] | None = None, batch_size: int = 1_000):
+        """Fallback row iterator; SQL adapters override this with cursor batches."""
+        if batch_size < 1 or batch_size > 10_000:
+            raise ValueError("Row iteration batch size must be between 1 and 10000")
+        for row in self.read_rows(table):
+            yield row if columns is None else {column: row.get(column) for column in columns}
+
     @abstractmethod
     def values(self, table: str, column: str) -> set[Any]: ...
 
@@ -191,6 +198,20 @@ class SQLiteSourceAdapter(SourceAdapter):
         with self._connection() as connection:
             return [dict(row) for row in connection.execute(f"SELECT * FROM {quote_identifier(table)}")]
 
+    def iter_rows(self, table: str, *, columns: set[str] | None = None, batch_size: int = 1_000):
+        if batch_size < 1 or batch_size > 10_000:
+            raise ValueError("Row iteration batch size must be between 1 and 10000")
+        available = self.table_columns(table)
+        selected = columns or available
+        if not selected or not selected <= available:
+            raise ValueError("Invalid table columns for row iteration")
+        projection = ", ".join(quote_identifier(column) for column in sorted(selected))
+        with self._connection() as connection:
+            cursor = connection.execute(f"SELECT {projection} FROM {quote_identifier(table)}")
+            while rows := cursor.fetchmany(batch_size):
+                for row in rows:
+                    yield dict(row)
+
     def fetch_rows(self, table: str, *, columns: set[str] | None = None, key_column: str | None = None, keys: set[Any] | None = None, limit: int = 500) -> list[dict[str, Any]]:
         if limit < 1 or limit > 5_000:
             raise ValueError("Federated source reads require a limit between 1 and 5000")
@@ -265,7 +286,10 @@ class SQLiteSourceAdapter(SourceAdapter):
 
     def values(self, table: str, column: str) -> set[Any]:
         with self._connection() as connection:
-            return {row[0] for row in connection.execute(f"SELECT {quote_identifier(column)} FROM {quote_identifier(table)}")}
+            return {row[0] for row in connection.execute(
+                f"SELECT DISTINCT {quote_identifier(column)} FROM {quote_identifier(table)} "
+                f"WHERE {quote_identifier(column)} IS NOT NULL"
+            )}
 
     def find_rows(self, table: str, column: str | None = None, value: Any = None, limit: int = 300, *, columns: set[str] | None = None) -> list[dict[str, Any]]:
         available = self.table_columns(table)
@@ -354,6 +378,12 @@ class TransformingSourceAdapter(SourceAdapter):
                 table["sample_rows"] = self._transform(table["name"], table["sample_rows"])
         return schema
 
+    def count_table_rows(self, table: str) -> int:
+        counter = getattr(self.adapter, "count_table_rows", None)
+        if counter is None:
+            raise NotImplementedError(f"{self.source_type} source does not provide an exact table count")
+        return counter(table)
+
     def table_columns(self, table: str) -> set[str]:
         return self.adapter.table_columns(table)
 
@@ -363,6 +393,27 @@ class TransformingSourceAdapter(SourceAdapter):
 
     def read_rows(self, table: str) -> list[dict[str, Any]]:
         return self._transform(table, self.adapter.read_rows(table))
+
+    def iter_rows(self, table: str, *, columns: set[str] | None = None, batch_size: int = 1_000):
+        reader = getattr(self.adapter, "iter_rows", None)
+        rows = reader(table, columns=columns, batch_size=batch_size) if reader else iter(self.adapter.read_rows(table))
+        rules = self.transformations.get(table, [])
+        for source_row in rows:
+            row = dict(source_row)
+            for item in rules:
+                column, operation = item.get("column"), item.get("operation")
+                if columns is not None and column not in columns:
+                    continue
+                if column not in row:
+                    raise ValueError(f"Unknown source column for saved transformation: {column!r}")
+                value = row[column]
+                if operation == "trim_whitespace" and isinstance(value, str):
+                    row[column] = value.strip()
+                elif operation == "blank_to_null" and isinstance(value, str) and not value.strip():
+                    row[column] = None
+                elif operation not in {"trim_whitespace", "blank_to_null"}:
+                    raise ValueError(f"Unsupported saved transformation: {operation!r}")
+            yield row
 
     @property
     def last_query_metrics(self) -> dict[str, Any] | None:
@@ -408,6 +459,9 @@ class TransformingSourceAdapter(SourceAdapter):
     def values(self, table: str, column: str) -> set[Any]:
         if column not in self.table_columns(table):
             raise ValueError(f"Unknown source column: {column}")
+        rules = self.transformations.get(table, [])
+        if not any(item.get("column") == column for item in rules):
+            return self.adapter.values(table, column)
         return {value for value in self.column_values(table, column) if value is not None}
 
     def column_values(self, table: str, column: str) -> list[Any]:

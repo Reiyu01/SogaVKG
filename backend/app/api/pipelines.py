@@ -37,8 +37,13 @@ class PipelineRequest(BaseModel):
     definition: dict
 
 
+class PipelineUploadFile(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    content_base64: str = Field(min_length=1, max_length=((MAX_FILE_BYTES + 2) // 3) * 4 + 4)
+
+
 class RunRequest(BaseModel):
-    files: list[dict] = Field(min_length=1, max_length=10)
+    files: list[PipelineUploadFile] = Field(min_length=1, max_length=10)
 
 
 class ReviewRequest(BaseModel):
@@ -287,13 +292,13 @@ def get_run(project_id: str, pipeline_id: str, run_id: str):
 def run_pipeline(project_id: str, pipeline_id: str, request: RunRequest):
     pipeline = _pipeline(project_id, pipeline_id)
     _validate_definition(pipeline["definition"])
-    encoded_size = sum(len(str(file.get("content_base64", ""))) for file in request.files)
+    encoded_size = sum(len(file.content_base64) for file in request.files)
     if encoded_size > 112 * 1024 * 1024:
         raise HTTPException(413, "Combined document upload exceeds the 80 MB total limit")
     run_id = str(uuid.uuid4())
-    state.create_document_pipeline_run({"id": run_id, "project_id": project_id, "pipeline_id": pipeline_id, "status": "running", "input": {"files": [{"name": file.get("name")} for file in request.files]}, "output": {"records": []}})
+    state.create_document_pipeline_run({"id": run_id, "project_id": project_id, "pipeline_id": pipeline_id, "status": "running", "input": {"files": [{"name": file.name} for file in request.files]}, "output": {"records": []}})
     try:
-        output = _run_extract(project_id, pipeline, request.files)
+        output = _run_extract(project_id, pipeline, [item.model_dump() for item in request.files])
         return state.update_document_pipeline_run(project_id, run_id, status="awaiting_review", output=output)
     except HTTPException as error:
         state.update_document_pipeline_run(project_id, run_id, status="failed", output={"records": []}, error=str(error.detail))

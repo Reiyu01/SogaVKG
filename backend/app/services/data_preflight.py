@@ -53,16 +53,23 @@ def profile_table(adapter, table: str) -> dict[str, Any]:
         table_schema = next((item for item in schema.get("tables", []) if item.get("name") == table), None)
         if table_schema is None:
             raise ValueError(f"Table {table!r} does not exist in this source")
-        total_rows = int(table_schema.get("row_count") or 0)
+        raw_total_rows = table_schema.get("row_count")
+        total_rows = int(raw_total_rows) if raw_total_rows is not None else None
+        if total_rows is None:
+            exact_counter = getattr(adapter, "count_table_rows", None)
+            if exact_counter:
+                total_rows = exact_counter(table)
         columns = table_schema.get("columns", [])
         declared_foreign_keys = table_schema.get("foreign_keys", [])
         selected_columns = {item["name"] for item in columns}
-        if total_rows:
+        if total_rows is None or total_rows > 0:
             query = getattr(adapter, "query_rows", None)
             if query:
-                rows = query(table, columns=selected_columns, limit=max(1, min(total_rows, MAX_PROFILE_ROWS)))
+                sample_limit = MAX_PROFILE_ROWS if total_rows is None else max(1, min(total_rows, MAX_PROFILE_ROWS))
+                rows = query(table, columns=selected_columns, limit=sample_limit)
             else:
-                rows = adapter.fetch_rows(table, columns=selected_columns, limit=max(1, min(total_rows, MAX_PROFILE_ROWS)))
+                sample_limit = MAX_PROFILE_ROWS if total_rows is None else max(1, min(total_rows, MAX_PROFILE_ROWS))
+                rows = adapter.fetch_rows(table, columns=selected_columns, limit=sample_limit)
         else:
             rows = []
         schema_source_type = schema.get("source_type")
@@ -154,8 +161,10 @@ def profile_table(adapter, table: str) -> dict[str, Any]:
 def relation_candidates(selected_source_id: str, selected_table: str, selected_adapter, project_sources: list[dict[str, Any]], adapter_factory) -> list[dict[str, Any]]:
     selected_schema = selected_adapter.inspect_schema()
     selected_table_schema = next(item for item in selected_schema["tables"] if item["name"] == selected_table)
-    selected_row_count = int(selected_table_schema.get("row_count") or 0)
-    selected_rows = selected_adapter.fetch_rows(selected_table, limit=min(selected_row_count, MAX_RELATION_SAMPLE_ROWS)) if selected_row_count else []
+    selected_total_rows = selected_table_schema.get("row_count")
+    selected_row_count = int(selected_total_rows) if selected_total_rows is not None else None
+    selected_sample_limit = min(selected_row_count, MAX_RELATION_SAMPLE_ROWS) if selected_row_count is not None else MAX_RELATION_SAMPLE_ROWS
+    selected_rows = selected_adapter.fetch_rows(selected_table, limit=selected_sample_limit) if selected_sample_limit else []
     selected_columns = [column["name"] for column in selected_table_schema.get("columns", [])]
     source_counts_by_column = {
         column: Counter(value for row in selected_rows if (value := _normalized(row.get(column))) is not None)
@@ -175,8 +184,10 @@ def relation_candidates(selected_source_id: str, selected_table: str, selected_a
             if not table:
                 continue
             try:
-                row_count = int(target.get("row_count") or 0)
-                target_rows = adapter.fetch_rows(table, limit=min(row_count, MAX_RELATION_SAMPLE_ROWS)) if row_count else []
+                target_total_rows = target.get("row_count")
+                row_count = int(target_total_rows) if target_total_rows is not None else None
+                target_sample_limit = min(row_count, MAX_RELATION_SAMPLE_ROWS) if row_count is not None else MAX_RELATION_SAMPLE_ROWS
+                target_rows = adapter.fetch_rows(table, limit=target_sample_limit) if target_sample_limit else []
             except Exception:
                 continue
             target_counts_by_column = {
@@ -227,7 +238,7 @@ def relation_candidates(selected_source_id: str, selected_table: str, selected_a
                         "target_sample_rows": len(target_rows),
                         "source_total_rows": selected_row_count,
                         "target_total_rows": row_count,
-                        "analysis_scope": "full" if len(selected_rows) == selected_row_count and len(target_rows) == row_count else "sample",
+                        "analysis_scope": "full" if selected_row_count is not None and row_count is not None and len(selected_rows) == selected_row_count and len(target_rows) == row_count else "sample",
                         "sample_matches": sorted(overlap)[:5],
                     })
     candidates.sort(key=lambda item: (max(item["source_coverage"], item["target_coverage"]), item["matched_distinct_values"], item["source_column"] == item["target_column"]), reverse=True)

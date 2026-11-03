@@ -36,8 +36,6 @@ router = APIRouter(
 external_router = APIRouter(prefix="/api/v1", tags=["External API"])
 
 
-print(f"[API] Mapping Dir = {MAPPING_DIR}")
-
 state_repository = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
 logger = logging.getLogger(__name__)
 

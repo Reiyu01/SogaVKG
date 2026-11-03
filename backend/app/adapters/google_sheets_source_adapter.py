@@ -26,11 +26,60 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
     # otherwise every request reads every tab again and quickly hits the Sheets
     # per-minute read quota.
     _snapshot_ttl_seconds = 120
+    _cache_max_snapshot_rows = 2_000
+    _cache_max_snapshot_cells = 20_000
     _snapshot_cache: dict[tuple[str, str], tuple[float, dict[str, tuple[list[str], list[dict[str, Any]]]]]] = {}
     _header_cache: dict[tuple[str, str], tuple[float, dict[str, list[str]]]] = {}
     _excel_cache: dict[tuple[str, str], tuple[float, dict[str, tuple[list[str], list[dict[str, Any]]]]]] = {}
     _query_snapshot_cache: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]]]] = {}
     _snapshot_lock = Lock()
+
+    @classmethod
+    def _prune_caches_locked(cls) -> None:
+        now = time.monotonic()
+        caches = (
+            (cls._snapshot_cache, 8),
+            (cls._header_cache, 128),
+            (cls._excel_cache, 4),
+            (cls._query_snapshot_cache, 16),
+        )
+        for cache, max_entries in caches:
+            expired = [key for key, value in cache.items() if value[0] <= now]
+            for key in expired:
+                cache.pop(key, None)
+            while len(cache) > max_entries:
+                cache.pop(next(iter(cache)))
+
+    @classmethod
+    def _cache_get_locked(cls, cache: dict, key: Any):
+        cls._prune_caches_locked()
+        value = cache.get(key)
+        if value is None:
+            return None
+        cache.pop(key, None)
+        cache[key] = value
+        return value
+
+    @classmethod
+    def _cache_store_locked(cls, cache: dict, key: Any, value: Any) -> None:
+        cls._prune_caches_locked()
+        cache.pop(key, None)
+        cache[key] = value
+        cache_limits = (
+            (cls._snapshot_cache, 8),
+            (cls._header_cache, 128),
+            (cls._excel_cache, 4),
+            (cls._query_snapshot_cache, 16),
+        )
+        max_entries = next((limit for cached, limit in cache_limits if cache is cached), 16)
+        while len(cache) > max_entries:
+            cache.pop(next(iter(cache)))
+
+    @classmethod
+    def _snapshot_within_budget(cls, tables: dict[str, tuple[list[str], list[dict[str, Any]]]]) -> bool:
+        row_count = sum(len(rows) for _, rows in tables.values())
+        cell_count = sum(sum(len(row) for row in rows) for _, rows in tables.values())
+        return row_count <= cls._cache_max_snapshot_rows and cell_count <= cls._cache_max_snapshot_cells
 
     def __init__(self, config: dict[str, Any], spreadsheet: Any | None = None):
         self.config = config
@@ -77,8 +126,8 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         )
         cache_key = self._cache_key()
         with self._snapshot_lock:
-            excel_snapshot = self._excel_cache.get(cache_key)
-            if excel_snapshot and excel_snapshot[0] > time.monotonic():
+            excel_snapshot = self._cache_get_locked(self._excel_cache, cache_key)
+            if excel_snapshot:
                 self._excel_file = True
                 self._excel_tables = excel_snapshot[1]
                 return None
@@ -91,7 +140,8 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
             self._excel_tables = self._download_excel(credentials)
             self._excel_file = True
             with self._snapshot_lock:
-                self._excel_cache[cache_key] = (time.monotonic() + self._snapshot_ttl_seconds, self._excel_tables)
+                if self._snapshot_within_budget(self._excel_tables):
+                    self._cache_store_locked(self._excel_cache, cache_key, (time.monotonic() + self._snapshot_ttl_seconds, self._excel_tables))
             return None
 
     def _download_excel(self, credentials: Any) -> dict[str, tuple[list[str], list[dict[str, Any]]]]:
@@ -101,34 +151,39 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
             raise RuntimeError("Drive Excel support requires google-auth; install backend requirements first") from error
         file_id = quote(str(self.config["spreadsheet_id"]), safe="")
         url = f"https://www.googleapis.com/drive/v3/files/{file_id}"
-        response = AuthorizedSession(credentials).get(url, params={"alt": "media", "supportsAllDrives": "true"}, timeout=(10, 60), stream=True)
-        if response.status_code in {403, 404}:
-            try:
-                api_error = response.json().get("error", {})
-                reasons = [item.get("reason", "") for item in api_error.get("errors", [])]
-                reasons.extend(item.get("reason", "") for item in api_error.get("details", []))
-                api_message = api_error.get("message", "")
-            except (ValueError, TypeError):
-                reasons, api_message = [], ""
-            reason = ", ".join(dict.fromkeys(filter(None, reasons)))
-            if "SERVICE_DISABLED" in reason or "accessNotConfigured" in reason:
-                raise ValueError("Drive API 尚未在 Service Account JSON 的 project_id 所屬 Cloud 專案啟用。請在該專案啟用 Google Drive API 後稍候重試。")
-            if response.status_code == 404 or "notFound" in reason or "insufficientFilePermissions" in reason:
-                raise ValueError("Drive 找不到此檔案或 Service Account 無權讀取。請確認檔案 ID 正確，並將檔案分享給 Service Account 的 client_email；若檔案在共用雲端硬碟，請把 Service Account 加入該雲端硬碟並確認下載權限。")
-            if "ACCESS_TOKEN_SCOPE_INSUFFICIENT" in reason:
-                raise ValueError("Google 憑證權限範圍不足；請重啟後端以重新載入 Drive 唯讀 scope，並確認 credential_ref 指向正確的 Service Account JSON。")
-            raise ValueError(f"Google Drive API 回傳 HTTP {response.status_code}{f' ({reason})' if reason else ''}: {api_message or '請確認 API、檔案分享權限與檔案 ID。'}")
-        response.raise_for_status()
-        chunks = []
-        size = 0
-        for chunk in response.iter_content(chunk_size=1024 * 1024):
-            size += len(chunk)
-            if size > 50 * 1024 * 1024:
+        session = AuthorizedSession(credentials)
+        response = None
+        try:
+            response = session.get(url, params={"alt": "media", "supportsAllDrives": "true"}, timeout=(10, 60), stream=True)
+            if response.status_code in {403, 404}:
+                try:
+                    api_error = response.json().get("error", {})
+                    reasons = [item.get("reason", "") for item in api_error.get("errors", [])]
+                    reasons.extend(item.get("reason", "") for item in api_error.get("details", []))
+                    api_message = api_error.get("message", "")
+                except (ValueError, TypeError):
+                    reasons, api_message = [], ""
+                reason = ", ".join(dict.fromkeys(filter(None, reasons)))
+                if "SERVICE_DISABLED" in reason or "accessNotConfigured" in reason:
+                    raise ValueError("Drive API 尚未在 Service Account JSON 的 project_id 所屬 Cloud 專案啟用。請在該專案啟用 Google Drive API 後稍候重試。")
+                if response.status_code == 404 or "notFound" in reason or "insufficientFilePermissions" in reason:
+                    raise ValueError("Drive 找不到此檔案或 Service Account 無權讀取。請確認檔案 ID 正確，並將檔案分享給 Service Account 的 client_email；若檔案在共用雲端硬碟，請把 Service Account 加入該雲端硬碟並確認下載權限。")
+                if "ACCESS_TOKEN_SCOPE_INSUFFICIENT" in reason:
+                    raise ValueError("Google 憑證權限範圍不足；請重啟後端以重新載入 Drive 唯讀 scope，並確認 credential_ref 指向正確的 Service Account JSON。")
+                raise ValueError(f"Google Drive API 回傳 HTTP {response.status_code}{f' ({reason})' if reason else ''}: {api_message or '請確認 API、檔案分享權限與檔案 ID。'}")
+            response.raise_for_status()
+            chunks = []
+            size = 0
+            for chunk in response.iter_content(chunk_size=1024 * 1024):
+                size += len(chunk)
+                if size > 50 * 1024 * 1024:
+                    raise ValueError("Google Drive Excel 檔案超過 50 MB 讀取上限；請縮小檔案後重試。")
+                chunks.append(chunk)
+            return self._parse_excel(b"".join(chunks))
+        finally:
+            if response is not None:
                 response.close()
-                raise ValueError("Google Drive Excel 檔案超過 50 MB 讀取上限；請縮小檔案後重試。")
-            chunks.append(chunk)
-        response.close()
-        return self._parse_excel(b"".join(chunks))
+            session.close()
 
     @classmethod
     def _parse_excel(cls, content: bytes) -> dict[str, tuple[list[str], list[dict[str, Any]]]]:
@@ -140,6 +195,7 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
             raise ValueError("目前不支援舊版 Excel .xls；請另存為 .xlsx 後再連線。")
         if not content.startswith(b"PK"):
             raise ValueError("Google Drive 檔案不是可讀取的 .xlsx；請確認檔案格式並另存為 .xlsx。")
+        workbook = None
         try:
             workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
             tables = {}
@@ -161,7 +217,6 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
                         continue
                     rows.append({header: cls._excel_value(value) for header, value in zip(headers, row_values)})
                 tables[worksheet.title] = (headers, rows)
-            workbook.close()
             if not tables:
                 raise ValueError("Excel 檔案沒有包含可讀取欄名的工作表。")
             return tables
@@ -169,6 +224,9 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
             raise
         except Exception as error:
             raise ValueError(f"無法解析 Excel .xlsx 檔案：{error}") from error
+        finally:
+            if workbook is not None:
+                workbook.close()
 
     @staticmethod
     def _excel_value(value: Any) -> Any:
@@ -249,8 +307,8 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         if not self._injected_spreadsheet:
             cache_key = (*self._cache_key(), table, tuple(sorted(columns)), start_row, end_row)
             with self._snapshot_lock:
-                cached = self._query_snapshot_cache.get(cache_key)
-                if cached and cached[0] > time.monotonic():
+                cached = self._cache_get_locked(self._query_snapshot_cache, cache_key)
+                if cached:
                     rows = [dict(row) for row in cached[1]]
                     metrics = {
                         "read_mode": "projected_snapshot_cache", "cache_hit": True,
@@ -297,15 +355,12 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
             "columns": sorted(columns), "rows_read": len(rows),
             "rows_scanned": len(rows), "cells_read": cells_read,
         }
-        if not self._injected_spreadsheet and end_row >= start_row:
+        if not self._injected_spreadsheet and end_row >= start_row and self._snapshot_within_budget({table: ([], rows)}):
             with self._snapshot_lock:
-                expired = [key for key, value in self._query_snapshot_cache.items() if value[0] <= time.monotonic()]
-                for key in expired:
-                    self._query_snapshot_cache.pop(key, None)
-                self._query_snapshot_cache[cache_key] = (
+                self._cache_store_locked(self._query_snapshot_cache, cache_key, (
                     time.monotonic() + self._snapshot_ttl_seconds,
                     [dict(row) for row in rows],
-                )
+                ))
         metrics["duration_ms"] = round((time.perf_counter() - started) * 1000)
         return rows, metrics
 
@@ -455,8 +510,8 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         cache_key = self._cache_key()
         if not self._injected_spreadsheet:
             with self._snapshot_lock:
-                cached = self._header_cache.get(cache_key)
-                if cached and cached[0] > time.monotonic() and table in cached[1]:
+                cached = self._cache_get_locked(self._header_cache, cache_key)
+                if cached and table in cached[1]:
                     self._headers[table] = cached[1][table]
                     self._last_header_cache_hit = True
                     return self._headers[table]
@@ -473,18 +528,18 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         self._headers[table] = headers
         if not self._injected_spreadsheet:
             with self._snapshot_lock:
-                cached = self._header_cache.get(cache_key)
-                current = dict(cached[1]) if cached and cached[0] > time.monotonic() else {}
+                cached = self._cache_get_locked(self._header_cache, cache_key)
+                current = dict(cached[1]) if cached else {}
                 current[table] = headers
-                self._header_cache[cache_key] = (time.monotonic() + self._snapshot_ttl_seconds, current)
+                self._cache_store_locked(self._header_cache, cache_key, (time.monotonic() + self._snapshot_ttl_seconds, current))
         return headers
 
     def _restore_snapshot(self) -> bool:
         if self._injected_spreadsheet:
             return False
         with self._snapshot_lock:
-            cached = self._snapshot_cache.get(self._cache_key())
-            if not cached or cached[0] <= time.monotonic():
+            cached = self._cache_get_locked(self._snapshot_cache, self._cache_key())
+            if not cached:
                 return False
             self._tables = dict(cached[1])
             self._headers.update({name: value[0] for name, value in cached[1].items()})
@@ -494,7 +549,11 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         if self._injected_spreadsheet:
             return
         with self._snapshot_lock:
-            self._snapshot_cache[self._cache_key()] = (time.monotonic() + self._snapshot_ttl_seconds, dict(self._tables))
+            key = self._cache_key()
+            if self._snapshot_within_budget(self._tables):
+                self._cache_store_locked(self._snapshot_cache, key, (time.monotonic() + self._snapshot_ttl_seconds, dict(self._tables)))
+            else:
+                self._snapshot_cache.pop(key, None)
 
     def _rows(self, table: str) -> list[dict[str, Any]]:
         return self._load_table(table)[1]
@@ -509,9 +568,8 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         return "string"
 
     def inspect_schema(self) -> dict[str, Any]:
-        # Schema discovery reads every worksheet. The builder calls this during
-        # source resolution and validation, so cache it for the request-local
-        # adapter to avoid rapidly exhausting the Sheets read quota.
+        # Enumerate headers and a small preview only. Full-table reads here made
+        # merely opening a source scale with every cell in every worksheet.
         if self._schema is not None:
             return self._schema
         if self._excel_file:
@@ -531,18 +589,17 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         tables = []
         for worksheet in self.spreadsheet.worksheets():
             name = worksheet.title
-            rows = self._rows(name)
-            headers = self._load_table(name)[0]
+            headers = self._load_headers(name)
+            sample_rows = self.fetch_rows(name, limit=20) if headers else []
             columns = [{
                 "name": header,
-                "type": self._column_type([row.get(header) for row in rows]),
-                "nullable": any(row.get(header) in (None, "") for row in rows),
+                "type": "unknown",
+                "nullable": None,
                 "default": None,
                 "primary_key": False,
             } for header in headers if header]
-            tables.append({"name": name, "row_count": len(rows), "columns": columns, "foreign_keys": [], "sample_rows": rows[:5]})
+            tables.append({"name": name, "row_count": None, "columns": columns, "foreign_keys": [], "sample_rows": sample_rows[:5]})
         self._schema = {"source_type": self.source_type, "spreadsheet_id": self.config["spreadsheet_id"], "tables": tables}
-        self._store_snapshot()
         return self._schema
 
     def table_columns(self, table: str) -> set[str]:
@@ -617,7 +674,11 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
         if key_column is not None and keys is not None and not keys:
             return []
         last_row = len(self._excel_tables[table][1]) + 1 if self._excel_file else self._worksheet(table).row_count
-        rows, metrics = self._read_projected_rows(table, requested, 2, last_row)
+        # Sampling and list-style reads must not download the entire worksheet.
+        # Key handoffs still scan the key column range because Sheets has no SQL
+        # WHERE pushdown; callers use those for explicit cross-source joins.
+        end_row = min(last_row, limit + 1) if key_column is None and keys is None else last_row
+        rows, metrics = self._read_projected_rows(table, requested, 2, end_row)
         if key_column is not None and keys is not None:
             rows = [row for row in rows if any(self._same_key(row.get(key_column), key) for key in keys)]
         result = [{column: row.get(column) for column in (columns or requested)} for row in rows[:limit]]

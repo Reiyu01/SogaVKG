@@ -37,7 +37,24 @@ class PostgreSQLSourceAdapter(SourceAdapter):
         password = self.config.get("password") or os.getenv(credential_ref or "")
         if not password:
             raise ValueError("PostgreSQL source has no saved password; enter it in the source settings or configure a credential_ref environment variable")
-        return psycopg.connect(host=self.config["host"], port=self.config.get("port", 5432), dbname=self.config["database"], user=self.config["username"], password=password, row_factory=dict_row)
+        from app.adapters.sqlalchemy_core import resolve_postgres_host
+        host = str(self.config["host"])
+        hostaddr = resolve_postgres_host(host)
+        try:
+            connect_timeout = max(1, min(int(os.getenv("SOGAVKG_SOURCE_CONNECT_TIMEOUT_SECONDS", "10")), 60))
+        except ValueError:
+            connect_timeout = 10
+        return psycopg.connect(
+            host=host,
+            hostaddr=hostaddr,
+            port=self.config.get("port", 5432),
+            dbname=self.config["database"],
+            user=self.config["username"],
+            password=password,
+            row_factory=dict_row,
+            connect_timeout=connect_timeout,
+            application_name="SogaVKG",
+        )
 
     def inspect_schema(self) -> dict[str, Any]:
         with self._connection() as connection, connection.cursor() as cursor:
@@ -61,9 +78,13 @@ class PostgreSQLSourceAdapter(SourceAdapter):
                     ORDER BY kcu.ordinal_position""", (name,))
                 foreign_keys = [{"column": item["column_name"], "target_table": item["target_table"], "target_column": item["target_column"]} for item in cursor.fetchall()]
                 cursor.execute(f"SELECT * FROM {quote_identifier(name)} LIMIT 5"); samples = cursor.fetchall()
-                cursor.execute(f"SELECT COUNT(*) AS count FROM {quote_identifier(name)}"); count = cursor.fetchone()["count"]
-                tables.append({"name": name, "row_count": count, "columns": columns, "foreign_keys": foreign_keys, "sample_rows": samples})
+                tables.append({"name": name, "row_count": None, "columns": columns, "foreign_keys": foreign_keys, "sample_rows": samples})
         return {"source_type": self.source_type, "tables": tables}
+
+    def count_table_rows(self, table: str) -> int:
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute(f"SELECT COUNT(*) AS count FROM {quote_identifier(table)}")
+            return int(cursor.fetchone()["count"])
 
     def table_columns(self, table: str) -> set[str]:
         with self._connection() as connection, connection.cursor() as cursor:
@@ -77,6 +98,22 @@ class PostgreSQLSourceAdapter(SourceAdapter):
     def read_rows(self, table: str) -> list[dict[str, Any]]:
         with self._connection() as connection, connection.cursor() as cursor:
             cursor.execute(f"SELECT * FROM {quote_identifier(table)}"); return cursor.fetchall()
+
+    def iter_rows(self, table: str, *, columns: set[str] | None = None, batch_size: int = 1_000):
+        if batch_size < 1 or batch_size > 10_000:
+            raise ValueError("Row iteration batch size must be between 1 and 10000")
+        available = self.table_columns(table)
+        selected = columns or available
+        if not selected or not selected <= available:
+            raise ValueError("Invalid table columns for row iteration")
+        projection = ", ".join(quote_identifier(column) for column in sorted(selected))
+        cursor_name = f"sogavkg_{uuid.uuid4().hex}"
+        with self._connection() as connection, connection.cursor(name=cursor_name) as cursor:
+            cursor.itersize = batch_size
+            cursor.execute(f"SELECT {projection} FROM {quote_identifier(table)}")
+            while rows := cursor.fetchmany(batch_size):
+                for row in rows:
+                    yield dict(row)
 
     def fetch_rows(self, table: str, *, columns: set[str] | None = None, key_column: str | None = None, keys: set[Any] | None = None, limit: int = 500) -> list[dict[str, Any]]:
         if limit < 1 or limit > 5_000:
@@ -166,7 +203,11 @@ class PostgreSQLSourceAdapter(SourceAdapter):
 
     def values(self, table: str, column: str) -> set[Any]:
         with self._connection() as connection, connection.cursor() as cursor:
-            cursor.execute(f"SELECT {quote_identifier(column)} AS value FROM {quote_identifier(table)}"); return {item["value"] for item in cursor.fetchall()}
+            cursor.execute(
+                f"SELECT DISTINCT {quote_identifier(column)} AS value FROM {quote_identifier(table)} "
+                f"WHERE {quote_identifier(column)} IS NOT NULL"
+            )
+            return {item["value"] for item in cursor.fetchall()}
 
     def find_rows(self, table: str, column: str | None = None, value: Any = None, limit: int = 300, *, columns: set[str] | None = None) -> list[dict[str, Any]]:
         available = self.table_columns(table)

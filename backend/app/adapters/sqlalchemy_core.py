@@ -2,32 +2,129 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
+from collections import OrderedDict
+import ipaddress
+import os
 from pathlib import Path
+import socket
+from threading import Lock
 from typing import Any
 
 from sqlalchemy import MetaData, String, Table, cast, create_engine, func, select
 from sqlalchemy.engine import Engine, URL
 
 
-@lru_cache(maxsize=128)
+_engine_lock = Lock()
+_sqlite_engines: OrderedDict[str, Engine] = OrderedDict()
+_postgres_engines: OrderedDict[tuple[str, str, int, str, str, str], Engine] = OrderedDict()
+_SQLITE_ENGINE_CACHE_SIZE = 16
+_POSTGRES_ENGINE_CACHE_SIZE = 8
+
+
+def resolve_postgres_host(host: str) -> str:
+    """Resolve a PostgreSQL host once and reject unsafe addresses by default.
+
+    Public addresses are accepted. Private, loopback, link-local, and other
+    non-global ranges require an explicit deployment CIDR allowlist. The
+    returned address is passed as libpq's hostaddr so the connection uses the
+    address that was checked rather than resolving the hostname again.
+    """
+    raw_host = str(host).strip().strip("[]")
+    if not raw_host:
+        raise ValueError("PostgreSQL host is empty")
+    try:
+        addresses = [ipaddress.ip_address(raw_host)]
+    except ValueError:
+        try:
+            resolved = socket.getaddrinfo(raw_host, None, type=socket.SOCK_STREAM)
+        except OSError as error:
+            raise ValueError("PostgreSQL host could not be resolved") from error
+        addresses = list(dict.fromkeys(ipaddress.ip_address(item[4][0]) for item in resolved))
+    if not addresses:
+        raise ValueError("PostgreSQL host did not resolve to an IP address")
+
+    allowed_networks = []
+    for value in os.getenv("SOGAVKG_POSTGRES_ALLOWED_CIDRS", "").split(","):
+        value = value.strip()
+        if value:
+            try:
+                allowed_networks.append(ipaddress.ip_network(value, strict=False))
+            except ValueError as error:
+                raise ValueError("SOGAVKG_POSTGRES_ALLOWED_CIDRS contains an invalid CIDR") from error
+
+    for address in addresses:
+        comparable = getattr(address, "ipv4_mapped", None) or address
+        allowed = any(comparable.version == network.version and comparable in network for network in allowed_networks)
+        if not comparable.is_global and not allowed:
+            raise ValueError(
+                "PostgreSQL host resolves to a private or reserved network; "
+                "add only the required network to SOGAVKG_POSTGRES_ALLOWED_CIDRS"
+            )
+    return str(addresses[0])
+
+
+def _cached_engine(cache: OrderedDict, key: Any, max_entries: int, factory) -> Engine:
+    """Keep a bounded process-local pool registry and close idle pools on eviction."""
+    with _engine_lock:
+        engine = cache.get(key)
+        if engine is not None:
+            cache.move_to_end(key)
+            return engine
+        engine = factory()
+        cache[key] = engine
+        while len(cache) > max_entries:
+            _, evicted = cache.popitem(last=False)
+            evicted.dispose()
+        return engine
+
+
 def sqlite_engine(path: str) -> Engine:
-    """Reuse a process-local pooled Engine for a SQLite source file."""
-    return create_engine(URL.create("sqlite", database=str(Path(path).expanduser().resolve())), pool_pre_ping=True)
-
-
-@lru_cache(maxsize=128)
-def postgres_engine(host: str, port: int, database: str, username: str, password: str) -> Engine:
-    """Reuse an Engine per PostgreSQL credential set without parsing secrets from a URL string."""
-    url = URL.create(
-        "postgresql+psycopg",
-        username=username,
-        password=password,
-        host=host,
-        port=port,
-        database=database,
+    """Reuse a bounded process-local Engine for a SQLite source file."""
+    resolved_path = str(Path(path).expanduser().resolve())
+    return _cached_engine(
+        _sqlite_engines,
+        resolved_path,
+        _SQLITE_ENGINE_CACHE_SIZE,
+        lambda: create_engine(
+            URL.create("sqlite", database=resolved_path),
+            pool_pre_ping=True,
+            pool_size=1,
+            max_overflow=0,
+            pool_timeout=10,
+        ),
     )
-    return create_engine(url, pool_pre_ping=True, pool_recycle=1800)
+
+
+def postgres_engine(host: str, port: int, database: str, username: str, password: str) -> Engine:
+    """Reuse a bounded Engine per PostgreSQL credential set."""
+    hostaddr = resolve_postgres_host(host)
+    key = (host, hostaddr, port, database, username, password)
+
+    def create_postgres_engine() -> Engine:
+        url = URL.create(
+            "postgresql+psycopg",
+            username=username,
+            password=password,
+            host=host,
+            port=port,
+            database=database,
+        )
+        return create_engine(
+            url,
+            pool_pre_ping=True,
+            pool_recycle=1800,
+            pool_size=1,
+            max_overflow=1,
+            pool_timeout=10,
+            connect_args={"connect_timeout": 10, "hostaddr": hostaddr},
+        )
+
+    return _cached_engine(
+        _postgres_engines,
+        key,
+        _POSTGRES_ENGINE_CACHE_SIZE,
+        create_postgres_engine,
+    )
 
 
 def _table(engine: Engine, name: str) -> Table:

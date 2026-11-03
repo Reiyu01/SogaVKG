@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import signal
 import time
 import uuid
@@ -15,6 +16,7 @@ from app.core.config import PLATFORM_STATE_DB_PATH
 from app.repositories.platform_state import PlatformStateRepository
 from app.services.automation_executor import _public_rows, execute_flow
 
+logger = logging.getLogger(__name__)
 state = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
 running = True
 
@@ -30,11 +32,11 @@ def _run(flow: dict) -> None:
     user_id = flow.get("owner_user_id") or project.get("owner_user_id")
     user = state.get_user_by_id(user_id) if user_id else None
     if not user or not user.get("active"):
-        print(f"[automation] skip {flow_id}: owner account is unavailable")
+        logger.warning("Skipping automation flow %s: owner account is unavailable", flow_id)
         return
     if user.get("role") != "admin" and not state.project_access(project_id, user_id):
         state.set_automation_flow_enabled(project_id, flow_id, False)
-        print(f"[automation] disabled {flow_id}: owner no longer has project access")
+        logger.warning("Disabled automation flow %s because its owner no longer has project access", flow_id)
         return
     trigger_records = {}
     has_schedule = False
@@ -75,29 +77,30 @@ def _run(flow: dict) -> None:
         result = execute_flow(project_id, flow, user_id=user_id, trigger_type="schedule" if has_schedule else "data_change", trigger_input={"run_id": run_id, "trigger_records": trigger_records})
         status = "waiting_approval" if result.get("awaiting_approval") else "completed"
         state.update_automation_flow_run(project_id, run_id, status=status, output=result)
-        print(f"[automation] {flow_id} {status}; {len(result.get('steps', []))} nodes, "
-              f"{result.get('record_count', 0)} output records, "
-              f"{result.get('notifications_created', 0)} notifications, "
-              f"{result.get('notifications_deduplicated', 0)} duplicates skipped")
+        logger.info(
+            "Automation flow %s %s; %s nodes, %s output records, %s notifications, %s duplicates skipped",
+            flow_id, status, len(result.get("steps", [])), result.get("record_count", 0),
+            result.get("notifications_created", 0), result.get("notifications_deduplicated", 0),
+        )
     except Exception as error:
         if run_id:
             try:
                 state.update_automation_flow_run(project_id, run_id, status="failed", output={"steps": []}, error=str(error)[:1000])
             except Exception as save_error:
-                print(f"[automation] could not save failed run {run_id}: {save_error}")
-        print(f"[automation] {flow_id} failed: {error}")
+                logger.exception("Could not save failed automation run %s: %s", run_id, save_error)
+        logger.exception("Automation flow %s failed", flow_id)
 
 
 def main() -> None:
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
-    print("[automation] worker started; polling every 5 seconds")
+    logger.info("Automation worker started; polling every 5 seconds")
     while running:
         try:
             for flow in state.claim_due_automation_flows():
                 _run(flow)
         except Exception as error:
-            print(f"[automation] worker loop error: {error}")
+            logger.exception("Automation worker loop failed")
         time.sleep(5)
 
 

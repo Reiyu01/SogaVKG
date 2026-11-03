@@ -40,21 +40,28 @@ class UploadedTableAdapter:
                 name = (table_name or path.stem)[:120] or "table"
                 return {name: frame}, {name: [str(item or "") for item in headers]}
             if suffix == ".xlsx":
-                workbook = pd.ExcelFile(path, engine="openpyxl")
-                raw_workbook = load_workbook(path, read_only=True, data_only=True)
-                tables: dict[str, pd.DataFrame] = {}
-                headers: dict[str, list[str]] = {}
-                if table_name and table_name not in workbook.sheet_names:
-                    raise ValueError(f"Worksheet {table_name!r} does not exist")
-                sheet_names = [table_name] if table_name else workbook.sheet_names
-                for sheet_name in sheet_names:
-                    frame = pd.read_excel(workbook, sheet_name=sheet_name, dtype=object, keep_default_na=False)
-                    tables[sheet_name] = frame
-                    worksheet = raw_workbook[sheet_name]
-                    raw_header = next(worksheet.iter_rows(min_row=1, max_row=1, values_only=True), ())
-                    headers[sheet_name] = [str(item or "") for item in raw_header]
-                raw_workbook.close()
-                return tables, headers
+                workbook = None
+                raw_workbook = None
+                try:
+                    workbook = pd.ExcelFile(path, engine="openpyxl")
+                    raw_workbook = load_workbook(path, read_only=True, data_only=True)
+                    tables: dict[str, pd.DataFrame] = {}
+                    headers: dict[str, list[str]] = {}
+                    if table_name and table_name not in workbook.sheet_names:
+                        raise ValueError(f"Worksheet {table_name!r} does not exist")
+                    sheet_names = [table_name] if table_name else workbook.sheet_names
+                    for sheet_name in sheet_names:
+                        frame = pd.read_excel(workbook, sheet_name=sheet_name, dtype=object, keep_default_na=False)
+                        tables[sheet_name] = frame
+                        worksheet = raw_workbook[sheet_name]
+                        raw_header = next(worksheet.iter_rows(min_row=1, max_row=1, values_only=True), ())
+                        headers[sheet_name] = [str(item or "") for item in raw_header]
+                    return tables, headers
+                finally:
+                    if workbook is not None:
+                        workbook.close()
+                    if raw_workbook is not None:
+                        raw_workbook.close()
         except Exception as error:
             raise ValueError(f"Could not parse uploaded table: {error}") from error
         raise ValueError("Supported tabular uploads are CSV, TSV, and XLSX")

@@ -1,7 +1,10 @@
 from pathlib import Path
 from typing import Any
+import logging
 
 import yaml
+
+logger = logging.getLogger(__name__)
 
 
 class SemanticMapper:
@@ -58,8 +61,7 @@ class SemanticMapper:
             )
 
         for file_path in yaml_files:
-            
-            print(f"--> 正在載入檔案: {file_path.resolve()}")
+            logger.debug("Loading semantic mapping %s", file_path.name)
             with open(
                 file_path,
                 "r",

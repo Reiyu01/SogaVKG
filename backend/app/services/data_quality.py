@@ -18,19 +18,41 @@ def preview_mappings_by_source(mapper: SemanticMapper, sources: dict[str, Source
     for entity, mapping in selected_mappings:
         adapter = adapters[entity]
         ingestion = mapping.get("ingestion", {}); table = ingestion.get("source_table"); primary_key = ingestion.get("primary_key", "id")
-        rows = adapter.read_rows(table)
-        valid_rows = [row for row in rows if row.get(primary_key) is not None]
-        relations = []
+        columns = adapter.table_columns(table)
+        row_count = 0
+        valid_count = 0
+        missing_primary_key_samples = []
+        relation_states = []
         for name, relation in mapping.get("relations", {}).items():
             foreign_key = relation.get("ingestion", {}).get("foreign_key"); target = relation.get("target", {}).get("entity")
             target_mapping = mapper.get_entity(target); target_table = target_mapping.get("ingestion", {}).get("source_table")
             target_key = relation.get("ingestion", {}).get("target_key") or target_mapping.get("ingestion", {}).get("primary_key", "id")
             target_ids = adapters[target].values(target_table, target_key)
-            candidates = [row for row in valid_rows if row.get(foreign_key) is not None]
-            unmatched = [row for row in candidates if row.get(foreign_key) not in target_ids]
-            unmatched_samples = [{"foreign_key": row.get(foreign_key), "primary_key": row.get(primary_key)} for row in candidates if row.get(foreign_key) not in target_ids][:20]
-            relations.append({"name": name, "candidates": len(candidates), "matched": len(candidates) - len(unmatched), "unmatched": len(unmatched), "unmatched_samples": unmatched_samples})
-        preview.append({"entity": entity, "source_table": table, "rows": len(rows), "nodes": len(valid_rows), "skipped_missing_primary_key": len(rows) - len(valid_rows), "missing_primary_key_samples": [row for row in rows if row.get(primary_key) is None][:20], "duplicate_primary_keys": adapter.duplicate_keys(table, primary_key), "relations": relations})
+            relation_states.append({"name": name, "foreign_key": foreign_key, "target_ids": target_ids, "candidates": 0, "matched": 0, "unmatched": 0, "unmatched_samples": []})
+
+        row_iterator = getattr(adapter, "iter_rows", None)
+        rows = row_iterator(table, columns=columns, batch_size=1_000) if row_iterator else iter(adapter.read_rows(table))
+        for row in rows:
+            row_count += 1
+            if row.get(primary_key) is None:
+                if len(missing_primary_key_samples) < 20:
+                    missing_primary_key_samples.append(row)
+            else:
+                valid_count += 1
+            for state in relation_states:
+                foreign_value = row.get(state["foreign_key"])
+                if foreign_value is None or row.get(primary_key) is None:
+                    continue
+                state["candidates"] += 1
+                if foreign_value in state["target_ids"]:
+                    state["matched"] += 1
+                else:
+                    state["unmatched"] += 1
+                    if len(state["unmatched_samples"]) < 20:
+                        state["unmatched_samples"].append({"foreign_key": foreign_value, "primary_key": row.get(primary_key)})
+
+        relations = [{key: value for key, value in state.items() if key not in {"foreign_key", "target_ids"}} for state in relation_states]
+        preview.append({"entity": entity, "source_table": table, "rows": row_count, "nodes": valid_count, "skipped_missing_primary_key": row_count - valid_count, "missing_primary_key_samples": missing_primary_key_samples, "duplicate_primary_keys": adapter.duplicate_keys(table, primary_key), "relations": relations})
     return preview
 
 
