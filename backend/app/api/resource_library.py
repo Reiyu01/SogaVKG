@@ -43,7 +43,7 @@ class WorkspaceResourceRequest(BaseModel):
 class UserSourceRequest(BaseModel):
     source_id: str | None = None
     name: str = Field(min_length=1, max_length=120)
-    source_type: str = Field(pattern="^(postgresql|google_sheets)$")
+    source_type: str = Field(pattern="^(postgresql|google_sheets|http_json)$")
     config: dict
 
 
@@ -134,7 +134,7 @@ def save_user_source(body: UserSourceRequest, request: Request):
         if not (1 <= config["port"] <= 65535):
             raise HTTPException(400, "PostgreSQL Port 必須介於 1 到 65535")
         credential_type = "postgres_password"
-    else:
+    elif body.source_type == "google_sheets":
         spreadsheet_id = str(body.config.get("spreadsheet_id") or "").strip()
         if not spreadsheet_id:
             raise HTTPException(400, "Google Sheets 需要試算表 ID")
@@ -153,6 +153,30 @@ def save_user_source(body: UserSourceRequest, request: Request):
             secret = json.dumps(parsed, ensure_ascii=False)
         config = {"spreadsheet_id": spreadsheet_id}
         credential_type = "google_service_account"
+    else:
+        from app.adapters.http_json_source_adapter import validate_http_json_config
+        try:
+            config = validate_http_json_config(body.config)
+        except (TypeError, ValueError) as error:
+            raise HTTPException(400, str(error)) from error
+        secret_value = body.config.get("api_credential")
+        if secret_value is not None and not isinstance(secret_value, dict):
+            raise HTTPException(400, "HTTP JSON API 憑證格式必須是 JSON 物件")
+        auth_type = config["auth_type"]
+        if auth_type == "none" and secret_value is not None:
+            raise HTTPException(400, "驗證方式為無驗證時，不應提供 API 憑證")
+        if auth_type == "bearer" and secret_value and not str(secret_value.get("token") or "").strip():
+            raise HTTPException(400, "請輸入 Bearer Token")
+        if auth_type == "api_key" and secret_value and not str(secret_value.get("api_key") or "").strip():
+            raise HTTPException(400, "請輸入 API Key")
+        if auth_type == "basic" and secret_value and (not str(secret_value.get("username") or "").strip() or not str(secret_value.get("password") or "").strip()):
+            raise HTTPException(400, "請輸入 Basic 帳號與密碼")
+        has_old_credential = bool(existing and state.get_user_source_credential(existing["id"], user["id"]))
+        auth_changed = bool(existing and existing.get("config", {}).get("auth_type", "none") != auth_type)
+        if auth_type != "none" and not secret_value and (not has_old_credential or auth_changed):
+            raise HTTPException(400, "請輸入此 HTTP JSON API 所需的憑證")
+        secret = json.dumps(secret_value, ensure_ascii=False) if secret_value else None
+        credential_type = "http_api_credential"
     if secret:
         try:
             ensure_credential_encryption_available()
@@ -165,6 +189,8 @@ def save_user_source(body: UserSourceRequest, request: Request):
             store_user_source_credential(source, credential_type, secret)
         except (RuntimeError, ValueError) as error:
             raise HTTPException(503, str(error)) from error
+    elif body.source_type == "http_json" and config.get("auth_type") == "none" and existing:
+        state.delete_user_source_credential(source_id, user["id"])
     return _public_user_source(state.get_user_source(source_id, user["id"]) or source)
 
 

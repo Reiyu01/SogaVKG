@@ -12,7 +12,7 @@ const learningSteps = [
   {
     number: '02',
     title: '匯入資料來源',
-    description: '連接資料庫、試算表或上傳檔案；可先看 AI 建議與修改前後預覽。',
+    description: '連接資料庫、試算表、HTTP JSON API 或上傳檔案；可先看 AI 建議與修改前後預覽。',
     link: '/guide/docs/data-import',
     linkLabel: '查看資料導入步驟',
   },
@@ -50,6 +50,12 @@ const resources = [
     title: 'Auto-build API 教學',
     description: '用 API 傳入資料來源，自動分析並建立 Mapping。',
     to: '/guide/docs/auto-build-api',
+  },
+  {
+    category: 'API 整合',
+    title: 'HTTP JSON API 來源教學',
+    description: '設定 HTTPS GET 端點、API 憑證、JSON 資料列路徑與分頁。',
+    to: '/guide/docs/http-json-api',
   },
 ];
 

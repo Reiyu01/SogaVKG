@@ -181,7 +181,7 @@ function Input({ label, help, value, onChange, disabled = false, containerStyle,
   );
 }
 
-function BuildStatusOverview({ buildSources, schema, schemaError, schemaLoading, sourceId, sourceType, sourcePath, googleSheetsConfig, postgresConfig, knowledgeName, sources, selectedTables, entities, validation }) {
+function BuildStatusOverview({ buildSources, schema, schemaError, schemaLoading, sourceId, sourceType, sourcePath, googleSheetsConfig, postgresConfig, httpJsonConfig, knowledgeName, sources, selectedTables, entities, validation }) {
   let overviewSources = buildSources.length
     ? buildSources
     : schema
@@ -210,7 +210,7 @@ function BuildStatusOverview({ buildSources, schema, schemaError, schemaLoading,
   if (!sourceId && (schemaError || schemaLoading)) {
     overviewSources = [...overviewSources, {
       id: `draft-${sourceType}`,
-      name: sourceType === 'google_sheets' ? googleSheetsConfig.spreadsheet_id || knowledgeName : sourceType === 'postgresql' ? postgresConfig.database || knowledgeName : sourcePath.split('/').pop() || knowledgeName,
+      name: sourceType === 'http_json' ? httpJsonConfig.name || httpJsonConfig.base_url || knowledgeName : sourceType === 'google_sheets' ? googleSheetsConfig.spreadsheet_id || knowledgeName : sourceType === 'postgresql' ? postgresConfig.database || knowledgeName : sourcePath.split('/').pop() || knowledgeName,
       type: sourceType,
       status: schemaLoading ? 'loading' : 'error',
       error: schemaError || '',
@@ -236,6 +236,7 @@ function BuildStatusOverview({ buildSources, schema, schemaError, schemaLoading,
   const sourceTypeLabel = (type) => ({
     postgresql: 'PostgreSQL 資料庫',
     google_sheets: 'Google 試算表',
+    http_json: 'HTTP JSON API',
     sqlite: 'SQLite 資料庫',
     uploaded_file: '上傳檔案',
     prepared_dataset: '整理資料集',
@@ -316,11 +317,18 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
   const [sourcePath, setSourcePath] = useState(restoredDraft?.sourcePath || '');
   const [postgresConfig, setPostgresConfig] = useState({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '', ...(restoredDraft?.postgresConfig || {}) });
   const [googleSheetsConfig, setGoogleSheetsConfig] = useState(() => ({ spreadsheet_id: '', credential_ref: '', ...(restoredDraft?.googleSheetsConfig || {}), service_account_json: '' }));
+  const [httpJsonConfig, setHttpJsonConfig] = useState(() => ({
+    name: '', base_url: '', auth_type: 'none', api_key_header: 'X-API-Key', api_token: '', api_username: '', api_password: '',
+    resources_json: JSON.stringify([{ name: 'records', path: '/v1/records', records_path: 'data', pagination: { type: 'none' }, params: {}, filter_params: {} }], null, 2),
+    ...(restoredDraft?.httpJsonConfig || {}),
+  }));
   const [sourceId, setSourceId] = useState(initialSourceId || restoredDraft?.sourceId || null);
   const [sources, setSources] = useState([]);
   const [projects, setProjects] = useState([]);
   const [projectId, setProjectId] = useState(fixedProjectId || restoredDraft?.projectId || null);
   const [sourceSaving, setSourceSaving] = useState(false);
+  const [httpOpenApiOperations, setHttpOpenApiOperations] = useState([]);
+  const [httpOpenApiPath, setHttpOpenApiPath] = useState('');
   const [schema, setSchema] = useState(initialSourceId ? null : restoredDraft?.schema || null);
   const [buildSources, setBuildSources] = useState(initialSourceId ? [] : restoredDraft?.buildSources || []);
   const [schemaLoading, setSchemaLoading] = useState(false);
@@ -344,6 +352,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
       // Never persist a raw database password in browser storage.
       postgresConfig: { host: postgresConfig.host, port: postgresConfig.port, database: postgresConfig.database, username: postgresConfig.username, credential_ref: postgresConfig.credential_ref },
       googleSheetsConfig: { spreadsheet_id: googleSheetsConfig.spreadsheet_id, credential_ref: googleSheetsConfig.credential_ref },
+      httpJsonConfig: { name: httpJsonConfig.name, base_url: httpJsonConfig.base_url, auth_type: httpJsonConfig.auth_type, api_key_header: httpJsonConfig.api_key_header, resources_json: httpJsonConfig.resources_json },
       schema,
       buildSources,
       selectedTables,
@@ -355,7 +364,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
     } catch {
       // The current page remains usable if browser storage is unavailable.
     }
-  }, [fixedProjectId, step, knowledgeName, sourceType, sourcePath, sourceId, postgresConfig, googleSheetsConfig, schema, buildSources, selectedTables, entities, selectedTemplateId]);
+  }, [fixedProjectId, step, knowledgeName, sourceType, sourcePath, sourceId, postgresConfig, googleSheetsConfig, httpJsonConfig.name, httpJsonConfig.base_url, httpJsonConfig.auth_type, httpJsonConfig.api_key_header, httpJsonConfig.resources_json, schema, buildSources, selectedTables, entities, selectedTemplateId]);
 
   const [jobId, setJobId] = useState(null);
   const [job, setJob] = useState(null);
@@ -408,6 +417,40 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
       .catch(() => setSources([]));
   }, [projectId]);
 
+  async function importHttpOpenApi(file) {
+    if (!file) return;
+    setSchemaError(null);
+    try {
+      if (file.size > 1_000_000) throw new Error('OpenAPI 規格需小於 1 MB。');
+      const specText = await file.text();
+      const response = await authenticatedFetch(apiUrl('/builder/source/http-json/openapi-preview'), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ spec_text: specText }),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(formatApiError(body, response.status, response.headers.get('content-type') || ''));
+      }
+      const result = await response.json();
+      setHttpOpenApiOperations(result.operations || []);
+      setHttpOpenApiPath('');
+      if (!result.operations?.length) setSchemaError('規格中沒有可快速加入的 GET 端點；含必填 Path Parameter 的端點請手動設定。');
+    } catch (error) { setSchemaError(error.message || '無法讀取 OpenAPI 規格。'); }
+  }
+
+  function addHttpOpenApiResource() {
+    const operation = httpOpenApiOperations.find((item) => item.path === httpOpenApiPath);
+    if (!operation) return;
+    try {
+      const resources = JSON.parse(httpJsonConfig.resources_json || '[]');
+      const tail = operation.path.split('/').filter(Boolean).pop() || 'records';
+      const name = (operation.operation_id || tail).replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 80) || `resource_${resources.length + 1}`;
+      resources.push({ name, path: operation.path, records_path: 'data', pagination: { type: 'none' }, params: {}, filter_params: {} });
+      setHttpJsonConfig((current) => ({ ...current, resources_json: JSON.stringify(resources, null, 2) }));
+      setHttpOpenApiPath('');
+      setSchemaError(null);
+    } catch (error) { setSchemaError(`API 資源 JSON 格式錯誤：${error.message}`); }
+  }
+
   useEffect(() => {
     if (!initialSourceId || !sources.length) return;
     const importedSource = sources.find((item) => item.id === initialSourceId);
@@ -415,6 +458,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
     setSourceId(importedSource.id);
     setSourceType(importedSource.source_type);
     setSourcePath(importedSource.config.path || '');
+    if (importedSource.source_type === 'http_json') setHttpJsonConfig({ name: importedSource.name, base_url: importedSource.config.base_url || '', auth_type: importedSource.config.auth_type || 'none', api_key_header: importedSource.config.api_key_header || 'X-API-Key', api_token: '', api_username: '', api_password: '', resources_json: JSON.stringify(importedSource.config.resources || [], null, 2) });
   }, [initialSourceId, sources]);
 
   useEffect(() => {
@@ -436,15 +480,24 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
     setSourceSaving(true);
     setSchemaError(null);
     try {
+      const httpConfig = sourceType === 'http_json' ? {
+        base_url: httpJsonConfig.base_url.trim(),
+        auth_type: httpJsonConfig.auth_type,
+        api_key_header: httpJsonConfig.api_key_header.trim() || 'X-API-Key',
+        resources: JSON.parse(httpJsonConfig.resources_json || '[]'),
+        ...((httpJsonConfig.auth_type === 'bearer' && httpJsonConfig.api_token) ? { api_credential: { token: httpJsonConfig.api_token } } : {}),
+        ...((httpJsonConfig.auth_type === 'api_key' && httpJsonConfig.api_token) ? { api_credential: { api_key: httpJsonConfig.api_token } } : {}),
+        ...((httpJsonConfig.auth_type === 'basic' && (httpJsonConfig.api_username || httpJsonConfig.api_password)) ? { api_credential: { username: httpJsonConfig.api_username, password: httpJsonConfig.api_password } } : {}),
+      } : null;
       const res = await authenticatedFetch(apiUrl('/builder/sources'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           source_id: sourceId,
-          name: sources.find((item) => item.id === sourceId)?.name || (sourceType === 'postgresql' ? (postgresConfig.database || 'PostgreSQL 資料庫') : sourceType === 'google_sheets' ? (googleSheetsConfig.spreadsheet_id || 'Google 試算表') : sourceType === 'sqlite' ? (sourcePath.split('/').pop() || 'SQLite 資料庫') : (knowledgeName.trim() || '資料來源')),
+          name: sources.find((item) => item.id === sourceId)?.name || (sourceType === 'http_json' ? (httpJsonConfig.name.trim() || 'HTTP JSON API') : sourceType === 'postgresql' ? (postgresConfig.database || 'PostgreSQL 資料庫') : sourceType === 'google_sheets' ? (googleSheetsConfig.spreadsheet_id || 'Google 試算表') : sourceType === 'sqlite' ? (sourcePath.split('/').pop() || 'SQLite 資料庫') : (knowledgeName.trim() || '資料來源')),
           project_id: projectId,
           source_type: sourceType,
-          config: sourceType === 'sqlite' ? { path: sourcePath } : sourceType === 'postgresql' ? { ...postgresConfig, port: Number(postgresConfig.port) } : { ...googleSheetsConfig },
+          config: sourceType === 'sqlite' ? { path: sourcePath } : sourceType === 'postgresql' ? { ...postgresConfig, port: Number(postgresConfig.port) } : sourceType === 'http_json' ? httpConfig : { ...googleSheetsConfig },
         }),
       });
       if (!res.ok) { const body = await res.json().catch(() => null); throw new Error(formatApiError(body, res.status, res.headers.get('content-type') || '')); }
@@ -453,6 +506,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
       setSourceId(source.id);
       setPostgresConfig((current) => ({ ...current, password: '' }));
       setGoogleSheetsConfig((current) => ({ ...current, service_account_json: '' }));
+      setHttpJsonConfig((current) => ({ ...current, api_token: '', api_username: '', api_password: '' }));
       if (source.source_type === 'sqlite') setSourcePath(source.config.path);
       return source;
     } catch (err) {
@@ -474,6 +528,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
     setSourcePath('');
     setPostgresConfig({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '' });
     setGoogleSheetsConfig({ spreadsheet_id: '', credential_ref: '', service_account_json: '' });
+    setHttpJsonConfig({ name: '', base_url: '', auth_type: 'none', api_key_header: 'X-API-Key', api_token: '', api_username: '', api_password: '', resources_json: JSON.stringify([{ name: 'records', path: '/v1/records', records_path: 'data', pagination: { type: 'none' }, params: {}, filter_params: {} }], null, 2) });
     setSourceId(null);
     setSchema(null);
     setBuildSources([]);
@@ -489,7 +544,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
     let currentSourceId = sourceId;
 
     try {
-        if (!sourceId || ['sqlite', 'postgresql', 'google_sheets'].includes(sourceType)) {
+        if (!sourceId || ['sqlite', 'postgresql', 'google_sheets', 'http_json'].includes(sourceType)) {
           resolvedSource = await saveSourceProfile();
           if (!resolvedSource) return;
         }
@@ -907,7 +962,7 @@ async function startBuild() {
             {sources.length > 0 && (
               <label style={{ display: 'block', marginBottom: 18, fontSize: 13, color: '#555' }}>
                 使用已儲存的資料來源
-                <HelpTip>已儲存來源可重複用於這個專案。選取它會讓這次建立的資料模型綁定到該資料庫或試算表。</HelpTip>
+                <HelpTip>已儲存來源可重複用於這個專案。選取它會讓這次建立的資料模型綁定到該資料庫、試算表或 API。</HelpTip>
                 <select value={sourceId || ''} onChange={(event) => {
                   const source = sources.find((item) => item.id === event.target.value);
                   setSourceId(source?.id || null);
@@ -918,9 +973,10 @@ async function startBuild() {
                   setSourcePath(source.config.path || '');
                   if (source.source_type === 'postgresql') setPostgresConfig({ host: source.config.host || '', port: String(source.config.port || 5432), database: source.config.database || '', username: source.config.username || '', credential_ref: source.config.credential_ref || '', password: '' });
                   if (source.source_type === 'google_sheets') setGoogleSheetsConfig({ spreadsheet_id: source.config.spreadsheet_id || '', credential_ref: source.config.credential_ref || '', service_account_json: '' });
+                  if (source.source_type === 'http_json') setHttpJsonConfig({ name: source.name, base_url: source.config.base_url || '', auth_type: source.config.auth_type || 'none', api_key_header: source.config.api_key_header || 'X-API-Key', api_token: '', api_username: '', api_password: '', resources_json: JSON.stringify(source.config.resources || [], null, 2) });
                 }} style={{ display: 'block', width: '100%', marginTop: 6, padding: '9px 11px', border: '1px solid #d8d8d8', borderRadius: 7 }}>
                   <option value="">新增或本次臨時使用資料來源</option>
-                  {sources.filter((source) => source.active).map((source) => <option key={source.id} value={source.id}>{source.name}（{source.source_type === 'uploaded_file' ? '系統上傳檔' : source.source_type === 'prepared_dataset' ? '已整理資料集' : source.source_type}）</option>)}
+                  {sources.filter((source) => source.active).map((source) => <option key={source.id} value={source.id}>{source.name}（{source.source_type === 'uploaded_file' ? '系統上傳檔' : source.source_type === 'prepared_dataset' ? '已整理資料集' : source.source_type === 'http_json' ? 'HTTP JSON API' : source.source_type}）</option>)}
                 </select>
                 <div style={{ marginTop: 5, color: '#667085', fontSize: 12 }}>選擇後按「連線並讀取結構」，再選擇要建模的資料表。</div>
               </label>
@@ -943,12 +999,14 @@ async function startBuild() {
                 display: 'flex',
                 gap: 12,
                 marginBottom: 18,
+                flexWrap: 'wrap',
             }}
             >
             {[
                 'sqlite',
                 'google_sheets',
                 'postgresql',
+                'http_json',
             ].map((type) => (
                 <button
                 key={type}
@@ -974,7 +1032,7 @@ async function startBuild() {
                     cursor: 'pointer',
                 }}
                 >
-                {{ sqlite: 'SQLite 資料庫', google_sheets: 'Google 試算表', postgresql: 'PostgreSQL 資料庫' }[type]}
+                {{ sqlite: 'SQLite 資料庫', google_sheets: 'Google 試算表', postgresql: 'PostgreSQL 資料庫', http_json: 'HTTP JSON API' }[type]}
                 </button>
             ))}
             </div></>}
@@ -1037,8 +1095,22 @@ async function startBuild() {
             <button onClick={saveSourceProfile} disabled={sourceSaving || !googleSheetsConfig.spreadsheet_id || (!googleSheetsConfig.credential_ref && !googleSheetsConfig.service_account_json && !googleSheetsConfig.credential_source_id && !sourceId)} style={{ marginTop: -4, marginBottom: 16, border: '1px solid #185fa5', borderRadius: 8, padding: '8px 12px', color: '#185fa5', background: '#fff', cursor: 'pointer' }}>{sourceSaving ? '儲存中...' : sourceId ? '更新資料來源' : '儲存為資料來源'}</button>
             </>}
 
+            {sourceType === 'http_json' && <>
+              <Input label="來源名稱" value={httpJsonConfig.name} onChange={(value) => setHttpJsonConfig((current) => ({ ...current, name: value }))} />
+              <Input label="HTTPS Base URL" help="僅支援公開 HTTPS API；本機與私有網路位址會被拒絕。" value={httpJsonConfig.base_url} onChange={(value) => setHttpJsonConfig((current) => ({ ...current, base_url: value }))} />
+              <label style={{ display: 'block', marginBottom: 14, fontSize: 13, color: '#555' }}>驗證方式<select value={httpJsonConfig.auth_type} onChange={(event) => setHttpJsonConfig((current) => ({ ...current, auth_type: event.target.value, api_token: '', api_username: '', api_password: '' }))} style={{ display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 6, padding: '9px 11px', border: '1px solid #d8d8d8', borderRadius: 7 }}><option value="none">無驗證</option><option value="bearer">Bearer Token</option><option value="api_key">API Key 標頭</option><option value="basic">Basic 帳密</option></select></label>
+              {httpJsonConfig.auth_type === 'bearer' && <Input label="Bearer Token" type="password" value={httpJsonConfig.api_token} onChange={(value) => setHttpJsonConfig((current) => ({ ...current, api_token: value }))} />}
+              {httpJsonConfig.auth_type === 'api_key' && <><Input label="API Key 標頭名稱" value={httpJsonConfig.api_key_header} onChange={(value) => setHttpJsonConfig((current) => ({ ...current, api_key_header: value }))} /><Input label="API Key" type="password" value={httpJsonConfig.api_token} onChange={(value) => setHttpJsonConfig((current) => ({ ...current, api_token: value }))} /></>}
+              {httpJsonConfig.auth_type === 'basic' && <><Input label="API 帳號" value={httpJsonConfig.api_username} onChange={(value) => setHttpJsonConfig((current) => ({ ...current, api_username: value }))} /><Input label="API 密碼" type="password" value={httpJsonConfig.api_password} onChange={(value) => setHttpJsonConfig((current) => ({ ...current, api_password: value }))} /></>}
+              <label style={{ display: 'block', marginBottom: 14, fontSize: 13, color: '#555' }}>匯入 OpenAPI 3.0／3.1 規格（選填）<input type="file" accept=".json,.yaml,.yml,application/json,text/yaml" onChange={(event) => importHttpOpenApi(event.target.files?.[0])} style={{ display: 'block', marginTop: 6 }} /></label>
+              {httpOpenApiOperations.length > 0 && <div style={{ display: 'flex', gap: 8, alignItems: 'end', marginBottom: 14, flexWrap: 'wrap' }}><label style={{ flex: '1 1 280px', fontSize: 13, color: '#555' }}>選擇 GET 端點<select value={httpOpenApiPath} onChange={(event) => setHttpOpenApiPath(event.target.value)} style={{ display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 6, padding: '9px 11px', border: '1px solid #d8d8d8', borderRadius: 7 }}><option value="">選擇規格中的端點</option>{httpOpenApiOperations.map((operation) => <option key={`${operation.path}:${operation.operation_id}`} value={operation.path}>{operation.summary} · {operation.path}</option>)}</select></label><button type="button" disabled={!httpOpenApiPath} onClick={addHttpOpenApiResource}>加入 GET 端點</button></div>}
+              <label style={{ display: 'block', marginBottom: 14, fontSize: 13, color: '#555' }}>API 資源設定（JSON；每個資源會成為一張資料表）<textarea rows="12" value={httpJsonConfig.resources_json} onChange={(event) => setHttpJsonConfig((current) => ({ ...current, resources_json: event.target.value }))} placeholder={'[{"name":"assets","path":"/v1/assets","records_path":"data.items","pagination":{"type":"offset","page_size":100,"max_pages":20},"filter_params":{"asset_code":"code"}}]'} style={{ display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 6, padding: '10px 12px', border: '1px solid #d8d8d8', borderRadius: 7, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }} /></label>
+              <p style={{ marginTop: -4, color: '#667085', fontSize: 12 }}>只呼叫唯讀 GET。Token、API Key 與密碼會加密保存，不會寫進 Mapping 或瀏覽器草稿。可在資源 JSON 設定 records_path、分頁、固定參數及欄位查詢參數。</p>
+              <button onClick={saveSourceProfile} disabled={sourceSaving || !httpJsonConfig.base_url.trim() || !httpJsonConfig.resources_json.trim()} style={{ marginTop: -4, marginBottom: 16, border: '1px solid #185fa5', borderRadius: 8, padding: '8px 12px', color: '#185fa5', background: '#fff', cursor: 'pointer' }}>{sourceSaving ? '儲存中...' : sourceId ? '更新資料來源' : '儲存為資料來源'}</button>
+            </>}
+
             {/* 尚未支援的資料來源 */}
-            {sourceType !== 'sqlite' && sourceType !== 'postgresql' && sourceType !== 'google_sheets' && sourceType !== 'uploaded_file' && sourceType !== 'prepared_dataset' && (
+            {sourceType !== 'sqlite' && sourceType !== 'postgresql' && sourceType !== 'google_sheets' && sourceType !== 'http_json' && sourceType !== 'uploaded_file' && sourceType !== 'prepared_dataset' && (
             <div
                 style={{
                 padding: 12,
@@ -1076,11 +1148,11 @@ async function startBuild() {
             }}
             disabled={
                 schemaLoading ||
-                sourceType !== 'sqlite' && sourceType !== 'postgresql' && sourceType !== 'google_sheets' && sourceType !== 'uploaded_file' && sourceType !== 'prepared_dataset'
+                !(sourceType === 'sqlite' || sourceType === 'postgresql' || sourceType === 'google_sheets' || sourceType === 'http_json' || sourceType === 'uploaded_file' || sourceType === 'prepared_dataset')
             }
             style={{
                 background:
-                sourceType === 'sqlite' || sourceType === 'postgresql' || sourceType === 'google_sheets' || sourceType === 'uploaded_file' || sourceType === 'prepared_dataset'
+                sourceType === 'sqlite' || sourceType === 'postgresql' || sourceType === 'google_sheets' || sourceType === 'http_json' || sourceType === 'uploaded_file' || sourceType === 'prepared_dataset'
                     ? '#185fa5'
                     : '#aaa',
 
@@ -1090,7 +1162,7 @@ async function startBuild() {
                 padding: '10px 16px',
 
                 cursor:
-                sourceType === 'sqlite' || sourceType === 'postgresql' || sourceType === 'google_sheets' || sourceType === 'uploaded_file' || sourceType === 'prepared_dataset'
+                sourceType === 'sqlite' || sourceType === 'postgresql' || sourceType === 'google_sheets' || sourceType === 'http_json' || sourceType === 'uploaded_file' || sourceType === 'prepared_dataset'
                     ? 'pointer'
                     : 'not-allowed',
 
@@ -1102,8 +1174,8 @@ async function startBuild() {
                 : '連線並讀取 Schema'}
             </button>
 
-            {buildSources.length > 0 && <section aria-label="本次建置的資料來源"><h4>本次建置的資料來源</h4><ul>{buildSources.map((item) => <li key={item.id}>{item.name} · {item.status === 'error' ? `連線失敗：${item.error}` : `已連線（${item.schema?.tables?.length || 0} 張表）`} <button type="button" onClick={() => { const source = sources.find((entry) => entry.id === item.id); if (!source) return; setSourceId(source.id); setSourceType(source.source_type); setSourcePath(source.config.path || ''); setSchema(item.schema); setSchemaError(item.error || null); if (source.source_type === 'postgresql') setPostgresConfig({ host: source.config.host || '', port: String(source.config.port || 5432), database: source.config.database || '', username: source.config.username || '', credential_ref: source.config.credential_ref || '', password: '' }); if (source.source_type === 'google_sheets') setGoogleSheetsConfig({ spreadsheet_id: source.config.spreadsheet_id || '', credential_ref: source.config.credential_ref || '', service_account_json: '' }); }}>編輯／重新驗證</button> <button type="button" onClick={() => { setBuildSources((current) => current.filter((source) => source.id !== item.id)); if (sourceId === item.id) { setSourceId(null); setSchema(null); setSchemaError(null); setSourcePath(''); setPostgresConfig({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '' }); setGoogleSheetsConfig({ spreadsheet_id: '', credential_ref: '', credential_source_id: '', service_account_json: '' }); } setEntities((current) => current.filter((entity) => entity.sourceId !== item.id)); setSelectedTables((current) => current.filter((key) => !key.startsWith(`${item.id}::`))); }}>移除</button></li>)}</ul></section>}
-            <button type="button" onClick={() => { setSourceId(null); setSchema(null); setSchemaError(null); setSourcePath(''); setPostgresConfig({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '' }); setGoogleSheetsConfig({ spreadsheet_id: '', credential_ref: googleSheetsConfig.credential_ref, credential_source_id: sourceType === 'google_sheets' ? sourceId : '', service_account_json: '' }); }}>{sourceType === 'google_sheets' ? '＋ 新增試算表' : '＋ 新增資料來源'}</button>
+            {buildSources.length > 0 && <section aria-label="本次建置的資料來源"><h4>本次建置的資料來源</h4><ul>{buildSources.map((item) => <li key={item.id}>{item.name} · {item.status === 'error' ? `連線失敗：${item.error}` : `已連線（${item.schema?.tables?.length || 0} 張表）`} <button type="button" onClick={() => { const source = sources.find((entry) => entry.id === item.id); if (!source) return; setSourceId(source.id); setSourceType(source.source_type); setSourcePath(source.config.path || ''); setSchema(item.schema); setSchemaError(item.error || null); if (source.source_type === 'postgresql') setPostgresConfig({ host: source.config.host || '', port: String(source.config.port || 5432), database: source.config.database || '', username: source.config.username || '', credential_ref: source.config.credential_ref || '', password: '' }); if (source.source_type === 'google_sheets') setGoogleSheetsConfig({ spreadsheet_id: source.config.spreadsheet_id || '', credential_ref: source.config.credential_ref || '', service_account_json: '' }); if (source.source_type === 'http_json') setHttpJsonConfig({ name: source.name, base_url: source.config.base_url || '', auth_type: source.config.auth_type || 'none', api_key_header: source.config.api_key_header || 'X-API-Key', api_token: '', api_username: '', api_password: '', resources_json: JSON.stringify(source.config.resources || [], null, 2) }); }}>編輯／重新驗證</button> <button type="button" onClick={() => { setBuildSources((current) => current.filter((source) => source.id !== item.id)); if (sourceId === item.id) { setSourceId(null); setSchema(null); setSchemaError(null); setSourcePath(''); setPostgresConfig({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '' }); setGoogleSheetsConfig({ spreadsheet_id: '', credential_ref: '', credential_source_id: '', service_account_json: '' }); setHttpJsonConfig({ name: '', base_url: '', auth_type: 'none', api_key_header: 'X-API-Key', api_token: '', api_username: '', api_password: '', resources_json: JSON.stringify([{ name: 'records', path: '/v1/records', records_path: 'data', pagination: { type: 'none' }, params: {}, filter_params: {} }], null, 2) }); } setEntities((current) => current.filter((entity) => entity.sourceId !== item.id)); setSelectedTables((current) => current.filter((key) => !key.startsWith(`${item.id}::`))); }}>移除</button></li>)}</ul></section>}
+            <button type="button" onClick={() => { setSourceId(null); setSchema(null); setSchemaError(null); setSourcePath(''); setPostgresConfig({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '' }); setGoogleSheetsConfig({ spreadsheet_id: '', credential_ref: googleSheetsConfig.credential_ref, credential_source_id: sourceType === 'google_sheets' ? sourceId : '', service_account_json: '' }); setHttpJsonConfig({ name: '', base_url: '', auth_type: 'none', api_key_header: 'X-API-Key', api_token: '', api_username: '', api_password: '', resources_json: JSON.stringify([{ name: 'records', path: '/v1/records', records_path: 'data', pagination: { type: 'none' }, params: {}, filter_params: {} }], null, 2) }); }}>{sourceType === 'google_sheets' ? '＋ 新增試算表' : '＋ 新增資料來源'}</button>
             {/* 成功 */}
             {schema && (
             <div
@@ -2740,6 +2812,7 @@ async function startBuild() {
           sourcePath={sourcePath}
           googleSheetsConfig={googleSheetsConfig}
           postgresConfig={postgresConfig}
+          httpJsonConfig={httpJsonConfig}
           knowledgeName={knowledgeName}
           sources={sources}
           selectedTables={selectedTables}

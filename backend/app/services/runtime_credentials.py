@@ -29,7 +29,7 @@ def ensure_credential_encryption_available() -> None:
 
 
 def _credential_type(source: dict[str, Any]) -> str | None:
-    return {"postgresql": "postgres_password", "google_sheets": "google_service_account"}.get(source.get("source_type"))
+    return {"postgresql": "postgres_password", "google_sheets": "google_service_account", "http_json": "http_api_credential"}.get(source.get("source_type"))
 
 
 def _encrypt(source: dict[str, Any], credential_type: str, value: str) -> str:
@@ -59,6 +59,8 @@ def store_user_source_credential(source: dict[str, Any], credential_type: str, v
 def user_source_config_with_runtime_secret(source: dict[str, Any]) -> dict[str, Any]:
     """Resolve a user-owned connector secret only in memory for its owner."""
     config = dict(source["config"])
+    if source.get("source_type") == "http_json" and config.get("auth_type", "none") == "none":
+        return config
     row = _state.get_user_source_credential(source["id"], source["owner_user_id"])
     if not row:
         raise RuntimeError("此通用資料來源沒有已保存的連線憑證。")
@@ -76,6 +78,11 @@ def user_source_config_with_runtime_secret(source: dict[str, Any]) -> dict[str, 
             config["service_account_info"] = json.loads(payload["value"])
         except json.JSONDecodeError as error:
             raise RuntimeError("Google Service Account 憑證不是有效 JSON。") from error
+    elif source.get("source_type") == "http_json":
+        try:
+            config["api_credential"] = json.loads(payload["value"])
+        except json.JSONDecodeError as error:
+            raise RuntimeError("HTTP JSON API 憑證格式無效。") from error
     return config
 
 
@@ -123,6 +130,10 @@ def source_config_with_runtime_password(source: dict[str, Any]) -> dict[str, Any
             value = json.dumps(value, ensure_ascii=False)
         store_source_credential(source, credential_type, value)
         _state.update_source_config(source["id"], config)
+    elif credential_type == "http_api_credential" and config.get("api_credential"):
+        value = json.dumps(config.pop("api_credential"), ensure_ascii=False)
+        store_source_credential(source, credential_type, value)
+        _state.update_source_config(source["id"], config)
 
     stored = _decrypt(source, credential_type) if credential_type else None
     if source.get("source_type") == "postgresql" and stored:
@@ -132,6 +143,11 @@ def source_config_with_runtime_password(source: dict[str, Any]) -> dict[str, Any
             config["service_account_info"] = json.loads(stored)
         except json.JSONDecodeError as error:
             raise RuntimeError("Google Service Account 憑證不是有效 JSON。") from error
+    elif source.get("source_type") == "http_json" and stored:
+        try:
+            config["api_credential"] = json.loads(stored)
+        except json.JSONDecodeError as error:
+            raise RuntimeError("HTTP JSON API 憑證格式無效。") from error
     return config
 
 
@@ -144,7 +160,7 @@ def redact_legacy_source_secrets(source: dict[str, Any]) -> dict[str, Any]:
     """Migrate legacy inline secrets if present and return safe API metadata."""
     config = dict(source.get("config") or {})
     credential_type = _credential_type(source)
-    has_inline_secret = bool(config.get("password") or config.get("service_account_json"))
+    has_inline_secret = bool(config.get("password") or config.get("service_account_json") or config.get("api_credential"))
     migration_error = False
     if has_inline_secret:
         try:
@@ -161,6 +177,7 @@ def redact_legacy_source_secrets(source: dict[str, Any]) -> dict[str, Any]:
         configured = bool(ref and os.getenv(str(ref)))
     config.pop("password", None)
     config.pop("service_account_json", None)
+    config.pop("api_credential", None)
     result = {**source, "config": config, "credential_configured": configured}
     if migration_error:
         result["credential_encryption_required"] = True

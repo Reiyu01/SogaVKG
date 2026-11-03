@@ -525,6 +525,10 @@ def create_source_adapter(source_type: str, config: dict[str, Any]) -> SourceAda
         from app.adapters.google_sheets_source_adapter import GoogleSheetsSourceAdapter
         adapter = GoogleSheetsSourceAdapter(config)
         return TransformingSourceAdapter(adapter, config["transformations"]) if config.get("transformations") else adapter
+    if source_type == "http_json":
+        from app.adapters.http_json_source_adapter import HttpJsonSourceAdapter
+        adapter = HttpJsonSourceAdapter(config)
+        return TransformingSourceAdapter(adapter, config["transformations"]) if config.get("transformations") else adapter
     if source_type == "uploaded_file":
         from app.core.config import PROJECT_IMPORT_ROOT
         from app.services.uploaded_table_adapter import UploadedTableAdapter, upload_directory

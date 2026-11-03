@@ -87,6 +87,9 @@ class SourceProfileRequest(BaseModel):
     source_type: str = "sqlite"
     config: dict[str, Any]
 
+class OpenApiPreviewRequest(BaseModel):
+    spec_text: str = Field(min_length=1, max_length=1_000_000)
+
 class ProjectRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=500)
@@ -359,6 +362,15 @@ def get_source_schema(request: SourceSchemaRequest):
     except Exception as error:
         raise source_error_http_exception(request.source_type, error, prefix="來源設定錯誤") from error
     return inspect_source_schema(request.source_type, config)
+
+
+@router.post("/source/http-json/openapi-preview")
+def preview_http_json_openapi(request: OpenApiPreviewRequest):
+    from app.services.http_json_openapi import preview_openapi_spec
+    try:
+        return preview_openapi_spec(request.spec_text)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 # ======================================================
@@ -720,6 +732,31 @@ def save_source(request: SourceProfileRequest):
         config = {"spreadsheet_id": request.config["spreadsheet_id"]}
         if request.config.get("credential_ref"):
             config["credential_ref"] = request.config["credential_ref"]
+    elif request.source_type == "http_json":
+        from app.adapters.http_json_source_adapter import validate_http_json_config
+        try:
+            config = validate_http_json_config(request.config)
+        except (TypeError, ValueError) as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        credential = request.config.get("api_credential")
+        auth_type = config["auth_type"]
+        secret_type = "http_api_credential"
+        if auth_type == "none" and credential is not None:
+            raise HTTPException(status_code=400, detail="驗證方式為無驗證時，不應提供 API 憑證。")
+        if credential is not None:
+            if not isinstance(credential, dict):
+                raise HTTPException(status_code=400, detail="HTTP JSON API 憑證格式必須是 JSON 物件。")
+            if auth_type == "bearer" and not str(credential.get("token") or "").strip():
+                raise HTTPException(status_code=400, detail="請輸入 Bearer Token。")
+            if auth_type == "api_key" and not str(credential.get("api_key") or "").strip():
+                raise HTTPException(status_code=400, detail="請輸入 API Key。")
+            if auth_type == "basic" and (not str(credential.get("username") or "").strip() or not str(credential.get("password") or "").strip()):
+                raise HTTPException(status_code=400, detail="請輸入 Basic 帳號與密碼。")
+            secret_value = json.dumps(credential, ensure_ascii=False)
+        has_existing_credential = bool(existing and source_has_stored_credential(existing))
+        auth_changed = bool(existing and existing.get("config", {}).get("auth_type", "none") != auth_type)
+        if auth_type != "none" and not secret_value and (not has_existing_credential or auth_changed):
+            raise HTTPException(status_code=400, detail="請輸入此 HTTP JSON API 所需的憑證。")
     elif request.source_type == "uploaded_file":
         upload_id = request.config.get("upload_id")
         if not upload_id or not request.project_id:
@@ -769,6 +806,8 @@ def save_source(request: SourceProfileRequest):
             forget_source_password(source_id)
         elif request.source_type == "google_sheets":
             state_repository.delete_source_credential(source_id, "google_service_account")
+    if existing and request.source_type == "http_json" and config.get("auth_type") == "none" and not secret_value:
+        state_repository.delete_source_credential(source_id, "http_api_credential")
     if secret_value and secret_type:
         try:
             store_source_credential(source, secret_type, secret_value if isinstance(secret_value, str) else json.dumps(secret_value, ensure_ascii=False))

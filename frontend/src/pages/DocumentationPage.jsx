@@ -6,6 +6,7 @@ const documents = {
   'table-design': { title: '通用資料表設計 SOP', description: '主鍵、外鍵、欄位與資料表的通用設計方式。', file: 'DATA_TABLE_DESIGN_SOP.md' },
   'data-import': { title: '資料導入教學', description: '從選擇來源、AI 檢查到預覽並進入 Mapping。', file: 'DATA_IMPORT_TUTORIAL.md' },
   'auto-build-api': { title: 'Auto-build API 使用教學', description: '使用專案 API Key 導入來源、自動分析資料並發布 Mapping。', file: 'AUTO_BUILD_API_TUTORIAL.md' },
+  'http-json-api': { title: 'HTTP JSON API 來源教學', description: '連接唯讀 JSON API、匯入 OpenAPI 規格並設定分頁與資料列路徑。', file: 'HTTP_JSON_API_SOURCE_TUTORIAL.md' },
 };
 
 function headingId(value, index) {
@@ -23,7 +24,7 @@ function inline(text, keyPrefix) {
     const link = piece.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
     if (link) {
       const [, label, rawHref] = link;
-      const internalDocuments = { 'DATA_TABLE_DESIGN_SOP.md': '/guide/docs/table-design', 'DATA_IMPORT_TUTORIAL.md': '/guide/docs/data-import', 'AUTO_BUILD_API_TUTORIAL.md': '/guide/docs/auto-build-api' };
+      const internalDocuments = { 'DATA_TABLE_DESIGN_SOP.md': '/guide/docs/table-design', 'DATA_IMPORT_TUTORIAL.md': '/guide/docs/data-import', 'AUTO_BUILD_API_TUTORIAL.md': '/guide/docs/auto-build-api', 'HTTP_JSON_API_SOURCE_TUTORIAL.md': '/guide/docs/http-json-api' };
       const href = internalDocuments[rawHref] || (/^https?:\/\//i.test(rawHref) || rawHref.startsWith('/') ? rawHref : `/docs/${rawHref}`);
       const external = /^https?:\/\//i.test(href);
       return <a key={key} href={href} target={external ? '_blank' : undefined} rel={external ? 'noreferrer' : undefined}>{label}</a>;

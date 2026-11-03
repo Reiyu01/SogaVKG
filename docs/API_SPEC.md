@@ -85,7 +85,8 @@ curl -X POST "https://your-host/api/v1/projects/PROJECT_ID/query" \
 
 | Method / Path | 查詢／Body | 成功回應與行為 |
 |---|---|---|
-| `POST /builder/source/schema` | `{source_type?: "sqlite"|"postgresql"|"google_sheets", path?: string, config?: object}` | 回傳來源 Adapter 的 schema 描述（表格／欄位與型別等，依 Adapter 而異）。連線或設定錯誤為 400。 |
+| `POST /builder/source/schema` | `{source_type?: "sqlite"|"postgresql"|"google_sheets"|"http_json", path?: string, config?: object}` | 回傳來源 Adapter 的 schema 描述（表格／欄位與型別等，依 Adapter 而異）。HTTP JSON API 僅接受公開 HTTPS GET；錯誤為診斷格式 4xx／5xx。 |
+| `POST /builder/source/http-json/openapi-preview` | `{spec_text: string}`，JSON／YAML 規格最多 1 MB | 離線解析 OpenAPI 3.0／3.1 檔案，回傳 GET 端點清單；不會讀取外部 `$ref` 或呼叫規格中的 API。 |
 | `POST /builder/projects/{project_id}/data-preflight` | `{source_id, table, include_samples?}` | 唯讀分析指定來源資料表，回傳剖析摘要、同專案跨表關係候選、LLM／規則式建議與最多 10 列預覽。欄位剖析最多讀取 10 列；關係比對來源與目標表各最多讀取 20 列，回傳抽樣範圍、匹配覆蓋率、重複鍵數及目標 Mapping 狀態。省略 `include_samples` 或設為 `false` 時不將樣本值送給 LLM；`true` 才提供少量樣本。 |
 | `POST /builder/projects/{project_id}/data-preflight/preview` | `{source_id, table, transformations?, generate_platform_id?}` | 只重算唯讀預覽；僅接受 `trim_whitespace`、`blank_to_null`。`generate_platform_id` 只加入 `PREVIEW-*` 展示值，不保存、不保證下次相同，也不可當正式主鍵。 |
 | `POST /builder/projects/{project_id}/data-preflight/confirm` | `{source_id, table, entity_name, key_strategy, identity_columns?, transformations?, confirmed_relation_ids?}` | 確認後建立獨立整理 SQLite 資料集及 prepared source；外部來源不修改。重新計算並驗證已確認的候選 ID，將關係意圖保存於新來源 config。可解析至既有 Entity 的意圖會在建置頁形成 Relation 草稿；尚未 Mapping 的目標保留待解析。 |
@@ -98,8 +99,8 @@ curl -X POST "https://your-host/api/v1/projects/PROJECT_ID/query" \
 | `POST /builder/projects/{project_id}/imports/{upload_id}/preview` | `{table, transformations?, generate_platform_id?}` | 重算唯讀預覽；僅接受 `trim_whitespace`、`blank_to_null`。不修改或另存原始檔。 |
 | `POST /builder/projects/{project_id}/imports/{upload_id}/register` | `{table, entity_name, key_strategy, identity_columns?, transformations?, confirmed_relation_ids?}` | 使用者確認後建立獨立整理 SQLite 資料集及 prepared source。後端重新計算候選，拒絕已失效／不屬於此表的候選 ID；關係意圖保存於 source config。建置頁可預選此來源並將已 Mapping 目標形成 Relation 草稿；原始檔不變。預覽 ID 不可登記為正式主鍵。 |
 | `GET /builder/sources?project_id={id}` | `project_id` optional | `{sources: SourceProfile[]}`；未帶 ID 時列出所有來源。 |
-| `POST /builder/sources` | `{project_id?: string, source_id?: string, name: string (1–120), source_type: string, config: object}` | 新增或更新來源 Profile。SQLite config 需 `path`；PostgreSQL 需 `host`, `database`, `username`, 以及 `credential_ref` 或開發用 `password`；Google Sheets 需 `spreadsheet_id`, `credential_ref`；專案上傳檔可用 `uploaded_file` 與 `{upload_id, table_name?}`。回傳來源 Profile；密碼不回傳，開發密碼由 runtime credential store 保存。 |
-| `PUT /builder/sources/{source_id}` | SourceProfileRequest | 支援 SQLite、PostgreSQL、Google Sheets、專案上傳檔；禁止變更專案及來源類型。config 與既有設定合併，PostgreSQL 未提供新密碼時可沿用仍在程序內的開發憑證。 |
+| `POST /builder/sources` | `{project_id?: string, source_id?: string, name: string (1–120), source_type: string, config: object}` | 新增或更新來源 Profile。SQLite config 需 `path`；PostgreSQL 需 `host`, `database`, `username`, 以及加密保存的密碼或伺服器 `credential_ref`；Google Sheets 需 `spreadsheet_id` 與憑證；HTTP JSON API 需 `base_url`, `auth_type`, `resources`，Token／API Key／Basic 憑證會另行加密保存；專案上傳檔可用 `uploaded_file` 與 `{upload_id, table_name?}`。回傳來源 Profile 時不回傳憑證。 |
+| `PUT /builder/sources/{source_id}` | SourceProfileRequest | 支援 SQLite、PostgreSQL、Google Sheets、HTTP JSON API、專案上傳檔；禁止變更專案及來源類型。未提供新 API 憑證時可沿用同類型既有加密憑證。 |
 | `POST /builder/sources/{source_id}/schema?project_id={id}` | required query `project_id` | 以已儲存設定和程序內憑證讀取 schema；不符專案或來源不存在為 404，讀取失敗為 400。前端用於連線檢查及重新載入已儲存來源。 |
 | `DELETE /builder/sources/{source_id}` | — | `{status: "deleted", id}`；只刪除平台中的來源設定，不刪原始資料庫。 |
 | `POST /builder/sources/{source_id}/active?active={bool}` | query `active` | 啟用／停用來源，回傳更新後 SourceProfile。 |
@@ -225,7 +226,7 @@ IdentityMappingRequest：`{project_id, source_entity, target_entity, source_colu
 ## 實作注意事項與目前落差
 
 - API schema 並非全部以嚴格 Pydantic response model 約束；請以本文的欄位說明和實際 JSON 為準。
-- 資料來源頁依 SQLite、PostgreSQL 或 Google Sheets 顯示對應編輯欄位，並可用已儲存設定檢查連線。
+- 資料來源頁依 SQLite、PostgreSQL、Google Sheets 或 HTTP JSON API 顯示對應編輯欄位，並可用已儲存設定檢查連線。
 - `POST /builder/sources` 的開發用 PostgreSQL `password` 只供建立連線使用，不寫入回傳 Profile 的 config；正式部署建議使用環境變數名稱作為 `credential_ref`。
 - 舊 relation-rule 表格仍可能為歷史資料遷移保留；新的正式關係來源是 Mapping YAML。
 - 外部 API Key 目前僅開放 AI 查詢 scope，不代表可呼叫 Builder API，也不支援跨專案使用。

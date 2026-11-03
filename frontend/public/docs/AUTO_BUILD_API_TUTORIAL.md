@@ -60,7 +60,7 @@ Content-Type: application/json
 | `sources[].ref` | 必填 | 本次請求內的來源代號，長度 1–80 字元且不可重複。用於對照回應，不是 Project ID 或 Source ID。 |
 | `sources[].source_id` | 選填 | 已保存的 SogaVKG 來源設定 ID。來源必須屬於 URL 指定的專案且已啟用。提供後重用連線與憑證，不必再傳 `name`、`source_type` 或 `config`。 |
 | `sources[].name` | 新資料庫來源必填；上傳檔選填 | SogaVKG 中顯示的來源名稱，最多 120 字元。上傳檔未提供時會使用檔名；使用既有 `source_id` 時省略。 |
-| `sources[].source_type` | 新來源必填 | `postgresql`、`sqlite`、`google_sheets` 或 `uploaded_file`。 |
+| `sources[].source_type` | 新來源必填 | `postgresql`、`sqlite`、`google_sheets`、`http_json` 或 `uploaded_file`。 |
 | `sources[].config` | 新連線必填 | 來源連線設定，欄位依類型而異。密碼或 Google Service Account 憑證會加密保存。 |
 | `sources[].tables` | 必填 | 本次要分析的資料表名稱。資料庫填 table 名；Google 試算表和 XLSX 填工作表名稱；CSV／TSV 填檔名（不含副檔名）。每個來源至少一張表。 |
 | `sources[].filename` | 上傳檔必填 | 原始檔名，支援 CSV、TSV、XLSX。 |
@@ -71,6 +71,29 @@ Content-Type: application/json
 ### 來源連線設定
 
 PostgreSQL 的 `config` 需要 `host`、`database`、`username`，`port` 通常為 `5432`，並提供 `password` 或伺服器環境變數名稱 `credential_ref`。`host` 必須是 SogaVKG 後端能連到的位址；若資料庫與後端在同一台主機，可使用後端環境中的 `127.0.0.1`。
+
+HTTP JSON API 使用 `source_type: "http_json"`。`config` 需提供公開 HTTPS `base_url`、`auth_type`、`resources`。每個 resource 含 `name`、`path`、`records_path`，以及可選的 `pagination`、`params`、`filter_params`。Bearer 憑證放在 `api_credential: {"token":"..."}`；API Key 放在 `api_credential: {"api_key":"..."}` 並可用 `api_key_header` 指定標頭；Basic 使用 `api_credential: {"username":"...","password":"..."}`。憑證會加密保存，不要放在固定查詢參數或 Mapping 中。只允許公開 HTTPS GET，端點路徑不得離開 Base URL 主機。
+
+```json
+{
+  "ref": "asset-api",
+  "name": "資產 API",
+  "source_type": "http_json",
+  "config": {
+    "base_url": "https://api.example.com",
+    "auth_type": "bearer",
+    "api_credential": {"token": "由呼叫端安全載入"},
+    "resources": [{
+      "name": "assets",
+      "path": "/v1/assets",
+      "records_path": "data.items",
+      "pagination": {"type": "offset", "page_size": 100, "max_pages": 20},
+      "filter_params": {"asset_code": "code"}
+    }]
+  },
+  "tables": ["assets"]
+}
+```
 
 SQLite 使用 `{"path":"後端可讀取的資料庫檔案路徑"}`。
 

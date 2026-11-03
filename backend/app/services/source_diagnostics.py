@@ -140,11 +140,46 @@ def _uploaded_file(error: Exception) -> SourceDiagnostic | None:
     return None
 
 
+def _http_json(error: Exception) -> SourceDiagnostic | None:
+    status = _http_status(error)
+    message = _message(error)
+    if status and 300 <= status < 400:
+        return SourceDiagnostic("HTTP_JSON_REDIRECT_BLOCKED", "HTTP JSON API 要求轉址，但平台不會跟隨 API 轉址。", "請將 Base URL 或資源路徑改為最終 HTTPS 端點。")
+    if status == 401:
+        return SourceDiagnostic("HTTP_JSON_AUTH_FAILED", "HTTP JSON API 拒絕此憑證。", "請確認 Token、API Key 或 Basic 帳密，並確認憑證仍有效。", http_status=401)
+    if status == 403:
+        return SourceDiagnostic("HTTP_JSON_PERMISSION_DENIED", "HTTP JSON API 憑證沒有讀取此資源的權限。", "請授予憑證讀取目標 API 資源的權限。", http_status=403)
+    if status == 404:
+        return SourceDiagnostic("HTTP_JSON_ENDPOINT_NOT_FOUND", "HTTP JSON API 找不到設定的端點。", "請確認 Base URL、資源路徑及 API 版本。", http_status=404)
+    if status and 400 <= status < 500 and status not in {401, 403, 404, 429}:
+        return SourceDiagnostic("HTTP_JSON_REQUEST_REJECTED", "HTTP JSON API 拒絕此請求或查詢參數。", "請確認端點要求的固定查詢參數、欄位對應與分頁參數。", http_status=400)
+    if status == 429:
+        return SourceDiagnostic("HTTP_JSON_RATE_LIMITED", "HTTP JSON API 暫時限制請求頻率。", "請稍候重試，並確認來源 API 的配額與速率限制。", retryable=True, http_status=429)
+    if status and status >= 500:
+        return SourceDiagnostic("HTTP_JSON_UPSTREAM_FAILED", "HTTP JSON API 暫時無法處理請求。", "請確認來源服務狀態後重試。", retryable=True, http_status=502)
+    if "timed out" in message or "timeout" in message:
+        return SourceDiagnostic("HTTP_JSON_TIMEOUT", "HTTP JSON API 回應逾時。", "請確認 API 主機狀態與網路連線後重試。", retryable=True, http_status=504)
+    if "content-type" in message or "json" in message and "decode" in message or type(error).__name__ == "JSONDecodeError":
+        return SourceDiagnostic("HTTP_JSON_INVALID_RESPONSE", "HTTP JSON API 回傳內容不是有效 JSON。", "請確認端點回傳 application/json，且 records_path 指向資料列陣列。")
+    if "公開 HTTPS 主機" in str(error) or "metadata" in message or "private network" in message:
+        return SourceDiagnostic("HTTP_JSON_TARGET_BLOCKED", "HTTP JSON API 目標不在允許的公開 HTTPS 網路範圍。", "請確認 Base URL 使用公開網域，且未指向本機、私有網路或雲端 metadata 位址。")
+    if "records_path" in message or "json 陣列" in message:
+        return SourceDiagnostic("HTTP_JSON_RECORD_PATH_INVALID", "API 回應中的資料列路徑設定不正確。", "請調整 records_path，讓它指向 JSON 陣列；根陣列請留白。")
+    if "name or service not known" in message or "getaddrinfo failed" in message or "nodename nor servname" in message:
+        return SourceDiagnostic("HTTP_JSON_HOST_NOT_FOUND", "無法解析 HTTP JSON API 主機名稱。", "請確認 Base URL 網域拼寫正確，且後端主機可連線至該網域。")
+    if "connection refused" in message or "network is unreachable" in message or "connecterror" in message:
+        return SourceDiagnostic("HTTP_JSON_CONNECTION_FAILED", "無法連線至 HTTP JSON API。", "請確認 API 主機可由 SogaVKG 後端連線，且 HTTPS 服務正常。", retryable=True, http_status=502)
+    if "ssl" in message or "tls" in message or "certificate verify failed" in message:
+        return SourceDiagnostic("HTTP_JSON_TLS_FAILED", "HTTP JSON API 的 TLS 憑證驗證失敗。", "請確認 API 網域與 TLS 憑證有效；平台不會停用憑證驗證。")
+    return None
+
+
 register_source_error_classifier("postgresql", _postgresql)
 register_source_error_classifier("google_sheets", _google_sheets)
 register_source_error_classifier("sqlite", _sqlite)
 register_source_error_classifier("uploaded_file", _uploaded_file)
 register_source_error_classifier("prepared_dataset", _uploaded_file)
+register_source_error_classifier("http_json", _http_json)
 
 
 def diagnose_source_error(source_type: str | None, error: Exception) -> SourceDiagnostic:

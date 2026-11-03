@@ -1171,6 +1171,10 @@ class PlatformStateRepository:
             row = connection.execute("SELECT * FROM user_source_credentials WHERE source_id=? AND owner_user_id=?", (source_id, owner_user_id)).fetchone()
         return dict(row) if row else None
 
+    def delete_user_source_credential(self, source_id: str, owner_user_id: str) -> None:
+        with self._connection() as connection:
+            connection.execute("DELETE FROM user_source_credentials WHERE source_id=? AND owner_user_id=?", (source_id, owner_user_id))
+
     def delete_user_source(self, source_id: str, owner_user_id: str) -> bool:
         with self._connection() as connection:
             connection.execute("DELETE FROM user_source_credentials WHERE source_id=? AND owner_user_id=?", (source_id, owner_user_id))

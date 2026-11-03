@@ -118,19 +118,23 @@ def profile_table(adapter, table: str) -> dict[str, Any]:
             key_reason = f"來源宣告的主鍵「{candidate}」有重複值或樣本空值，需先檢查來源資料。"
     elif len(declared_keys) > 1:
         key_reason = f"來源宣告了複合主鍵（{', '.join(declared_keys)}）；目前 Mapping 使用單一識別欄位，建議新增專屬 ID。"
-    if usable_key is None and not declared_keys and getattr(adapter, "source_type", "") in {"google_sheets", "uploaded_file", "prepared_dataset"}:
+    if usable_key is None and not declared_keys and getattr(adapter, "source_type", "") in {"google_sheets", "uploaded_file", "prepared_dataset", "http_json"}:
         # Spreadsheets and uploaded files have no database PK metadata. Recognize
         # an existing stable ID column only when its values are unique across
         # the complete table, rather than trusting a small sample.
         id_like = [column["name"] for column in columns if re.search(r"(^id$|(?:^|[_\s-])id$|uuid|record[_\s-]?id)", column["name"], re.IGNORECASE)]
         for candidate in id_like:
             try:
-                values = adapter.values(table, candidate)
                 duplicates = adapter.duplicate_keys(table, candidate)
+                complete_count = total_rows or duplicates.get("total_rows")
+                if getattr(adapter, "source_type", "") == "http_json":
+                    values = None
+                else:
+                    values = adapter.values(table, candidate)
             except Exception:
                 continue
-            complete_count = total_rows or duplicates.get("total_rows")
-            if complete_count and len(values) == complete_count and not duplicates.get("missing_key_rows") and not duplicates.get("duplicate_key_count"):
+            values_complete = values is None or complete_count and len(values) == complete_count
+            if complete_count and values_complete and not duplicates.get("missing_key_rows") and not duplicates.get("duplicate_key_count"):
                 usable_key = candidate
                 total_rows = complete_count
                 key_reason = f"「{candidate}」在完整資料表中每列都有不同值，建議沿用並在 Mapping 設為主鍵。"
