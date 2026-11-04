@@ -84,13 +84,13 @@ export default function AutomationFlowsPage() {
   const [run, setRun] = useState(null);
   const [runRevision, setRunRevision] = useState(0);
   const [googleConnectors, setGoogleConnectors] = useState(['gmail']);
-  const flowsPath = projectId ? `/builder/projects/${encodeURIComponent(projectId)}/automation-flows` : '/builder/projects/none/automation-flows';
-  const mappingsPath = projectId ? `/builder/mappings?project_id=${encodeURIComponent(projectId)}` : '/builder/mappings?project_id=none';
+  const flowsPath = projectId ? `/builder/projects/${encodeURIComponent(projectId)}/automation-flows` : '';
+  const mappingsPath = projectId ? `/builder/mappings?project_id=${encodeURIComponent(projectId)}` : '';
   const flowsResource = useResource(flowsPath);
   const mappingsResource = useResource(mappingsPath);
-  const runsResource = useResource(selectedId ? `/builder/projects/${encodeURIComponent(projectId)}/automation-flows/${encodeURIComponent(selectedId)}/runs` : '/builder/projects/none/automation-flows/none/runs');
-  const approvalsResource = useResource(projectId ? `/builder/projects/${encodeURIComponent(projectId)}/automation-flows/approvals` : '/builder/projects/none/automation-flows/approvals');
-  const googleResource = useResource(projectId ? `/builder/projects/${encodeURIComponent(projectId)}/automation-flows/google/connection` : '/builder/projects/none/automation-flows/google/connection');
+  const runsResource = useResource(projectId && selectedId ? `/builder/projects/${encodeURIComponent(projectId)}/automation-flows/${encodeURIComponent(selectedId)}/runs` : '');
+  const approvalsResource = useResource(projectId ? `/builder/projects/${encodeURIComponent(projectId)}/automation-flows/approvals` : '');
+  const googleResource = useResource(projectId ? `/builder/projects/${encodeURIComponent(projectId)}/automation-flows/google/connection` : '');
   const flows = flowsResource.data?.flows || [];
   const currentProject = projectsResource.data?.projects?.find((project) => project.id === projectId);
   const resourceError = projectsResource.error || (projectId && (flowsResource.error || mappingsResource.error || googleResource.error || approvalsResource.error || (selectedId && runsResource.error)));

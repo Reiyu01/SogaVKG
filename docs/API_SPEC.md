@@ -1,6 +1,6 @@
 # SogaVKG Backend API 規格書
 
-> 更新日期：2026-10-27。本文件描述目前程式實作（as-is），不是未來設計承諾。前端 API Base URL 由 `VITE_API_BASE_URL` 設定，預設為同源；Vite 開發代理指向 `http://127.0.0.1:8000`。回應為 JSON。網站 API 使用登入 Cookie；外部 AI 查詢 API 使用專案限定的 Bearer API Key。API router 數量可能隨版本變更。
+> 更新日期：2026-11-04。本文件描述目前程式實作（as-is），不是未來設計承諾。前端 API Base URL 由 `VITE_API_BASE_URL` 設定，預設為同源；Vite 開發代理指向 `http://127.0.0.1:8000`。回應為 JSON。網站 API 使用登入 Cookie；外部 AI 查詢 API 使用專案限定的 Bearer API Key。API router 數量可能隨版本變更。
 
 ## 共通規則
 
@@ -99,7 +99,7 @@ curl -X POST "https://your-host/api/v1/projects/PROJECT_ID/query" \
 | `POST /builder/projects/{project_id}/imports/{upload_id}/preview` | `{table, transformations?, generate_platform_id?}` | 重算唯讀預覽；僅接受 `trim_whitespace`、`blank_to_null`。不修改或另存原始檔。 |
 | `POST /builder/projects/{project_id}/imports/{upload_id}/register` | `{table, entity_name, key_strategy, identity_columns?, transformations?, confirmed_relation_ids?}` | 使用者確認後建立獨立整理 SQLite 資料集及 prepared source。後端重新計算候選，拒絕已失效／不屬於此表的候選 ID；關係意圖保存於 source config。建置頁可預選此來源並將已 Mapping 目標形成 Relation 草稿；原始檔不變。預覽 ID 不可登記為正式主鍵。 |
 | `GET /builder/sources?project_id={id}` | `project_id` optional | `{sources: SourceProfile[]}`；未帶 ID 時列出所有來源。 |
-| `POST /builder/sources` | `{project_id?: string, source_id?: string, name: string (1–120), source_type: string, config: object}` | 新增或更新來源 Profile。SQLite config 需 `path`；PostgreSQL 需 `host`, `database`, `username`, 以及加密保存的密碼或伺服器 `credential_ref`；Google Sheets 需 `spreadsheet_id` 與憑證；HTTP JSON API 需 `base_url`, `auth_type`, `resources`，Token／API Key／Basic 憑證會另行加密保存；專案上傳檔可用 `uploaded_file` 與 `{upload_id, table_name?}`。回傳來源 Profile 時不回傳憑證。 |
+| `POST /builder/sources` | `{project_id?: string, source_id?: string, name: string (1–120), source_type: string, config: object}` | 新增或更新來源 Profile。SQLite config 需 `path`；PostgreSQL 需 `host`, `database`, `username`, 以及加密保存的密碼或伺服器 `credential_ref`；Google Sheets 需 `spreadsheet_id` 與憑證；HTTP JSON API 需 `base_url`, `auth_type`, `resources`，Token／API Key／Basic 憑證會另行加密保存；專案上傳檔可用 `uploaded_file` 與 `{upload_id, table_name?}`。HTTP JSON resource 含 `name`, collection `path`, optional `records_path`, `pagination`, `params`, `filter_params`, OpenAPI `api_parameters` 與 optional `lookup`；詳細 JSON 範例見 [自訂 HTTP JSON API 來源教學](../frontend/public/docs/HTTP_JSON_API_SOURCE_TUTORIAL.md)。回傳來源 Profile 時不回傳憑證。 |
 | `PUT /builder/sources/{source_id}` | SourceProfileRequest | 支援 SQLite、PostgreSQL、Google Sheets、HTTP JSON API、專案上傳檔；禁止變更專案及來源類型。未提供新 API 憑證時可沿用同類型既有加密憑證。 |
 | `POST /builder/sources/{source_id}/schema?project_id={id}` | required query `project_id` | 以已儲存設定和程序內憑證讀取 schema；不符專案或來源不存在為 404，讀取失敗為 400。前端用於連線檢查及重新載入已儲存來源。 |
 | `DELETE /builder/sources/{source_id}` | — | `{status: "deleted", id}`；只刪除平台中的來源設定，不刪原始資料庫。 |
@@ -188,7 +188,8 @@ IdentityMappingRequest：`{project_id, source_entity, target_entity, source_colu
 | `GET /query/graph/projection?project_id={id}&limit=120` | `limit` optional；Service 會限制投影範圍 | 真實資料節點／邊：`{nodes, edges, count}`。無有效來源為 400。 |
 | `GET /query/graph/projection/records?project_id={id}&entity={entity}&limit=50&keyword={text}` | `project_id`, `entity` required | `{entity, primary_key, editable_fields, data, count}`；取 Entity 實例列表，可用 keyword 搜尋。limit 上限 100。 |
 | `PATCH /query/graph/projection/records/{entity}?project_id={id}` | `{source_id: any, changes: {column: value}, expected: {column: old_value}}` | 更新允許編輯的映射欄位並做 optimistic conflict check；回 `{entity, primary_key, label, data}`。主鍵、關係鍵、Identity Mapping 鍵不可編輯。 |
-| `GET /query/graph/projection/entity?project_id={id}&entity={entity}&limit=12` | `project_id`, `entity` required | 展開指定 Entity 的前幾筆節點：`{nodes, edges}`；limit 上限 30。 |
+| `GET /query/graph/projection/entity?project_id={id}&entity={entity}&limit=50&offset=0` | `project_id`, `entity` required；`limit` 1–50，`offset` 0–50,000 | 讀取一批 Entity 實例：`{nodes, edges, pagination: {offset, limit, returned, next_offset, has_more}}`。`has_more` 由 Adapter 多讀取一筆判斷；來源 API 本身若不支援可辨識的分頁，平台無法確認其未回傳的資料。 |
+| `GET /query/graph/concepts/{entity}/mapping?project_id={id}` | `project_id` required | 回傳概念節點 Mapping、可讀 YAML 與安全的 `read_settings` 摘要（HTTP JSON API 才有）；不回傳來源憑證。 |
 | `GET /query/graph/projection/neighbors?project_id={id}&entity={entity}&source_id={id}&limit=20` | 三個參數 required | 展開資料節點沿 Mapping relation 的相鄰節點／邊：`{nodes, edges}`；每條關係 limit 上限 30。 |
 
 `/query/ask` 成功查詢主要回應：

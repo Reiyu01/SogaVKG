@@ -9,11 +9,12 @@ from __future__ import annotations
 import ipaddress
 import http.client
 import json
+import re
 import socket
 import ssl
 import time
 from typing import Any, Iterator
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 from app.adapters.source_adapter import SourceAdapter, _matches_source_filter
 
@@ -77,11 +78,11 @@ def validate_http_json_config(config: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"API 資源「{name}」的 path 含有不允許的字元。")
         if len(records_path) > 512 or records_path.startswith(".") or ".." in records_path.split("."):
             raise ValueError(f"API 資源「{name}」的 records_path 格式錯誤。")
-        pagination = raw.get("pagination") or {"type": "none"}
-        if not isinstance(pagination, dict) or pagination.get("type", "none") not in {"none", "offset", "page", "cursor"}:
-            raise ValueError(f"API 資源「{name}」分頁類型只支援 none、offset、page、cursor。")
-        page_size = pagination.get("page_size", 100)
-        max_pages = pagination.get("max_pages", 20)
+        pagination = raw.get("pagination") or {"type": "auto"}
+        if not isinstance(pagination, dict) or pagination.get("type", "auto") not in {"auto", "none", "offset", "page", "cursor"}:
+            raise ValueError(f"API 資源「{name}」分頁類型只支援 auto、none、offset、page、cursor。")
+        page_size = pagination.get("page_size", 50)
+        max_pages = pagination.get("max_pages", MAX_PAGES)
         if not isinstance(page_size, int) or isinstance(page_size, bool) or not 1 <= page_size <= MAX_PAGE_SIZE:
             raise ValueError(f"API 資源「{name}」page_size 必須介於 1 到 {MAX_PAGE_SIZE}。")
         if not isinstance(max_pages, int) or isinstance(max_pages, bool) or not 1 <= max_pages <= MAX_PAGES:
@@ -107,14 +108,43 @@ def validate_http_json_config(config: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"API 資源「{name}」固定參數格式錯誤；憑證請使用加密的驗證設定。")
         if any(not isinstance(k, str) or not isinstance(v, str) or not safe_parameter(v) for k, v in filter_params.items()):
             raise ValueError(f"API 資源「{name}」欄位查詢參數格式錯誤；憑證不可放在查詢參數中。")
+        raw_api_parameters = raw.get("api_parameters") or []
+        if not isinstance(raw_api_parameters, list) or len(raw_api_parameters) > 100:
+            raise ValueError(f"API 資源「{name}」api_parameters 必須是最多 100 項的清單。")
+        api_parameters = []
+        for parameter in raw_api_parameters:
+            if not isinstance(parameter, dict):
+                raise ValueError(f"API 資源「{name}」api_parameters 格式錯誤。")
+            parameter_name, location = str(parameter.get("name") or "").strip(), parameter.get("in")
+            if not parameter_name or len(parameter_name) > 100 or not safe_parameter(parameter_name) or location not in {"query", "path"}:
+                raise ValueError(f"API 資源「{name}」API 參數名稱或位置無效。")
+            api_parameters.append({"name": parameter_name, "in": location})
+        lookup = raw.get("lookup")
+        normalized_lookup = None
+        if lookup is not None:
+            if not isinstance(lookup, dict):
+                raise ValueError(f"API 資源「{name}」lookup 設定格式錯誤。")
+            lookup_path = str(lookup.get("path") or "").strip()
+            path_parameter = str(lookup.get("parameter") or "").strip()
+            lookup_column = str(lookup.get("column") or path_parameter).strip()
+            parsed_lookup_path = urlsplit(lookup_path)
+            if (not lookup_path.startswith("/") or lookup_path.startswith("//") or parsed_lookup_path.scheme
+                    or parsed_lookup_path.netloc or parsed_lookup_path.query or parsed_lookup_path.fragment
+                    or not path_parameter or not safe_parameter(path_parameter) or not lookup_column
+                    or not re.search(rf"\{{{re.escape(path_parameter)}\}}", lookup_path)
+                    or not any(item["name"] == path_parameter and item["in"] == "path" for item in api_parameters)):
+                raise ValueError(f"API 資源「{name}」lookup 必須對應 OpenAPI 宣告的 Path Parameter。")
+            normalized_lookup = {"path": lookup_path, "parameter": path_parameter, "column": lookup_column}
         normalized.append({
             "name": name,
             "path": path,
             "records_path": records_path,
             "params": {str(k): v for k, v in params.items() if isinstance(k, str)},
             "filter_params": {str(k): str(v) for k, v in filter_params.items() if isinstance(k, str) and isinstance(v, str)},
+            "api_parameters": api_parameters,
+            "lookup": normalized_lookup,
             "pagination": {
-                "type": pagination.get("type", "none"),
+                "type": pagination.get("type", "auto"),
                 "page_size": page_size,
                 "max_pages": max_pages,
                 **pagination_params,
@@ -232,8 +262,9 @@ class HttpJsonSourceAdapter(SourceAdapter):
             headers["Authorization"] = "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
         return headers
 
-    def _get_json(self, resource: dict[str, Any], params: dict[str, Any], deadline: float) -> tuple[Any, int]:
-        url = urljoin(self.config["base_url"] + "/", resource["path"].lstrip("/"))
+    def _get_json(self, resource: dict[str, Any], params: dict[str, Any], deadline: float, path_override: str | None = None) -> tuple[Any, int]:
+        request_path = path_override or resource["path"]
+        url = urljoin(self.config["base_url"] + "/", request_path.lstrip("/"))
         base, target = urlsplit(self.config["base_url"]), urlsplit(url)
         if target.scheme != "https" or target.hostname != base.hostname or target.port != base.port:
             raise ValueError("API 資源路徑不可離開設定的 HTTPS 主機。")
@@ -273,18 +304,47 @@ class HttpJsonSourceAdapter(SourceAdapter):
         finally:
             connection.close()
 
-    def _iter_records(self, resource: dict[str, Any], remote_filters: dict[str, Any] | None = None) -> Iterator[dict[str, Any]]:
-        pagination = resource["pagination"]
+    @staticmethod
+    def _effective_pagination(resource: dict[str, Any]) -> dict[str, Any]:
+        configured = resource["pagination"]
+        if configured["type"] != "auto":
+            return configured
+        query_names = {
+            item["name"].casefold(): item["name"]
+            for item in resource.get("api_parameters", []) if item.get("in") == "query"
+        }
+        offset_name = next((query_names[name] for name in ("offset", "start", "skip", "_start") if name in query_names), None)
+        limit_name = next((query_names[name] for name in ("limit", "page_size", "pagesize", "per_page", "perpage", "count", "_limit") if name in query_names), None)
+        page_name = next((query_names[name] for name in ("page", "page_number", "pagenumber") if name in query_names), None)
+        if offset_name and limit_name:
+            return {**configured, "type": "offset", "offset_param": offset_name, "limit_param": limit_name}
+        size_name = next((query_names[name] for name in ("page_size", "pagesize", "per_page", "perpage", "limit") if name in query_names), None)
+        if page_name and size_name:
+            return {**configured, "type": "page", "page_param": page_name, "page_size_param": size_name}
+        return {**configured, "type": "none"}
+
+    def _iter_records(
+        self,
+        resource: dict[str, Any],
+        remote_filters: dict[str, Any] | None = None,
+        *,
+        start_offset: int = 0,
+        max_records: int | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        pagination = self._effective_pagination(resource)
         page_type = pagination["type"]
         params = dict(resource["params"])
         params.update(remote_filters or {})
-        offset = 0
-        page = 1
+        page_size = min(pagination["page_size"], max_records) if max_records is not None else pagination["page_size"]
+        offset = start_offset if page_type == "offset" else 0
+        page = start_offset // page_size + 1 if page_type == "page" else 1
+        skip = start_offset % page_size if page_type == "page" else start_offset if page_type in {"none", "cursor"} else 0
         cursor = None
         total_bytes = 0
         rows = 0
         deadline = time.monotonic() + MAX_OPERATION_SECONDS
-        for _ in range(pagination["max_pages"] if page_type != "none" else 1):
+        pages_to_read = pagination["max_pages"] if page_type != "none" else 1
+        for _ in range(pages_to_read):
             page_params = dict(params)
             if page_type == "offset":
                 page_params[pagination["offset_param"]] = offset
@@ -301,6 +361,8 @@ class HttpJsonSourceAdapter(SourceAdapter):
             if total_bytes > MAX_TOTAL_BYTES:
                 raise ValueError(f"HTTP JSON API 讀取超過 {MAX_TOTAL_BYTES // (1024 * 1024)} MiB 上限。")
             records = _json_path(payload, resource["records_path"])
+            if isinstance(records, dict) and remote_filters:
+                records = [records]
             if not isinstance(records, list):
                 raise ValueError(f"API 資源「{resource['name']}」的 records_path 沒有指向 JSON 陣列。")
             if not records:
@@ -308,10 +370,15 @@ class HttpJsonSourceAdapter(SourceAdapter):
             for record in records:
                 if not isinstance(record, dict):
                     continue
+                if skip:
+                    skip -= 1
+                    continue
                 rows += 1
                 if rows > MAX_ROWS:
                     raise ValueError(f"HTTP JSON API 單次操作超過 {MAX_ROWS} 列上限。請縮小查詢或使用 API 條件參數。")
                 yield _flatten(record)
+                if max_records is not None and rows >= max_records:
+                    return
             if page_type == "none" or page_type != "cursor" and len(records) < pagination["page_size"]:
                 break
             if page_type == "offset":
@@ -330,13 +397,44 @@ class HttpJsonSourceAdapter(SourceAdapter):
         remote: dict[str, Any] = {}
         local: list[dict[str, Any]] = []
         mapping = resource["filter_params"]
+        declared_query_parameters = {
+            item["name"] for item in resource.get("api_parameters", []) if item.get("in") == "query"
+        }
         for item in filters:
             column, operator, expected = item["column"], item["operator"], item.get("value")
-            param = mapping.get(column)
+            param = mapping.get(column) or (column if column in declared_query_parameters else None)
             if param and operator == "=" and expected is not None and not isinstance(expected, (dict, list)):
                 remote[param] = expected
             local.append(item)
         return remote, local
+
+    def _iter_filtered_records(self, resource: dict[str, Any], filters: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+        lookup = resource.get("lookup")
+        lookup_filter = next((item for item in filters if lookup and item["column"] == lookup["column"] and item["operator"] == "=" and item.get("value") is not None), None)
+        if lookup_filter:
+            path_value = quote(str(lookup_filter["value"]), safe="")
+            path = lookup["path"].replace("{" + lookup["parameter"] + "}", path_value)
+            payload, _ = self._get_json(resource, dict(resource["params"]), time.monotonic() + MAX_OPERATION_SECONDS, path_override=path)
+            records = _json_path(payload, resource["records_path"])
+            # A collection response may be wrapped at records_path while the
+            # corresponding /{id} endpoint returns the record directly.
+            if isinstance(payload, dict) and not isinstance(records, list):
+                parent_path = resource["records_path"].rsplit(".", 1)[0] if "." in resource["records_path"] else ""
+                parent = _json_path(payload, parent_path) if parent_path else payload
+                records = parent if isinstance(parent, dict) else payload
+            if isinstance(records, dict):
+                records = [records]
+            if not isinstance(records, list):
+                raise ValueError(f"API 資源「{resource['name']}」單筆查詢沒有回傳 JSON 物件或陣列。")
+            candidates = (_flatten(record) for record in records if isinstance(record, dict))
+            for row in candidates:
+                if all(_matches_source_filter(row.get(item["column"]), item["operator"], item.get("value")) for item in filters):
+                    yield row
+            return
+        remote, local = self._remote_filters(resource, filters)
+        for row in self._iter_records(resource, remote):
+            if all(_matches_source_filter(row.get(item["column"]), item["operator"], item.get("value")) for item in local):
+                yield row
 
     def inspect_schema(self) -> dict[str, Any]:
         tables = []
@@ -387,24 +485,21 @@ class HttpJsonSourceAdapter(SourceAdapter):
 
     def find_rows(self, table: str, column: str | None = None, value: Any = None, limit: int = 300, *, columns: set[str] | None = None) -> list[dict[str, Any]]:
         resource = self._resource(table)
-        remote, local = self._remote_filters(resource, [{"column": column, "operator": "=", "value": value}] if column else [])
+        filters = [{"column": column, "operator": "=", "value": value}] if column else []
         rows = []
-        for row in self._iter_records(resource, remote):
-            if all(_matches_source_filter(row.get(item["column"]), item["operator"], item.get("value")) for item in local):
-                rows.append(row if columns is None else {key: row.get(key) for key in columns})
-                if len(rows) >= max(1, min(limit, 5_000)):
-                    break
+        for row in self._iter_filtered_records(resource, filters):
+            rows.append(row if columns is None else {key: row.get(key) for key in columns})
+            if len(rows) >= max(1, min(limit, 5_000)):
+                break
         return rows
 
     def fetch_rows(self, table: str, *, columns: set[str] | None = None, key_column: str | None = None, keys: set[Any] | None = None, limit: int = 500) -> list[dict[str, Any]]:
         if limit < 1 or limit > 5_000:
             raise ValueError("Federated source reads require a limit between 1 and 5000")
         resource = self._resource(table)
-        remote = {}
-        if key_column and keys and len(keys) == 1:
-            remote, _ = self._remote_filters(resource, [{"column": key_column, "operator": "=", "value": next(iter(keys))}])
         result = []
-        for row in self._iter_records(resource, remote):
+        filters = [{"column": key_column, "operator": "=", "value": next(iter(keys))}] if key_column and keys and len(keys) == 1 else []
+        for row in self._iter_filtered_records(resource, filters):
             if key_column and keys is not None and row.get(key_column) not in keys:
                 continue
             result.append(row if columns is None else {key: row.get(key) for key in columns})
@@ -437,11 +532,13 @@ class HttpJsonSourceAdapter(SourceAdapter):
         if not requested <= available:
             raise ValueError(f"Unknown source column(s): {sorted(requested - available)}")
         resource = self._resource(table)
-        remote, local = self._remote_filters(resource, filters or [])
-        rows = []
-        target = offset + limit
-        for row in self._iter_records(resource, remote):
-            if all(_matches_source_filter(row.get(item["column"]), item["operator"], item.get("value")) for item in local):
+        normalized_filters = filters or []
+        if not normalized_filters and order_by is None:
+            rows = list(self._iter_records(resource, start_offset=offset, max_records=limit))
+        else:
+            rows = []
+            target = offset + limit
+            for row in self._iter_filtered_records(resource, normalized_filters):
                 rows.append(row)
                 if order_by is None and len(rows) >= target:
                     break
@@ -451,17 +548,16 @@ class HttpJsonSourceAdapter(SourceAdapter):
                 rows.sort(key=lambda row: (row.get(col) is None, row.get(col)), reverse=direction == "DESC")
             except TypeError:
                 rows.sort(key=lambda row: (row.get(col) is None, str(row.get(col, ""))), reverse=direction == "DESC")
-        return [{column: row.get(column) for column in columns} for row in rows[offset:offset + limit]]
+        selected_rows = rows if not normalized_filters and order_by is None else rows[offset:offset + limit]
+        return [{column: row.get(column) for column in columns} for row in selected_rows]
 
     def count_rows(self, table: str, *, primary_key: str, filters: list[dict[str, Any]] | None = None, key_column: str | None = None, keys: set[Any] | None = None) -> int:
         resource = self._resource(table)
-        remote, local = self._remote_filters(resource, filters or [])
         count = 0
-        for row in self._iter_records(resource, remote):
+        for row in self._iter_filtered_records(resource, filters or []):
             if row.get(primary_key) in (None, ""):
                 continue
             if key_column is not None and keys is not None and row.get(key_column) not in keys:
                 continue
-            if all(_matches_source_filter(row.get(item["column"]), item["operator"], item.get("value")) for item in local):
-                count += 1
+            count += 1
         return count

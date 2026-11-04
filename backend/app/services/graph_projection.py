@@ -132,11 +132,28 @@ class GraphProjectionService:
         primary_key = self._primary_key(mapping)
         return self.source_for_entity(entity).update_row(table, primary_key, source_id, changes, expected)
 
-    def entity_nodes(self, entity: str, limit: int = 12) -> dict[str, Any]:
-        """Load only a small first layer after its Entity node is selected."""
+    def entity_nodes(self, entity: str, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        """Load one bounded instance page for a selected Entity node."""
+        if not 1 <= limit <= 50 or not 0 <= offset <= 50_000:
+            raise ValueError("Graph instance pages require limit 1–50 and offset 0–50000")
         mapping = self.mapper.get_entity(entity)
-        rows = self._rows(entity, self.source_for_entity(entity), mapping, max(1, min(limit, 30)))
-        return {"nodes": [self._as_node(entity, mapping, row) for row in rows], "edges": []}
+        adapter = self.source_for_entity(entity)
+        table = self._mapping_table(mapping)
+        rows = adapter.query_rows(table, columns=self._node_columns(entity, mapping), limit=limit + 1, offset=offset)
+        rows = [row for row in rows if row.get(self._primary_key(mapping)) is not None]
+        has_more = len(rows) > limit
+        page = rows[:limit]
+        return {
+            "nodes": [self._as_node(entity, mapping, row) for row in page],
+            "edges": [],
+            "pagination": {
+                "offset": offset,
+                "limit": limit,
+                "returned": len(page),
+                "next_offset": offset + len(page),
+                "has_more": has_more,
+            },
+        }
 
     def search(self, keyword: str, entity: str | None = None, limit: int = 30) -> dict[str, Any]:
         """Find mapped instances outside the initially projected graph window."""

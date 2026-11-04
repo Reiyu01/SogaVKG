@@ -241,7 +241,7 @@ async def upload_workspace_import(request: Request):
     path.write_bytes(chunks)
     try:
         table_name = Path(filename).stem[:120] or "table"
-        schema = UploadedTableAdapter(path, table_name=table_name).inspect_schema()
+        schema = UploadedTableAdapter(path, table_name=table_name if suffix != ".xlsx" else None).inspect_schema()
     except (ValueError, OSError) as error:
         shutil.rmtree(directory, ignore_errors=True)
         raise source_error_http_exception("uploaded_file", error, prefix="無法讀取上傳檔案") from error

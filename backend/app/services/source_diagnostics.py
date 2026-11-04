@@ -134,9 +134,34 @@ def _sqlite(error: Exception) -> SourceDiagnostic | None:
 def _uploaded_file(error: Exception) -> SourceDiagnostic | None:
     if isinstance(error, FileNotFoundError):
         return SourceDiagnostic("SOURCE_FILE_NOT_FOUND", "找不到已上傳的檔案。", "請重新上傳檔案後再試。")
+    upload_error_code = getattr(error, "upload_error_code", None)
+    sheet_name = getattr(error, "sheet_name", None)
+    sheet_label = f"工作表「{sheet_name}」" if sheet_name else "指定的工作表"
+    if upload_error_code == "unsupported_format":
+        return SourceDiagnostic("SOURCE_FILE_UNSUPPORTED_FORMAT", "不支援此上傳檔案格式。", "請使用 CSV、TSV 或 XLSX 檔案；舊版 XLS 請先另存為 XLSX。")
+    if upload_error_code == "unsupported_encoding":
+        return SourceDiagnostic("SOURCE_FILE_ENCODING_UNSUPPORTED", "無法判讀 CSV／TSV 的文字編碼。", "請將檔案另存為 UTF-8 CSV；也支援 Big5／CP950，以及含 BOM 的 UTF-16。")
+    if upload_error_code == "malformed_rows":
+        return SourceDiagnostic("SOURCE_FILE_ROWS_INVALID", "CSV／TSV 的部分資料列格式不一致或引號未配對。", "請確認每列欄數一致，文字中的逗號或換行有正確使用雙引號，再重新匯出。")
+    if upload_error_code == "empty_file":
+        return SourceDiagnostic("SOURCE_FILE_EMPTY", "檔案沒有可讀取的欄名或資料列。", "請確認檔案至少包含一列欄名及資料。")
+    if upload_error_code == "missing_header":
+        return SourceDiagnostic("SOURCE_FILE_HEADER_MISSING", "找不到可讀取的欄名列。", "請確認第一個非空白資料列是欄名，且檔案不是只有標題或說明文字。")
+    if upload_error_code == "invalid_workbook":
+        return SourceDiagnostic("SOURCE_FILE_WORKBOOK_INVALID", "XLSX 活頁簿無法開啟，或檔案已損毀／加密。", "請確認檔案確實是有效的 .xlsx，並取消密碼保護後重新上傳。")
+    if upload_error_code == "no_worksheets":
+        return SourceDiagnostic("SOURCE_FILE_NO_WORKSHEETS", "XLSX 活頁簿中沒有可讀取的工作表。", "請確認活頁簿至少有一個工作表，且其中包含表格資料。")
+    if upload_error_code == "worksheet_not_found":
+        return SourceDiagnostic("SOURCE_FILE_WORKSHEET_NOT_FOUND", f"找不到{sheet_label}。", "請重新載入檔案中的工作表清單，並選擇仍存在的工作表。")
+    if upload_error_code == "worksheet_unreadable":
+        return SourceDiagnostic("SOURCE_FILE_WORKSHEET_INVALID", f"{sheet_label}無法解析。", "請檢查工作表是否損毀、含不支援的儲存格內容，或欄名上方有合併標題列。")
+    if upload_error_code:
+        return SourceDiagnostic("SOURCE_FILE_INVALID", "上傳檔案無法解析。", "請確認檔案是有效的 CSV、TSV 或 XLSX；若仍失敗，請提供錯誤參考編號給管理者查詢解析階段。")
     message = _message(error)
-    if any(word in message for word in ("duplicate", "空白", "header", "欄名", "unsupported file", "could not parse", "worksheet", "encoding")):
-        return SourceDiagnostic("SOURCE_FILE_INVALID", "上傳檔案格式或欄名無法讀取。", "請確認檔案格式受支援，且欄名不為空白或重複。")
+    if any(word in message for word in ("duplicate", "空白", "header", "欄名")):
+        return SourceDiagnostic("SOURCE_FILE_HEADER_INVALID", "檔案的欄名列有空白或重複欄名。", "請確認第一列是欄名，欄名不可空白或重複；若 XLSX 前方有標題列，請先移除或將欄名移到第一列。")
+    if any(word in message for word in ("unsupported file", "could not parse", "worksheet", "encoding")):
+        return SourceDiagnostic("SOURCE_FILE_INVALID", "上傳檔案無法解析。", "請確認檔案是有效的 CSV、TSV 或 XLSX；若仍失敗，請提供錯誤參考編號給管理者查詢解析階段。")
     return None
 
 
@@ -211,7 +236,15 @@ def source_error_http_exception(source_type: str | None, error: Exception, *, pr
     detail["error_id"] = error_id
     if prefix:
         detail["message"] = f"{prefix}：{detail['message']}"
-    logger.warning("Source operation failed id=%s source_type=%s code=%s exception=%s", error_id, source_type or "unknown", diagnostic.code, type(error).__name__)
+    upload_error_code = getattr(error, "upload_error_code", "-")
+    logger.warning(
+        "Source operation failed id=%s source_type=%s code=%s exception=%s parser_reason=%s",
+        error_id,
+        source_type or "unknown",
+        diagnostic.code,
+        type(error).__name__,
+        upload_error_code,
+    )
     return HTTPException(status_code=diagnostic.http_status, detail=detail)
 
 

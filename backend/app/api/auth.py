@@ -309,7 +309,7 @@ async def auth_scope_middleware(request: Request, call_next):
     if project_id:
         if not state.project_access(project_id, user["id"]):
             return JSONResponse({"detail": "無權存取此專案"}, status_code=403)
-    elif path not in {"/builder/templates", "/builder/health"}:
+    elif path not in {"/builder/templates", "/builder/health", "/builder/source/http-json/openapi-preview"}:
         return JSONResponse({"detail": "此操作需要指定可存取的專案；舊版全域操作僅限管理者"}, status_code=403)
     request.state.user = user
     return await call_next(request)

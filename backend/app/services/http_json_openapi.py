@@ -32,15 +32,15 @@ def preview_openapi_spec(spec_text: str) -> dict[str, Any]:
                     continue
                 if parameter.get("in") in {"query", "path"}:
                     parameters.append({"name": str(parameter.get("name") or ""), "in": parameter["in"], "required": bool(parameter.get("required"))})
-            # A templated path cannot be executed until a user supplies concrete
-            # path parameter values; keep it out of one-click import suggestions.
-            if any(item["in"] == "path" and item["required"] for item in parameters):
-                continue
+            required_path_parameters = [item for item in parameters if item["in"] == "path" and item["required"]]
             operations.append({
                 "path": path,
                 "operation_id": str(operation.get("operationId") or ""),
                 "summary": str(operation.get("summary") or operation.get("description") or path)[:300],
                 "parameters": parameters,
+                "can_list": not required_path_parameters,
+                "path_parameters": [item for item in parameters if item["in"] == "path"],
+                "query_parameters": [item for item in parameters if item["in"] == "query"],
             })
     if len(operations) > 500:
         operations = operations[:500]

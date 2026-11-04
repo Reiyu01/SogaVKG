@@ -89,6 +89,7 @@ class SourceProfileRequest(BaseModel):
 
 class OpenApiPreviewRequest(BaseModel):
     spec_text: str = Field(min_length=1, max_length=1_000_000)
+    project_id: str | None = None
 
 class ProjectRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
@@ -1103,7 +1104,7 @@ def _store_auto_build_upload(project_id: str, filename: str, content: bytes) -> 
     path.write_bytes(content)
     try:
         table_name = Path(safe_name).stem[:120] or "table"
-        adapter = UploadedTableAdapter(path, table_name=table_name)
+        adapter = UploadedTableAdapter(path, table_name=table_name if suffix != ".xlsx" else None)
         schema = adapter.inspect_schema()
     except (ValueError, OSError) as error:
         shutil.rmtree(directory, ignore_errors=True)
@@ -1598,7 +1599,7 @@ async def upload_project_import(project_id: str, request: Request):
     path.write_bytes(chunks)
     try:
         table_name = Path(filename).stem[:120] or "table"
-        adapter = UploadedTableAdapter(path, table_name=table_name)
+        adapter = UploadedTableAdapter(path, table_name=table_name if suffix != ".xlsx" else None)
         schema = adapter.inspect_schema()
     except (ValueError, OSError) as error:
         import shutil

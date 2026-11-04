@@ -10,6 +10,15 @@ import pandas as pd
 from openpyxl import load_workbook
 
 
+class UploadedTableParseError(ValueError):
+    """A safe, structured parse failure for an uploaded tabular file."""
+
+    def __init__(self, code: str, message: str, *, sheet_name: str | None = None):
+        super().__init__(message)
+        self.upload_error_code = code
+        self.sheet_name = sheet_name
+
+
 class UploadedTableAdapter:
     source_type = "uploaded_file"
 
@@ -21,50 +30,107 @@ class UploadedTableAdapter:
     @classmethod
     def _load(cls, path: Path, table_name: str | None = None) -> tuple[dict[str, pd.DataFrame], dict[str, list[str]]]:
         suffix = path.suffix.lower()
+        if suffix in {".csv", ".tsv"}:
+            return cls._load_delimited(path, table_name, suffix)
+        if suffix == ".xlsx":
+            return cls._load_xlsx(path, table_name)
+        raise UploadedTableParseError("unsupported_format", "Supported tabular uploads are CSV, TSV, and XLSX")
+
+    @staticmethod
+    def _load_delimited(path: Path, table_name: str | None, suffix: str) -> tuple[dict[str, pd.DataFrame], dict[str, list[str]]]:
+        encodings = ("utf-8-sig", "utf-8", "cp950", "big5", "utf-16")
+        sample = ""
+        encoding = None
+        last_decode_error = None
+        for candidate in encodings:
+            try:
+                with path.open("r", encoding=candidate, newline="") as handle:
+                    sample = handle.read(64 * 1024)
+                encoding = candidate
+                break
+            except UnicodeDecodeError as error:
+                last_decode_error = error
+        if encoding is None:
+            raise UploadedTableParseError(
+                "unsupported_encoding",
+                "CSV/TSV text encoding is not supported; use UTF-8, Big5/CP950, or UTF-16 with a byte-order mark.",
+            ) from last_decode_error
+
+        delimiter = "\t" if suffix == ".tsv" else UploadedTableAdapter._detect_delimiter(sample)
         try:
-            if suffix in {".csv", ".tsv"}:
-                delimiter = "\t" if suffix == ".tsv" else ","
-                frame = None
-                headers = []
-                parse_error = None
-                for encoding in ("utf-8-sig", "big5"):
-                    try:
-                        with path.open("r", encoding=encoding, newline="") as handle:
-                            headers = next(csv.reader(handle, delimiter=delimiter), [])
-                        frame = pd.read_csv(path, dtype=object, keep_default_na=False, sep=delimiter, encoding=encoding)
-                        break
-                    except UnicodeDecodeError as error:
-                        parse_error = error
-                if frame is None:
-                    raise ValueError("CSV/TSV must use UTF-8 or Big5 encoding") from parse_error
-                name = (table_name or path.stem)[:120] or "table"
-                return {name: frame}, {name: [str(item or "") for item in headers]}
-            if suffix == ".xlsx":
-                workbook = None
-                raw_workbook = None
-                try:
-                    workbook = pd.ExcelFile(path, engine="openpyxl")
-                    raw_workbook = load_workbook(path, read_only=True, data_only=True)
-                    tables: dict[str, pd.DataFrame] = {}
-                    headers: dict[str, list[str]] = {}
-                    if table_name and table_name not in workbook.sheet_names:
-                        raise ValueError(f"Worksheet {table_name!r} does not exist")
-                    sheet_names = [table_name] if table_name else workbook.sheet_names
-                    for sheet_name in sheet_names:
-                        frame = pd.read_excel(workbook, sheet_name=sheet_name, dtype=object, keep_default_na=False)
-                        tables[sheet_name] = frame
-                        worksheet = raw_workbook[sheet_name]
-                        raw_header = next(worksheet.iter_rows(min_row=1, max_row=1, values_only=True), ())
-                        headers[sheet_name] = [str(item or "") for item in raw_header]
-                    return tables, headers
-                finally:
-                    if workbook is not None:
-                        workbook.close()
-                    if raw_workbook is not None:
-                        raw_workbook.close()
+            with path.open("r", encoding=encoding, newline="") as handle:
+                reader = csv.reader(handle, delimiter=delimiter)
+                headers = next((row for row in reader if row and not (len(row) == 1 and not str(row[0]).strip())), [])
+            frame = pd.read_csv(path, dtype=object, keep_default_na=False, sep=delimiter, encoding=encoding)
+        except pd.errors.EmptyDataError as error:
+            raise UploadedTableParseError("empty_file", "The CSV/TSV file has no readable header or data rows.") from error
+        except (pd.errors.ParserError, csv.Error) as error:
+            raise UploadedTableParseError("malformed_rows", "CSV/TSV rows have inconsistent columns or invalid quoting.") from error
+        except UnicodeDecodeError as error:
+            raise UploadedTableParseError("unsupported_encoding", "CSV/TSV text encoding could not be decoded.") from error
+
+        if not headers or len(frame.columns) == 0:
+            raise UploadedTableParseError("missing_header", "CSV/TSV has no readable header row.")
+        name = (table_name or path.stem)[:120] or "table"
+        return {name: frame}, {name: [str(item or "") for item in headers]}
+
+    @staticmethod
+    def _detect_delimiter(sample: str) -> str:
+        if not sample.strip():
+            return ","
+        try:
+            return csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
+        except csv.Error:
+            return ","
+
+    @staticmethod
+    def _load_xlsx(path: Path, table_name: str | None) -> tuple[dict[str, pd.DataFrame], dict[str, list[str]]]:
+        workbook = None
+        raw_workbook = None
+        try:
+            workbook = pd.ExcelFile(path, engine="openpyxl")
+            raw_workbook = load_workbook(path, read_only=True, data_only=True)
+        except (FileNotFoundError, PermissionError):
+            if workbook is not None:
+                workbook.close()
+            if raw_workbook is not None:
+                raw_workbook.close()
+            raise
         except Exception as error:
-            raise ValueError(f"Could not parse uploaded table: {error}") from error
-        raise ValueError("Supported tabular uploads are CSV, TSV, and XLSX")
+            if workbook is not None:
+                workbook.close()
+            if raw_workbook is not None:
+                raw_workbook.close()
+            raise UploadedTableParseError(
+                "invalid_workbook",
+                "The file is not a readable XLSX workbook or the workbook is damaged or protected.",
+            ) from error
+
+        try:
+            if not workbook.sheet_names:
+                raise UploadedTableParseError("no_worksheets", "The XLSX workbook contains no worksheets.")
+            if table_name and table_name not in workbook.sheet_names:
+                raise UploadedTableParseError("worksheet_not_found", "The selected worksheet does not exist.", sheet_name=table_name)
+            sheet_names = [table_name] if table_name else workbook.sheet_names
+            tables: dict[str, pd.DataFrame] = {}
+            headers: dict[str, list[str]] = {}
+            for sheet_name in sheet_names:
+                try:
+                    frame = pd.read_excel(workbook, sheet_name=sheet_name, dtype=object, keep_default_na=False)
+                    worksheet = raw_workbook[sheet_name]
+                    raw_header = next(worksheet.iter_rows(min_row=1, max_row=1, values_only=True), ())
+                except Exception as error:
+                    raise UploadedTableParseError(
+                        "worksheet_unreadable",
+                        "The worksheet could not be parsed. Check for damaged cells, unsupported workbook features, or a title row above the column headers.",
+                        sheet_name=sheet_name,
+                    ) from error
+                tables[sheet_name] = frame
+                headers[sheet_name] = [str(item or "") for item in raw_header]
+            return tables, headers
+        finally:
+            workbook.close()
+            raw_workbook.close()
 
     def inspect_schema(self) -> dict[str, Any]:
         tables = []

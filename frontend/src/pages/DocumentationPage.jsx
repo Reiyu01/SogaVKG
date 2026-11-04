@@ -6,7 +6,7 @@ const documents = {
   'table-design': { title: '通用資料表設計 SOP', description: '主鍵、外鍵、欄位與資料表的通用設計方式。', file: 'DATA_TABLE_DESIGN_SOP.md' },
   'data-import': { title: '資料導入教學', description: '從選擇來源、AI 檢查到預覽並進入 Mapping。', file: 'DATA_IMPORT_TUTORIAL.md' },
   'auto-build-api': { title: 'Auto-build API 使用教學', description: '使用專案 API Key 導入來源、自動分析資料並發布 Mapping。', file: 'AUTO_BUILD_API_TUTORIAL.md' },
-  'http-json-api': { title: 'HTTP JSON API 來源教學', description: '連接唯讀 JSON API、匯入 OpenAPI 規格並設定分頁與資料列路徑。', file: 'HTTP_JSON_API_SOURCE_TUTORIAL.md' },
+  'http-json-api': { title: 'HTTP JSON API 來源教學', description: '從連線、JSON 設定與 Mapping，到圖譜分批載入和 AI 查詢的完整範例。', file: 'HTTP_JSON_API_SOURCE_TUTORIAL.md' },
 };
 
 function headingId(value, index) {

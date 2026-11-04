@@ -136,7 +136,7 @@ function InstancePanel({ node, projectId, onClose, onSave }) {
   </aside></>;
 }
 
-function ConceptMappingPanel({ concept, projectId, onClose }) {
+function ConceptMappingPanel({ concept, projectId, paging, onLoadMore, onClose }) {
   const [details, setDetails] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -180,6 +180,19 @@ function ConceptMappingPanel({ concept, projectId, onClose }) {
           <dt className="muted">欄位／關係</dt><dd style={{ margin: 0 }}>{propertyCount} 個欄位 · {relationCount} 個關係</dd>
         </dl>
       </section>
+      {details.read_settings && <section className="card" style={{ margin: '18px 0' }}><h3>API 讀取設定</h3>
+        <dl style={{ display: 'grid', gridTemplateColumns: 'minmax(110px, auto) 1fr', gap: '9px 14px', margin: 0 }}>
+          <dt className="muted">端點</dt><dd style={{ margin: 0 }}><code>{details.read_settings.endpoint}</code></dd>
+          <dt className="muted">資料列位置</dt><dd style={{ margin: 0 }}>{details.read_settings.records_path || 'JSON 根陣列'}</dd>
+          <dt className="muted">分頁方式</dt><dd style={{ margin: 0 }}>{details.read_settings.pagination_mode === 'none' ? 'API 目前只設定單次回應' : details.read_settings.pagination_mode === 'auto' ? '自動辨識（若無 API 分頁能力則為單次回應）' : '系統自動處理'}</dd>
+          <dt className="muted">每批顯示</dt><dd style={{ margin: 0 }}>{paging?.batch_size || details.read_settings.batch_size} 筆</dd>
+          <dt className="muted">ID 條件直查</dt><dd style={{ margin: 0 }}>{details.read_settings.direct_lookup ? '有對應的 API 條件／單筆路徑' : '依來源可用的查詢方式搜尋'}</dd>
+        </dl>
+        <div className="row-between" style={{ marginTop: 14, gap: 12, flexWrap: 'wrap' }}>
+          <small className="muted" role="status" aria-live="polite">{paging?.loading ? '正在向來源 API 讀取…' : `目前顯示 ${paging?.loaded || 0} 筆實例${paging?.has_more === false && paging?.loaded ? ' · 已到最後一批' : ''}`}</small>
+          <button type="button" className="primary" onClick={onLoadMore} disabled={paging?.loading || (paging?.loaded > 0 && !paging?.has_more)}>{paging?.loading ? '載入中…' : paging?.loaded ? '載入下一批' : '載入實例'}</button>
+        </div>
+      </section>}
       <div className="row-between" style={{ margin: '20px 0 8px' }}><h3 style={{ margin: 0 }}>Mapping YAML</h3><button onClick={copyYaml}>{copied ? '已複製' : '複製 YAML'}</button></div>
       <pre className="graph-detail-yaml">{details.yaml}</pre>
     </>}
@@ -207,6 +220,7 @@ function LazyProjectedGraph({ projectId }) {
   const [reload, setReload] = useState(0);
   const [revision, setRevision] = useState('');
   const [metadata, setMetadata] = useState({});
+  const [entityPaging, setEntityPaging] = useState({});
   const [graphSearch, setGraphSearch] = useState('');
   const [searchEntity, setSearchEntity] = useState('');
   const [searchResults, setSearchResults] = useState([]);
@@ -229,11 +243,13 @@ function LazyProjectedGraph({ projectId }) {
       try { saved = JSON.parse(sessionStorage.getItem(stateKey(projectId))); } catch { /* Ignore corrupt cache. */ }
       if (saved?.revision === graph.model_revision && saved.nodes?.length) {
         setNodes(saved.nodes.map(displayNode)); setEdges(saved.edges || []); setViewport(saved.viewport); setActiveLayout(saved.activeLayout || 'network'); setTableEntity(saved.tableEntity || ''); setTableOpen(!!saved.tableOpen);
+        setEntityPaging(saved.entityPaging || {});
         setStatus('已還原展開狀態。右鍵概念節點可查看詳細資訊與 Mapping YAML。');
       } else {
         setNodes(graph.nodes.map((entity, index) => displayNode({ id: `entity:${entity.id}`, position: { x: 70 + index % 4 * 245, y: 70 + Math.floor(index / 4) * 150 }, data: { kind: 'entity', entity: entity.id, displayName: entity.label, sourceName: meta[entity.id].name, created_at: entity.created_at }, style: { width: 210, border: `2px solid ${meta[entity.id].color}`, borderRadius: 12, background: '#f7fbff' } })));
         setEdges(graph.edges.map((edge, index) => ({ id: `schema:${index}`, source: `entity:${edge.source}`, target: `entity:${edge.target}`, label: edge.label, style: { stroke: '#94a3b8', strokeDasharray: edge.identity_mapping ? '5 4' : undefined } })));
         setViewport(null); setTableEntity(''); setTableOpen(false); setActiveLayout('network');
+        setEntityPaging({});
         setStatus('點選資料類型展開實例；右鍵概念節點查看詳細資訊與 Mapping YAML。');
       }
       setReady(true);
@@ -249,10 +265,10 @@ function LazyProjectedGraph({ projectId }) {
   }, [flow, ready]);
   useEffect(() => {
     if (!ready || !revision) return;
-    snapshot.current = { nodes, edges, viewport, activeLayout, tableOpen, tableEntity, revision };
+    snapshot.current = { nodes, edges, viewport, activeLayout, tableOpen, tableEntity, entityPaging, revision };
     const timer = setTimeout(() => writeSnapshot(projectId, snapshot.current), 400);
     return () => clearTimeout(timer);
-  }, [nodes, edges, viewport, activeLayout, tableOpen, tableEntity, revision, ready, projectId]);
+  }, [nodes, edges, viewport, activeLayout, tableOpen, tableEntity, entityPaging, revision, ready, projectId]);
   useEffect(() => () => {
     const last = snapshot.current;
     // Let the destination paint before serializing the expanded graph.
@@ -270,24 +286,55 @@ function LazyProjectedGraph({ projectId }) {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [projectId, tableEntity, tableOpen, keyword]);
 
-  async function expandNode(node) {
+  async function expandNode(node, loadNextBatch = false) {
     if (expanding.current.has(node.id)) return;
+    const isEntity = node.data.kind === 'entity';
+    const pageState = isEntity ? entityPaging[node.data.entity] : null;
+    if (isEntity && !loadNextBatch && pageState?.loaded) {
+      setStatus(`${node.data.displayName} 已載入 ${pageState.loaded} 筆；右鍵查看並載入下一批。`);
+      return;
+    }
+    if (isEntity && loadNextBatch && pageState?.has_more === false) return;
+    const offset = isEntity && loadNextBatch ? (pageState?.next_offset || 0) : 0;
     expanding.current.add(node.id); setError(''); setStatus(`正在展開 ${node.data.displayName}…`);
+    if (isEntity) setEntityPaging((current) => ({ ...current, [node.data.entity]: { ...(current[node.data.entity] || {}), loading: true } }));
     const params = new URLSearchParams({ project_id: projectId, entity: node.data.entity });
-    if (node.data.kind !== 'entity') params.set('source_id', node.data.source_id);
+    if (isEntity) { params.set('limit', '50'); params.set('offset', String(offset)); }
+    else params.set('source_id', node.data.source_id);
     try {
-      const graph = await request(`/query/graph/projection/${node.data.kind === 'entity' ? 'entity' : 'neighbors'}?${params}`, { signal: lifecycle.current.signal });
+      const graph = await request(`/query/graph/projection/${isEntity ? 'entity' : 'neighbors'}?${params}`, { signal: lifecycle.current.signal });
+      const replacedNodeIds = new Set(loadNextBatch && isEntity
+        ? nodes.filter((item) => item.data.kind === 'record' && item.data.entity === node.data.entity).map((item) => item.id)
+        : []);
       setNodes((current) => {
-        const known = new Set(current.map((item) => item.id));
+        const remaining = replacedNodeIds.size ? current.filter((item) => !replacedNodeIds.has(item.id)) : current;
+        const known = new Set(remaining.map((item) => item.id));
         const additions = graph.nodes.filter((item) => { if (known.has(item.id)) return false; known.add(item.id); return true; });
-        const baseY = Math.max(0, ...current.map((item) => item.position.y)) + 150;
-        return [...current, ...additions.map((item, index) => displayNode({ id: item.id, position: { x: node.position.x + (index % 3) * 245, y: baseY + Math.floor(index / 3) * 130 }, data: { ...item, kind: 'record', displayName: item.label, sourceName: metadata[item.entity]?.name }, style: { width: 210, border: `2px solid ${metadata[item.entity]?.color || palette[0]}`, borderRadius: 10, background: '#fff' } }))];
+        const baseY = Math.max(0, ...remaining.map((item) => item.position.y)) + 150;
+        return [...remaining, ...additions.map((item, index) => displayNode({ id: item.id, position: { x: node.position.x + (index % 3) * 245, y: baseY + Math.floor(index / 3) * 130 }, data: { ...item, kind: 'record', displayName: item.label, sourceName: metadata[item.entity]?.name }, style: { width: 210, border: `2px solid ${metadata[item.entity]?.color || palette[0]}`, borderRadius: 10, background: '#fff' } }))];
       });
       const relationEdges = graph.edges.map((edge) => ({ ...edge, label: edge.type, type: 'default' }));
-      if (node.data.kind === 'entity') relationEdges.push(...graph.nodes.map((item) => ({ id: `${node.id}:${item.id}`, source: node.id, target: item.id, label: '實例' })));
-      setEdges((current) => { const known = new Set(current.map((item) => item.id)); return [...current, ...relationEdges.filter((item) => { if (known.has(item.id)) return false; known.add(item.id); return true; })]; });
-      setStatus(`已讀取 ${graph.nodes.length} 個節點、${graph.edges.length} 條資料關係。`);
-    } catch (e) { if (e.name !== 'AbortError') setError(e.message); }
+      if (isEntity) relationEdges.push(...graph.nodes.map((item) => ({ id: `${node.id}:${item.id}`, source: node.id, target: item.id, label: '實例' })));
+      setEdges((current) => {
+        const remaining = replacedNodeIds.size
+          ? current.filter((item) => !replacedNodeIds.has(item.source) && !replacedNodeIds.has(item.target))
+          : current;
+        const known = new Set(remaining.map((item) => item.id));
+        return [...remaining, ...relationEdges.filter((item) => { if (known.has(item.id)) return false; known.add(item.id); return true; })];
+      });
+      if (replacedNodeIds.size) setSelected((current) => current && replacedNodeIds.has(current.id) ? null : current);
+      if (isEntity) {
+        const pagination = graph.pagination || { offset, limit: 50, returned: graph.nodes.length, next_offset: offset + graph.nodes.length, has_more: false };
+        setEntityPaging((current) => {
+          const loaded = pagination.returned;
+          return { ...current, [node.data.entity]: { loaded, next_offset: pagination.next_offset, has_more: pagination.has_more, batch_size: pagination.limit, loading: false } };
+        });
+        setStatus(`${loadNextBatch ? '已切換至' : '已載入'} ${graph.nodes.length} 筆 ${node.data.displayName} 實例${graph.pagination?.has_more ? '；可載入下一批。' : '，已到最後一批。'}`);
+      } else setStatus(`已讀取 ${graph.nodes.length} 個節點、${graph.edges.length} 條資料關係。`);
+    } catch (e) {
+      if (isEntity) setEntityPaging((current) => ({ ...current, [node.data.entity]: { ...(current[node.data.entity] || {}), loading: false } }));
+      if (e.name !== 'AbortError') setError(e.message);
+    }
     finally { expanding.current.delete(node.id); }
   }
   async function click(_, node) {
@@ -298,6 +345,10 @@ function LazyProjectedGraph({ projectId }) {
   function openConceptDetails(event, node) {
     event.preventDefault();
     if (node.data.kind === 'entity') setConceptDetails({ entity: node.data.entity, label: node.data.displayName, sourceName: node.data.sourceName });
+  }
+  function loadNextEntityBatch(entity) {
+    const node = nodes.find((item) => item.data.kind === 'entity' && item.data.entity === entity);
+    if (node) return expandNode(node, true);
   }
   async function searchGraph(event) {
     event?.preventDefault();
@@ -348,6 +399,7 @@ function LazyProjectedGraph({ projectId }) {
   function reset() {
     snapshot.current = null;
     try { sessionStorage.removeItem(stateKey(projectId)); } catch { /* Optional cache. */ }
+    setEntityPaging({});
     setReady(false); setReload((value) => value + 1);
   }
   async function downloadGraphPng() {
@@ -407,7 +459,7 @@ function LazyProjectedGraph({ projectId }) {
     <div className="graph-canvas-workspace" style={{ flex: 1, minHeight: 160 }}>
       {!ready ? <Loading text="正在載入圖譜…" /> : !nodes.length ? <Empty title="還沒有可探索的資料類型">請先到資料模型建立 Entity。</Empty> : <ReactFlow nodes={nodes} edges={edges} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onNodeClick={click} onNodeContextMenu={openConceptDetails} onInit={setFlow} onMoveEnd={(_, value) => setViewport(value)} fitView={!viewport} fitViewOptions={{ padding: .25, maxZoom: 1.1 }}><Controls /><Background /></ReactFlow>}
       {selected && <InstancePanel key={selected.id} node={selected} projectId={projectId} onClose={() => setSelected(null)} onSave={save} />}
-      {conceptDetails && <ConceptMappingPanel key={conceptDetails.entity} concept={conceptDetails} projectId={projectId} onClose={() => setConceptDetails(null)} />}
+      {conceptDetails && <ConceptMappingPanel key={conceptDetails.entity} concept={conceptDetails} projectId={projectId} paging={entityPaging[conceptDetails.entity]} onLoadMore={() => loadNextEntityBatch(conceptDetails.entity)} onClose={() => setConceptDetails(null)} />}
     </div>
     {tableOpen && <section className="graph-table-panel">
       <div className="row-between"><div className="actions"><select aria-label="列表資料類型" value={tableEntity} onChange={(event) => { setTableEntity(event.target.value); setKeyword(''); }}><option value="">選擇資料類型</option>{Object.keys(metadata).map((entity) => <option key={entity}>{entity}</option>)}</select><input aria-label="搜尋實例" placeholder="搜尋映射欄位" value={keyword} onChange={(event) => setKeyword(event.target.value)} /><small>最多顯示 50 筆 · 已載入 {table.data.length} 筆</small></div><button onClick={() => setTableOpen(false)}>關閉列表</button></div>

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 import logging
@@ -319,11 +319,32 @@ def get_graph_concept_mapping(project_id: str, entity: str):
     mapping = mapper.mappings.get(entity)
     if mapping is None:
         raise HTTPException(status_code=404, detail=f"Unknown mapped Entity: {entity}")
+    read_settings = None
+    source_id = (mapping.get("ingestion") or {}).get("source_id")
+    source = state_repository.get_source(source_id) if source_id else None
+    if source and source.get("source_type") == "http_json":
+        from app.adapters.http_json_source_adapter import HttpJsonSourceAdapter, validate_http_json_config
+        config = validate_http_json_config(source.get("config") or {})
+        table = (mapping.get("ingestion") or {}).get("source_table")
+        resource = next((item for item in config["resources"] if item["name"] == table), None)
+        if resource:
+            pagination = HttpJsonSourceAdapter._effective_pagination(resource)
+            primary_key = (mapping.get("ingestion") or {}).get("primary_key")
+            query_parameters = {item["name"] for item in resource.get("api_parameters", []) if item.get("in") == "query"}
+            read_settings = {
+                "endpoint": resource["path"],
+                "records_path": resource["records_path"],
+                "pagination_mode": pagination["type"],
+                "batch_size": pagination["page_size"],
+                "max_pages": pagination["max_pages"],
+                "direct_lookup": bool(resource.get("lookup") or primary_key in resource.get("filter_params", {}) or primary_key in query_parameters),
+            }
     return {
         "entity": entity,
         "label": mapping.get("label", entity),
         "created_at": (mapping.get("metadata") or {}).get("created_at"),
         "mapping": mapping,
+        "read_settings": read_settings,
         "yaml": yaml.safe_dump(mapping, allow_unicode=True, sort_keys=False, default_flow_style=False),
     }
 
@@ -380,9 +401,14 @@ def update_projection_record(entity: str, request: GraphRecordUpdateRequest, pro
 
 
 @router.get("/graph/projection/entity")
-def get_projection_entity(project_id: str, entity: str, limit: int = 12):
+def get_projection_entity(
+    project_id: str,
+    entity: str,
+    limit: int = Query(default=50, ge=1, le=50),
+    offset: int = Query(default=0, ge=0, le=50_000),
+):
     try:
-        return get_projection_service(project_id, {entity}).entity_nodes(entity, limit)
+        return get_projection_service(project_id, {entity}).entity_nodes(entity, limit, offset)
     except HTTPException:
         raise
     except Exception as error:
@@ -393,12 +419,29 @@ def get_projection_entity(project_id: str, entity: str, limit: int = 12):
 def get_projection_neighbors(project_id: str, entity: str, source_id: str, limit: int = 300):
     try:
         mapper = get_mapper(project_id)
+        mapping = mapper.mappings.get(entity)
+        if mapping is None:
+            raise HTTPException(status_code=404, detail=f"Unknown mapped Entity: {entity}")
+        has_outgoing_relation = any(
+            relation.get("target", {}).get("entity") in mapper.mappings
+            and relation.get("ingestion", {}).get("foreign_key")
+            for relation in mapping.get("relations", {}).values()
+        )
+        has_incoming_relation = any(
+            relation.get("target", {}).get("entity") == entity
+            and relation.get("ingestion", {}).get("foreign_key")
+            for source_mapping in mapper.mappings.values()
+            for relation in source_mapping.get("relations", {}).values()
+        )
+        # There is nothing to expand for a standalone Entity. Avoid re-reading
+        # its source just to discover that the Mapping has no relationships.
+        if not has_outgoing_relation and not has_incoming_relation:
+            return {"nodes": [], "edges": []}
         related_entities = {entity}
-        if entity in mapper.mappings:
-            for relation in mapper.get_entity(entity).get("relations", {}).values():
-                target = relation.get("target", {}).get("entity")
-                if target in mapper.mappings:
-                    related_entities.add(target)
+        for relation in mapper.get_entity(entity).get("relations", {}).values():
+            target = relation.get("target", {}).get("entity")
+            if target in mapper.mappings:
+                related_entities.add(target)
         for source_entity, source_mapping in mapper.mappings.items():
             if any(relation.get("target", {}).get("entity") == entity for relation in source_mapping.get("relations", {}).values()):
                 related_entities.add(source_entity)

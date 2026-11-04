@@ -38,6 +38,10 @@ export function useResource(path) {
   const [revision, setRevision] = useState(0);
   const reload = useCallback(() => setRevision((value) => value + 1), []);
   useEffect(() => {
+    if (!path) {
+      setState({ data: null, error: '', path, revision });
+      return undefined;
+    }
     const controller = new AbortController();
     request(path, { signal: controller.signal })
       .then((data) => { if (!controller.signal.aborted) setState({ data, error: '', path, revision }); })
