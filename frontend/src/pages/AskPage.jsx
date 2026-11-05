@@ -119,7 +119,8 @@ export default function AskPage({ projectId }) {
       const onEvent = (event) => {
         if (!event?.type) return;
         if (event.type === 'tool_call') {
-          setMessages((items) => items.map((item) => item.id === id ? { ...item, activity: `正在查詢 ${event.entity || '資料'}…`, trace: [...(item.trace || []), { tool: event.tool, entity: event.entity }] } : item));
+          const entity = event.entity || (String(event.tool || '').includes('schema') ? '相關資料類型 Schema' : '資料');
+          setMessages((items) => items.map((item) => item.id === id ? { ...item, activity: `正在查詢 ${entity}…`, trace: [...(item.trace || []), { tool: event.tool, entity, query: event.query }] } : item));
         } else if (event.type === 'tool_result') {
           setMessages((items) => items.map((item) => {
             if (item.id !== id) return item;

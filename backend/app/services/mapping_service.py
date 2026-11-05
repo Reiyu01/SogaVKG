@@ -83,6 +83,10 @@ class MappingService:
         elif assign_created_at and not file_existed:
             metadata["created_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
         saved_mapping = dict(mapping)
+        if saved_mapping.get("description") is None and isinstance(current, dict) and current.get("description"):
+            saved_mapping["description"] = current["description"]
+        elif saved_mapping.get("description") is not None:
+            saved_mapping["description"] = str(saved_mapping["description"]).strip()[:1200]
         if metadata:
             saved_mapping["metadata"] = metadata
         else:
@@ -123,6 +127,8 @@ class MappingService:
         for mapping in mappings:
             item = dict(mapping)
             entity = item.get("entity")
+            if item.get("description") is None and (existing.get(entity) or {}).get("description"):
+                item["description"] = existing[entity]["description"]
             supplied_metadata = item.get("metadata")
             metadata = dict(supplied_metadata) if isinstance(supplied_metadata, dict) else {}
             existing_metadata = (existing.get(entity) or {}).get("metadata") or {}

@@ -333,6 +333,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
   const [buildSources, setBuildSources] = useState(initialSourceId ? [] : restoredDraft?.buildSources || []);
   const [schemaLoading, setSchemaLoading] = useState(false);
   const [schemaError, setSchemaError] = useState(null);
+  const [generatingDescriptionEntity, setGeneratingDescriptionEntity] = useState('');
 
   const [selectedTables, setSelectedTables] = useState(initialSourceId ? [] : restoredSelectionKeys(restoredDraft));
   const [entities, setEntities] = useState(initialSourceId ? [] : restoredDraft?.entities || []);
@@ -663,6 +664,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
           if (!mapping) return entity;
           return {
             ...entity, entity: mapping.entity, label: mapping.label || mapping.entity,
+            description: mapping.description || entity.description || '',
             nodeLabel: mapping.source?.node_label || mapping.entity,
             displayProperty: mapping.display_property || '',
             primaryKey: mapping.ingestion?.primary_key || entity.primaryKey,
@@ -832,6 +834,7 @@ async function startBuild() {
         project_id: projectId,
         entity: entity.entity,
         label: entity.label,
+        description: entity.description || '',
         source: { node_label: entity.nodeLabel },
         ...(entity.displayProperty ? { display_property: entity.displayProperty } : {}),
         ingestion: {
@@ -1629,6 +1632,45 @@ async function startBuild() {
                     setEntities(next);
                     }}
                 />
+
+                <div className="mapping-description-field">
+                  <label htmlFor={`entity-description-${entityIndex}`}>資料類型語意描述</label>
+                  <textarea
+                    id={`entity-description-${entityIndex}`}
+                    rows={3}
+                    maxLength={1200}
+                    value={entity.description || ''}
+                    onChange={(event) => {
+                      const next = structuredClone(entities);
+                      next[entityIndex].description = event.target.value;
+                      setEntities(next);
+                    }}
+                    placeholder="說明這類資料代表什麼、記錄哪些內容，以及與其他資料類型的差異。"
+                  />
+                  <div className="row-between">
+                    <small>供 AI 查詢前尋找相關資料類型；只描述 Schema，不包含資料列。</small>
+                    <button type="button" disabled={!!generatingDescriptionEntity} onClick={async () => {
+                      setGeneratingDescriptionEntity(entity.entity);
+                      setBuildError(null);
+                      try {
+                        const response = await authenticatedFetch(apiUrl(`/builder/projects/${encodeURIComponent(projectId)}/schema-description`), {
+                          method: 'POST', headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({
+                            entity: entity.entity, label: entity.label, description: entity.description || '',
+                            properties: Object.fromEntries(entity.properties.map((property) => [property.property, { column: property.column, label: property.label || property.property, type: property.type }])),
+                            relations: Object.fromEntries((entity.relations || []).map((relation) => [relation.name, { label: relation.label, target: { entity: relation.targetEntity }, ingestion: { foreign_key: relation.foreignKey, target_key: relation.targetKey } }])),
+                          }),
+                        });
+                        const body = await response.json().catch(() => ({}));
+                        if (!response.ok) throw new Error(body.detail || `HTTP ${response.status}`);
+                        const next = structuredClone(entities);
+                        next[entityIndex].description = body.description || '';
+                        setEntities(next);
+                      } catch (error) { setBuildError(`無法產生語意描述：${error.message}`); }
+                      finally { setGeneratingDescriptionEntity(''); }
+                    }}>{generatingDescriptionEntity === entity.entity ? 'AI 撰寫中…' : '由 AI 生成'}</button>
+                  </div>
+                </div>
 
                 <label>實例節點顯示欄位<select value={entity.displayProperty || ''} onChange={(event) => { const next = structuredClone(entities); next[entityIndex].displayProperty = event.target.value; setEntities(next); }}><option value="">自動選擇（name／title／label）</option>{entity.properties.map((property) => <option key={property.property} value={property.property}>{property.property} · {property.column}</option>)}</select><small>圖譜實例顯示此欄位的值；空白時會退回主鍵。</small></label>
 

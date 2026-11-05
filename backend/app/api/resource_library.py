@@ -436,7 +436,7 @@ def save_workspace_batch(body: WorkspaceResourceRequest, request: Request):
                     else:
                         property_type = "string"
                     property_definitions[str(name)] = property_type
-            mappings.append({"entity": entity, "label": str(item.get("label") or entity), "source": {"node_label": str(item.get("node_label") or entity)},
+            mappings.append({"entity": entity, "label": str(item.get("label") or entity), "description": str(item.get("description") or "")[:1200], "source": {"node_label": str(item.get("node_label") or entity)},
                 "display_property": item.get("display_property"),
                 "ingestion": {"source_type": source["source_type"], "source_table": table, "primary_key": primary_key, "source_ref": source_ref},
                 "properties": {name: {"column": column, "type": property_definitions.get(name, "string")} for name, column in property_pairs}, "relations": {}})

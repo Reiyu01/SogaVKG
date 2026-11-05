@@ -428,7 +428,7 @@ export default function DataImportPage() {
         const entity = sourceTable.replace(/[_\-\s]+(.)?/g, (_, char) => char ? char.toUpperCase() : '').replace(/^(.)/, (char) => char.toUpperCase());
         const fieldMappings = item.suggestions?.mapping?.field_mappings || [];
         const propertyByColumn = new Map(fieldMappings.map((field) => [field.source_column, field]));
-        return { entity, label: item.suggestions?.entity?.label || sourceTable, sourceType, sourceId: item.sourceId, sourceTable, nodeLabel: entity, displayProperty: item.suggestions?.mapping?.display_property || '', primaryKey: key,
+        return { entity, label: item.suggestions?.entity?.label || sourceTable, description: item.suggestions?.entity?.description || '', sourceType, sourceId: item.sourceId, sourceTable, nodeLabel: entity, displayProperty: item.suggestions?.mapping?.display_property || '', primaryKey: key,
           properties: (item.profile.columns || []).map((column) => {
             const field = propertyByColumn.get(column.name);
             return { column: column.name, property: field?.name || column.name, label: field?.label || column.name, type: field?.type || (/int|real|num|decimal|float|double/i.test(column.type || '') ? 'number' : /bool/i.test(column.type || '') ? 'boolean' : 'string'), searchable: field?.searchable ?? true, primaryKey: column.name === key };
@@ -579,7 +579,7 @@ export default function DataImportPage() {
           const relationName = `${candidate.source_column}_to_${targetEntity}`.replace(/[^A-Za-z0-9_]/g, '_');
           return [{ name: relationName, label: candidate.target_table, relationship_type: `RELATED_TO_${targetEntity.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`, foreign_key: candidate.source_column, target_entity: targetEntity, target_key: candidate.target_column, display_property: '' }];
         });
-        return { batch_ref: item.ref, kind: item.source_snapshot.mode, ...(item.source_snapshot.mode === 'upload' ? { upload_id: item.source_snapshot.verifiedUploadId || item.source_snapshot.uploadId } : { source_id: item.source_snapshot.sourceId, source_scope: item.source_snapshot.sourceScope, ...(item.source_snapshot.sourceScope === 'project' ? { project_id: item.source_snapshot.projectId } : {}) }), table: sourceTable, entity, label: item.suggestions?.entity?.label || sourceTable, primary_key: primaryKey, display_property: item.suggestions?.mapping?.display_property || '', properties, relations };
+        return { batch_ref: item.ref, kind: item.source_snapshot.mode, ...(item.source_snapshot.mode === 'upload' ? { upload_id: item.source_snapshot.verifiedUploadId || item.source_snapshot.uploadId } : { source_id: item.source_snapshot.sourceId, source_scope: item.source_snapshot.sourceScope, ...(item.source_snapshot.sourceScope === 'project' ? { project_id: item.source_snapshot.projectId } : {}) }), table: sourceTable, entity, label: item.suggestions?.entity?.label || sourceTable, description: item.suggestions?.entity?.description || '', primary_key: primaryKey, display_property: item.suggestions?.mapping?.display_property || '', properties, relations };
       });
       await request('/resource-library/from-import-batch', { method: 'POST', body: JSON.stringify({ name: workspaceResourceName.trim() || '批次匯入資源', visibility_scope: workspaceVisibility, tables }) });
       setVerificationMessage('已保存到資源庫。可到資源庫查看，並在建立專案時套用。');
@@ -711,6 +711,7 @@ export default function DataImportPage() {
         <div className="data-import-message">
           <div className="data-import-speaker">資料整理助手</div>
           <p>{suggestions?.summary || `我看過「${analysisTableName}」的欄位與資料，以下列出有依據的建議。`}</p>
+          {suggestions?.entity?.description && <p><strong>資料類型描述：</strong>{suggestions.entity.description}</p>}
           {suggestions?.user_instructions?.filter((item) => item.step !== '資料關係').map((item, index) => <p key={`${item.step}-${index}`}><strong>{item.step}：</strong>{item.action}{item.reason ? ` ${item.reason}` : ''}</p>)}
           {suggestions?.mapping?.field_mappings?.length > 0 && <details className="data-import-field-mapping"><summary>檢視 AI 建議欄位對應（{suggestions.mapping.field_mappings.length} 欄）</summary><div className="table-scroll"><table><thead><tr><th>來源欄位</th><th>Mapping 屬性</th><th>顯示名稱</th><th>節點顯示</th></tr></thead><tbody>{suggestions.mapping.field_mappings.map((field) => <tr key={field.source_column}><td><code>{field.source_column}</code></td><td><code>{field.name}</code></td><td>{field.label}</td><td>{field.name === suggestions.mapping.display_property ? '是' : ''}</td></tr>)}</tbody></table></div></details>}
           {suggestions?.primary_key?.generate_platform_id && <details className="data-import-source-guide"><summary>查看 {sourceEditGuide.title} 的修改方式</summary><p>{sourceEditGuide.body}</p>{sourceEditGuide.code && <pre><code>{sourceEditGuide.code}</code></pre>}</details>}

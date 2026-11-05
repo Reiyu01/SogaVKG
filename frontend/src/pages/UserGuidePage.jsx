@@ -57,6 +57,12 @@ const resources = [
     description: '設定 HTTPS GET 端點、API 憑證、JSON 資料列路徑與分頁。',
     to: '/guide/docs/http-json-api',
   },
+  {
+    category: 'AI 查詢',
+    title: 'AI 查詢與 Schema 導航',
+    description: '設定資料類型描述，了解 AI 如何定位 Schema 與使用 Embedding。',
+    to: '/guide/docs/schema-navigation',
+  },
 ];
 
 export default function UserGuidePage() {

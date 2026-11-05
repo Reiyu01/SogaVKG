@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 import base64
 from pydantic import BaseModel, Field
 from pathlib import Path
@@ -6,6 +6,7 @@ import shutil
 import os
 import uuid
 import json
+import logging
 from datetime import datetime, timezone
 from urllib.parse import unquote
 
@@ -37,7 +38,10 @@ from app.services.entity_alignment import preview_entity_alignment
 from app.adapters.source_adapter import create_source_adapter
 from app.repositories.platform_state import PlatformStateRepository
 from app.services.mapping_template_catalog import list_mapping_templates
-from app.services.mapping_relations import migrate_legacy_relations, represented_legacy_relation_ids
+from app.services.mapping_relations import (
+    mapping_relations, migrate_legacy_relations, represented_legacy_relation_ids,
+)
+from app.services.schema_navigation import SchemaNavigationService
 from app.services.data_preflight import (
     profile_table, preview_transformations, propose_import_plan, propose_import_batch_plans,
     relation_candidates, relation_candidates_for_batch,
@@ -61,6 +65,7 @@ mapping_service = MappingService(
     MAPPING_DIR
 )
 state_repository = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
+logger = logging.getLogger(__name__)
 # ======================================================
 # Request Models
 # ======================================================
@@ -100,6 +105,7 @@ class MappingRequest(BaseModel):
     project_id: str
     entity: str
     label: str | None = None
+    description: str | None = Field(default=None, max_length=1200)
     source: dict[str, Any]
     ingestion: dict[str, Any]
     properties: dict[str, Any]
@@ -111,6 +117,13 @@ class MappingReplaceRequest(BaseModel):
     project_id: str
     mappings: list[MappingRequest] = Field(min_length=1)
     replace_source_id: str | None = None
+
+class SchemaDescriptionRequest(BaseModel):
+    entity: str = Field(min_length=1, max_length=160)
+    label: str = Field(default="", max_length=200)
+    description: str = Field(default="", max_length=1200)
+    properties: dict[str, Any] = Field(default_factory=dict, max_length=100)
+    relations: dict[str, Any] = Field(default_factory=dict, max_length=50)
 
 class EntityAlignmentRequest(BaseModel):
     project_id: str
@@ -226,6 +239,25 @@ def get_mapper(project_id: str | None = None) -> SemanticMapper:
     return mapper
 
 
+def schedule_schema_navigation_refresh(project_id: str, background_tasks: BackgroundTasks | None) -> dict[str, Any]:
+    """Schedule an incremental Schema embedding refresh after Mapping changes."""
+    if not os.getenv("MY_EMBEDDING_BASE_URL") or not os.getenv("MY_EMBEDDING_MODEL"):
+        return {"status": "lexical_fallback", "indexed": 0, "reason": "embedding_not_configured"}
+    if background_tasks is None:
+        return {"status": "pending", "indexed": 0, "reason": "query_time_sync"}
+
+    mapper = get_mapper(project_id)
+    navigation = SchemaNavigationService(
+        state_repository,
+        project_id,
+        mapper,
+        mapping_relations(mapper),
+        state_repository.list_entity_alignments(project_id),
+    )
+    background_tasks.add_task(navigation.refresh)
+    return {"status": "scheduled", "indexed": 0}
+
+
 def validate_saved_transformations(value: Any) -> dict[str, list[dict[str, str]]]:
     if not isinstance(value, dict):
         raise ValueError("transformations must be an object keyed by table name")
@@ -282,6 +314,7 @@ def remove_project_entities(project_id: str, entities: set[str]) -> int:
         }
         remaining.append(mapping)
     service.replace_all(remaining)
+    state_repository.delete_stale_schema_vectors(project_id, [item.get("entity") for item in remaining if item.get("entity")])
     for rule in state_repository.list_relation_rules(project_id):
         if rule.get("source_entity") in entities or rule.get("target_entity") in entities:
             state_repository.delete_relation_rule(project_id, rule["id"])
@@ -1349,6 +1382,7 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
                 "ingestion": {"foreign_key": candidate["source_column"], "target_key": candidate["target_column"]},
                 "target": {"entity": target_entity}, "display": {"property": ""}}
         mapping = {"entity": entity_for_ref[item["ref"]], "label": suggestion["entity"]["label"],
+            "description": suggestion["entity"].get("description", ""),
             "source": {"node_label": entity_for_ref[item["ref"]]},
             "display_property": suggestion["mapping"].get("display_property"),
             "ingestion": {"source_type": source["source_type"], "source_id": source["id"], "source_table": item["profile"]["table"],
@@ -1403,7 +1437,7 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
         for mapping in pending_mappings:
             mapping_service_for_project.save_mapping(mapping)
         result = start_build(BuildRequest(project_id=project_id, source_id=plans[0]["source"]["id"],
-            validation_scope="affected", entity_names=created_entities))
+            validation_scope="affected", entity_names=created_entities), background_tasks=None)
     except Exception:
         for entity in created_entities:
             mapping_service_for_project.delete_mapping(entity)
@@ -1781,6 +1815,7 @@ def get_mappings(project_id: str):
                     "label",
                     entity,
                 ),
+                "description": mapping.get("description", ""),
                 "source": mapping.get(
                     "source",
                     {},
@@ -1807,8 +1842,66 @@ def get_mappings(project_id: str):
         "mappings": result,
     }
 
+
+@router.post("/projects/{project_id}/schema-description")
+def generate_schema_description(project_id: str, request: SchemaDescriptionRequest):
+    """Generate editable, grounded Entity semantics for a Mapping."""
+    if state_repository.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    base_url, model = os.getenv("MY_MODEL_BASE_URL"), os.getenv("MY_MODEL_NAME")
+    if not base_url or not model:
+        raise HTTPException(status_code=503, detail="請先設定 MY_MODEL_BASE_URL 與 MY_MODEL_NAME")
+    existing = get_mapping_service(project_id).list_mappings()
+    project_context = [{
+        "entity": str(item.get("entity") or "")[:160], "label": str(item.get("label") or "")[:200],
+        "description": str(item.get("description") or "")[:500],
+        "properties": {str(key)[:120]: str(value.get("label", key) if isinstance(value, dict) else key)[:160]
+                       for key, value in list((item.get("properties") or {}).items())[:30]},
+    } for item in existing if item.get("entity") != request.entity][:40]
+    properties = {
+        str(name)[:120]: {
+            "label": str(value.get("label", name))[:160],
+            "column": str(value.get("column", ""))[:160],
+            "type": str(value.get("type", "string"))[:40],
+        }
+        for name, value in list(request.properties.items())[:100]
+        if isinstance(value, dict)
+    }
+    relations = {
+        str(name)[:120]: {
+            "label": str(value.get("label", name))[:160],
+            "target": str(((value.get("target") or {}).get("entity", "")) if isinstance(value.get("target"), dict) else "")[:160],
+            "foreign_key": str(((value.get("ingestion") or {}).get("foreign_key", "")) if isinstance(value.get("ingestion"), dict) else "")[:160],
+            "target_key": str(((value.get("ingestion") or {}).get("target_key", "")) if isinstance(value.get("ingestion"), dict) else "")[:160],
+        }
+        for name, value in list(request.relations.items())[:50]
+        if isinstance(value, dict)
+    }
+    prompt = (
+        "請為知識圖譜的一個資料類型撰寫繁體中文語意描述，供檢索前的 Schema 導航使用。"
+        "用 1 至 3 句說明它代表的領域概念、記錄內容與重要範圍；依據只能來自 Entity、欄位、關係與已提供的專案 Schema。"
+        "不要重述技術型別，不要臆測樣本值、業務規則、來源列內容或關係中未提供的含義。"
+        "描述需能與其他概念區分，最多 500 字，只輸出描述正文。\n"
+        + "TARGET_ENTITY=" + json.dumps({"entity": request.entity, "label": request.label, "current_description": request.description,
+            "properties": properties, "relations": relations}, ensure_ascii=False, default=str)
+        + "\nPROJECT_SCHEMA=" + json.dumps(project_context, ensure_ascii=False, default=str)
+    )
+    try:
+        from openai import OpenAI
+        client = OpenAI(base_url=base_url, api_key=os.getenv("MY_MODEL_API_KEY", "not-needed"), timeout=30.0, max_retries=1)
+        response = client.chat.completions.create(model=model, messages=[{"role": "user", "content": prompt}], temperature=0.2)
+        description = (response.choices[0].message.content or "").strip().strip('"')
+        if not description or len(description) > 1200:
+            raise ValueError("模型未回傳有效的語意描述")
+        return {"entity": request.entity, "description": description}
+    except HTTPException:
+        raise
+    except Exception as error:
+        logger.exception("Unable to generate schema description for project %s entity %s", project_id, request.entity)
+        raise HTTPException(status_code=502, detail="AI 暫時無法產生語意描述，請稍後重試或自行輸入。") from error
+
 @router.put("/mappings")
-def replace_mappings(request: MappingReplaceRequest):
+def replace_mappings(request: MappingReplaceRequest, background_tasks: BackgroundTasks):
     if state_repository.get_project(request.project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
     if any(mapping.project_id != request.project_id for mapping in request.mappings):
@@ -1832,7 +1925,9 @@ def replace_mappings(request: MappingReplaceRequest):
         }
     existing.update({item["entity"]: item for item in mappings})
     get_mapping_service(request.project_id).replace_all(list(existing.values()))
-    return {"status": "saved", "project_id": request.project_id, "count": len(mappings), "project_entity_count": len(existing)}
+    state_repository.delete_stale_schema_vectors(request.project_id, list(existing))
+    schema_index = schedule_schema_navigation_refresh(request.project_id, background_tasks)
+    return {"status": "saved", "project_id": request.project_id, "count": len(mappings), "project_entity_count": len(existing), "schema_index": schema_index}
 
 
 @router.get("/entity-alignments")
@@ -1981,6 +2076,7 @@ def preview_graph():
 @router.post("/build")
 def start_build(
     request: BuildRequest,
+    background_tasks: BackgroundTasks = None,
 ):
     """Publish a validated Mapping for direct, read-only graph projection.
 
@@ -2018,6 +2114,9 @@ def start_build(
             })
     mapper = get_mapper(request.project_id)
     version = state_repository.create_mapping_version(request.project_id, list(mapper.mappings.values()), state_repository.list_entity_alignments(request.project_id), [])
+    # Internal publishing flows are followed by lazy query-time sync, so an
+    # external embedding provider cannot delay their API response.
+    schema_index = schedule_schema_navigation_refresh(request.project_id, background_tasks)
     job = create_job(source_id=source_id, project_id=request.project_id)
     job.mapping_version_id = version["id"]
     job.status = "done"
@@ -2025,18 +2124,26 @@ def start_build(
     job.result = {
         "mode": "projection", "mapping_version": version["version"], "data_quality": [],
         "data_quality_note": "發布只保存 Mapping 版本；來源資料品質檢查不在發布期間全表掃描。",
+        "schema_index": schema_index,
     }
     job.logs = [{
         "step": "publish_mapping",
         "message": "Mapping 已發布；發布不會重新讀取所有來源資料，知識圖譜依既有資料讀取流程運作。",
         "time": job.finished_at,
     }]
+    if schema_index["status"] not in {"ready", "scheduled", "lexical_fallback"}:
+        job.logs.append({
+            "step": "schema_index",
+            "message": "Schema 向量索引尚未更新；查詢時會使用既有索引或詞彙比對。",
+            "time": job.finished_at,
+        })
     state_repository.update_job(job.to_dict())
 
     return {
         "job_id": job.id,
         "status": job.status,
         "mapping_version": version,
+        "schema_index": schema_index,
     }
 
 
@@ -2082,6 +2189,7 @@ def get_mapping(
 @router.post("/mapping")
 def save_mapping(
     request: MappingRequest,
+    background_tasks: BackgroundTasks,
 ):
     try:
         mapping = request.model_dump()
@@ -2089,11 +2197,13 @@ def save_mapping(
         file_path = get_mapping_service(request.project_id).save_mapping(
             mapping
         )
+        schema_index = schedule_schema_navigation_refresh(request.project_id, background_tasks)
 
         return {
             "status": "saved",
             "entity": request.entity,
             "file": str(file_path),
+            "schema_index": schema_index,
         }
 
     except ValueError as e:

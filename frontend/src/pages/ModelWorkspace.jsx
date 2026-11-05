@@ -41,10 +41,15 @@ export default function ModelWorkspace() {
     ? sources.data?.sources?.find((source) => source.id === mapping.ingestion.source_id)?.name || '來源已移除'
     : '自動解析來源';
   async function saveMapping(mapping) {
-    await request('/builder/mapping', { method: 'POST', body: JSON.stringify({ ...mapping, project_id: projectId }) });
+    const result = await request('/builder/mapping', { method: 'POST', body: JSON.stringify({ ...mapping, project_id: projectId }) });
     setChangedEntities((current) => new Set([...current, mapping.entity]));
     invalidateProjectView(projectId, { clearDraft: true }); resource.reload(); setValidation(null);
-    setNotice('模型已儲存並可供查詢使用。請至「檢查與發布」驗證並保存版本。');
+    const indexNotice = result?.schema_index?.status === 'scheduled'
+      ? ' Schema 向量索引已排程更新。'
+      : result?.schema_index?.status === 'lexical_fallback'
+        ? ' Embedding 尚未設定，AI 查詢目前會使用關鍵字排序。'
+        : '';
+    setNotice(`模型已儲存。${indexNotice} 請至「檢查與發布」驗證並保存版本。`);
   }
   async function perform(task) {
     if (busy) return;
@@ -74,6 +79,7 @@ export default function ModelWorkspace() {
         {!mappings.length ? <Empty title="從來源建立第一個資料類型" action={<Link className="button primary" to="?tab=configure">開始設定</Link>}>資料類型與欄位由你的來源決定，也能選擇適合的範本協助命名。</Empty> : <div className="card-grid">{mappings.map((mapping) => <article className="card data-model-entity-card" key={mapping.entity}>
           <div className="row-between"><Badge>{sourceName(mapping)}</Badge><small>{Object.keys(mapping.properties || {}).length} 個欄位</small></div>
           <h3 style={{ marginTop: 14 }}>{mapping.label || mapping.entity}</h3><p className="muted">{mapping.entity} · {mapping.ingestion?.source_table}</p>
+          {mapping.description && <p className="muted">{mapping.description}</p>}
           <p className="muted">圖譜實例名稱：{mapping.display_property || (mapping.properties?.name ? 'name（自動）' : mapping.properties?.title ? 'title（自動）' : mapping.properties?.label ? 'label（自動）' : '主鍵（預設）')}</p>
           <div className="actions">{Object.keys(mapping.properties || {}).slice(0, 6).map((field) => <Badge key={field}>{field}</Badge>)}</div>
           <div className="actions data-model-entity-actions" style={{ marginTop: 20 }}><button disabled={busy} onClick={() => setEditing(structuredClone(mapping))}>編輯欄位設定</button><Link to="?tab=relations">管理關係</Link><button className="danger" disabled={busy} onClick={() => {
@@ -87,6 +93,7 @@ export default function ModelWorkspace() {
         </article>)}</div>}
         {editing && <section className="card"><h3>編輯 {editing.entity}</h3><form onSubmit={(event) => { event.preventDefault(); perform(async () => { await saveMapping(editing); setEditing(null); }); }}>
           <div className="form-grid"><label>資料類型顯示名稱<input required value={editing.label || editing.entity} onChange={(event) => setEditing({ ...editing, label: event.target.value })} /></label></div>
+          <div className="mapping-description-field" style={{ marginTop: 14 }}><label htmlFor="mapping-description">資料類型語意描述</label><textarea id="mapping-description" rows={3} maxLength={1200} value={editing.description || ''} onChange={(event) => setEditing({ ...editing, description: event.target.value })} placeholder="說明此資料類型代表的領域概念與記錄內容。" /><span className="row-between"><small>AI 查詢會先依這段描述尋找相關 Schema；不會傳送資料列。</small><button type="button" disabled={busy} onClick={() => perform(async () => { const result = await request(`/builder/projects/${encodeURIComponent(projectId)}/schema-description`, { method: 'POST', body: JSON.stringify({ entity: editing.entity, label: editing.label || editing.entity, description: editing.description || '', properties: editing.properties, relations: editing.relations }) }); setEditing({ ...editing, description: result.description || '' }); })}>{busy ? 'AI 撰寫中…' : '由 AI 生成'}</button></span></div>
           <div className="form-grid" style={{ marginTop: 14 }}><label>圖譜節點顯示欄位<select value={editing.display_property || ''} onChange={(event) => setEditing({ ...editing, display_property: event.target.value || null })}><option value="">自動（優先 name／title／label，否則主鍵）</option>{Object.entries(editing.properties || {}).map(([field, definition]) => <option key={field} value={field}>{field} · {definition.column}</option>)}</select><small>選擇實例節點上顯示的欄位；主鍵仍用於資料識別和關聯。</small></label></div>
           <div className="table-scroll" style={{ marginTop: 16 }}><table><thead><tr><th>語意欄位</th><th>來源欄位</th><th>顯示名稱</th><th>允許搜尋</th></tr></thead><tbody>{Object.entries(editing.properties).map(([field, definition]) => <tr key={field}>
             <td>{field}</td><td>{definition.column}</td><td><input aria-label={`${field} 顯示名稱`} value={definition.label || field} onChange={(event) => setEditing({ ...editing, properties: { ...editing.properties, [field]: { ...definition, label: event.target.value } } })} /></td>

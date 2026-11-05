@@ -55,6 +55,10 @@
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
 .form-grid label { font-size: 13px; font-weight: 550; }
 .form-grid input, .form-grid select, .form-grid textarea { display: block; width: 100%; margin-top: 6px; font-weight: 400; }
+.mapping-description-field { display: grid; gap: 8px; }
+.mapping-description-field > label { font-weight: 650; }
+.mapping-description-field textarea { width: 100%; min-height: 88px; resize: vertical; line-height: 1.55; }
+.mapping-description-field .row-between { align-items: center; gap: 12px; }
 .form-grid small { display: block; margin-top: 5px; font-weight: 400; }
 .sub-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 24px; border-bottom: 1px solid #dce4ef; padding-bottom: 10px; }
 .sub-tabs a { padding: 7px 12px; border-radius: 7px; text-decoration: none; color: #64748b; }

@@ -21,6 +21,7 @@ from app.semantic.mapper import SemanticMapper
 from app.services.nl_query_graph import NLQueryGraph
 from app.services.graph_projection import GraphProjectionService
 from app.services.sqlite_semantic_query import SQLiteSemanticQueryService
+from app.services.schema_navigation import SchemaNavigationService
 from app.services.source_resolution import resolve_entity_source_adapters
 from app.services.mapping_relations import mapping_relations, migrate_legacy_relations, represented_legacy_relation_ids
 from app.services.mapping_service import MappingService
@@ -114,10 +115,13 @@ def get_service(project_id: str) -> SQLiteSemanticQueryService:
 def get_nl_graph(project_id: str) -> NLQueryGraph:
     required_environment("MY_MODEL_BASE_URL", "MY_MODEL_NAME")
     mapper = get_mapper(project_id)
+    relations = mapping_relations(mapper)
+    alignments = state_repository.list_entity_alignments(project_id)
     return NLQueryGraph(
         mapper=mapper, query_service=get_service(project_id), project_id=project_id,
-        entity_alignments=state_repository.list_entity_alignments(project_id),
-        mapping_relations=mapping_relations(mapper),
+        schema_navigation=SchemaNavigationService(
+            state_repository, project_id, mapper, relations, alignments,
+        ),
         source_profiles=[{key: source.get(key) for key in ("id", "name", "source_type")} for source in state_repository.list_sources(project_id)],
     )
 

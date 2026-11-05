@@ -4,6 +4,7 @@ import hashlib
 import json
 import sqlite3
 import uuid
+from collections.abc import Iterator
 from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -156,6 +157,18 @@ class PlatformStateRepository:
                     created_at TEXT NOT NULL,
                     UNIQUE(project_id, version)
                 );
+                CREATE TABLE IF NOT EXISTS schema_vectors (
+                    project_id TEXT NOT NULL,
+                    entity TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    document TEXT NOT NULL,
+                    vector_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(project_id, entity)
+                );
+                CREATE INDEX IF NOT EXISTS idx_schema_vectors_project_model
+                    ON schema_vectors(project_id, model);
                 CREATE TABLE IF NOT EXISTS reusable_resources (
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
@@ -558,6 +571,59 @@ class PlatformStateRepository:
         with self._connection() as connection:
             row = connection.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
         return dict(row) if row else None
+
+    def list_schema_vectors(self, project_id: str, include_vectors: bool = True, decode_vectors: bool = True) -> list[dict[str, Any]]:
+        """Return persisted project schema vectors; vectors never contain source records."""
+        with self._connection() as connection:
+            vector_column = ", vector_json" if include_vectors else ", length(vector_json) AS vector_size"
+            rows = connection.execute(
+                "SELECT project_id, entity, model, fingerprint, updated_at" + vector_column + " "
+                "FROM schema_vectors WHERE project_id=?",
+                (project_id,),
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            if include_vectors and decode_vectors:
+                try:
+                    item["vector"] = json.loads(item.pop("vector_json"))
+                except (TypeError, ValueError):
+                    item["vector"] = []
+                    item.pop("vector_json", None)
+            result.append(item)
+        return result
+
+    def iter_schema_vectors(self, project_id: str) -> Iterator[dict[str, Any]]:
+        """Stream compact vector rows to avoid materializing JSON vectors as Python floats."""
+        with self._connection() as connection:
+            cursor = connection.execute(
+                "SELECT entity, model, vector_json FROM schema_vectors WHERE project_id=?",
+                (project_id,),
+            )
+            for row in cursor:
+                yield dict(row)
+
+    def upsert_schema_vector(self, item: dict[str, Any]) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                "INSERT INTO schema_vectors(project_id,entity,model,fingerprint,document,vector_json,updated_at) "
+                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(project_id,entity) DO UPDATE SET "
+                "model=excluded.model,fingerprint=excluded.fingerprint,document=excluded.document, "
+                "vector_json=excluded.vector_json,updated_at=excluded.updated_at",
+                (item["project_id"], item["entity"], item["model"], item["fingerprint"], item["document"],
+                 json.dumps(item["vector"], separators=(",", ":")), item["updated_at"]),
+            )
+
+    def delete_stale_schema_vectors(self, project_id: str, entities: list[str]) -> None:
+        with self._connection() as connection:
+            if not entities:
+                connection.execute("DELETE FROM schema_vectors WHERE project_id=?", (project_id,))
+                return
+            active = set(entities)
+            rows = connection.execute("SELECT entity FROM schema_vectors WHERE project_id=?", (project_id,)).fetchall()
+            stale = [(project_id, row["entity"]) for row in rows if row["entity"] not in active]
+            if stale:
+                connection.executemany("DELETE FROM schema_vectors WHERE project_id=? AND entity=?", stale)
 
     def can_delete_project(self, project_id: str, user_id: str) -> bool:
         with self._connection() as connection:

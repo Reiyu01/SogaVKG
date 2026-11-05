@@ -111,11 +111,12 @@ SourceProfile 的回應欄位主要為 `id`, `project_id`, `name`, `source_type`
 
 | Method / Path | 查詢／Body | 成功回應與行為 |
 |---|---|---|
-| `GET /builder/mappings?project_id={id}` | required `project_id` | `{count, mappings}`。每個 Mapping 含 `entity`, `label`, `source`, `ingestion`, `properties`, `relations`。尚無 YAML 的新專案回空列表。 |
+| `GET /builder/mappings?project_id={id}` | required `project_id` | `{count, mappings}`。每個 Mapping 含 `entity`, `label`, `description`, `source`, `ingestion`, `properties`, `relations`。尚無 YAML 的新專案回空列表。 |
+| `POST /builder/projects/{project_id}/schema-description` | `{entity, label?, description?, properties?, relations?}` | 根據該 Entity 欄位、關係及專案內其他 Mapping 產生可編輯的繁體中文語意描述；不讀取來源資料列。模型未設定為 503，產生失敗為 502。 |
 | `PUT /builder/mappings` | `{project_id: string, mappings: Mapping[]}`；至少一筆 | 以 Entity 名稱合併／更新專案 Mapping，不在此次請求中的既有 Entity 會保留。回 `{status: "saved", project_id, count, project_entity_count}`。 |
 | `POST /builder/projects/{project_id}/validate-mappings` | BuildRequest：`{project_id?: string, source_id?: string, source_path?: string, reset?: bool, mode?: string}` | `{valid: bool, errors: string[], warnings: string[]}`。檢查來源表／欄位、PK、Mapping relation 目標／FK／target key 唯一性、顯示欄位與未匹配鍵。來源無法解析為 400。 |
 | `POST /builder/projects/{project_id}/build-preview` | 同上 BuildRequest | `{entities: ...}`，回傳依來源讀取的 Mapping 資料品質預覽。 |
-| `POST /builder/build` | BuildRequest；`project_id` 必填，通常指定 `source_id` 或 `source_path` | 重新驗證 Mapping 與概念對齊後發布版本，建立已完成的 job；回 `{job_id, status: "done", mapping_version}`。驗證失敗為 400，detail 含 message/errors/warnings；不建立快照。 |
+| `POST /builder/build` | BuildRequest；`project_id` 必填，通常指定 `source_id` 或 `source_path` | 重新驗證 Mapping 與概念對齊後發布版本，建立已完成的 job；回 `{job_id, status: "done", mapping_version, schema_index}`。設定 Embedding 時排入 Schema 索引背景更新；未設定時使用詞彙檢索。驗證失敗為 400，detail 含 message/errors/warnings；不建立來源資料快照。 |
 | `GET /builder/build/{job_id}` | path job ID | 回傳 job 狀態、logs、error、result 等；不存在為 404。 |
 
 ### 文件處理流程
@@ -182,7 +183,7 @@ IdentityMappingRequest：`{project_id, source_entity, target_entity, source_colu
 
 | Method / Path | 查詢／Body | 成功回應與行為 |
 |---|---|---|
-| `POST /query/ask` | `{project_id: string, question: string, expand_identity_mappings?: bool}` | AI 對話或自適應查詢結果，詳見下方。模型未設定時 503；其他錯誤可能由查詢流程回成 `{success:false,...}`。 |
+| `POST /query/ask` | `{project_id: string, question: string, expand_identity_mappings?: bool, conversation_history?: [{role, content}]}` | 先以專案範圍檢索相關 Schema，再由 ReAct 模型選用 `search_records`, `count_records`, `group_count_records` 等工具；需要額外 Entity 時模型可呼叫 `search_schema`。模型未設定時 503；其他錯誤可能由查詢流程回成 `{success:false,...}`。 |
 | `GET /query/audit-events?project_id={id}` | required `project_id` | `{events: QueryAuditEvent[]}`。 |
 | `GET /query/graph?project_id={id}` | required `project_id` | Entity schema graph：`{nodes: [{id,label,properties,searchable_properties,source_profile_id,source_name}], edges: [{source,target,label,...}], model_revision}`。revision 用來偵測模型／來源設定變更，避免還原過期圖譜快取。新專案回空圖譜，未知專案為 404。 |
 | `GET /query/graph/projection?project_id={id}&limit=120` | `limit` optional；Service 會限制投影範圍 | 真實資料節點／邊：`{nodes, edges, count}`。無有效來源為 400。 |
@@ -200,14 +201,16 @@ IdentityMappingRequest：`{project_id, source_entity, target_entity, source_colu
   "type": "query",
   "reply": "自然語言回答",
   "result": {"data": [], "count": 0, "lineage": {}},
-  "translated_query": {"steps": []},
+  "translated_query": {"tool_calls": []},
   "adaptive_summaries": []
 }
 ```
 
-計數問題（例如「共有幾筆」）會由自適應計畫提出 `operation: "count"`；此操作是終止步驟，來源端以 `COUNT(*)`（SQLite／PostgreSQL）或完整來源資料計數（Google Sheets 等 fallback）計算 Mapping 主鍵非空的紀錄，不受一般列資料回傳上限影響。回應的 `result` 會包含 `aggregation: {"operation":"row_count","value":N,"exact":true}`、`count: N`，且 `data` 為空陣列；查詢過程會標為精確計數。此處的「總筆數」指符合 Mapping 主鍵與篩選條件的有效紀錄數，不是來源表中主鍵空白的列數。
+Schema 導航先用 Embedding 找相關 Entity；Embedding 設定為 `MY_EMBEDDING_BASE_URL`, `MY_EMBEDDING_MODEL`, `MY_EMBEDDING_API_KEY`。索引在平台狀態 SQLite 中按專案隔離，只包含 Mapping Schema，不包含資料列或來源憑證。若 Embedding 未設定或服務不可用，會回退詞彙檢索。ReAct 模型若需要未提供的 Entity，呼叫 `search_schema`，參數為 `{query: string, limit?: 1..10}`；專案範圍由伺服器綁定，工具不接受 `project_id`。
 
-若問題是「每筆 A 各有幾筆關聯 B」，計畫先以 `records` 查詢 A，再以 `operation: "group_count"` 和 `input` handoff 查詢 B。後端依 Mapping relation key 在 B 來源端分組計數，再與 A 的查詢結果合併；未找到 B 的 A 會回傳 `related_count: 0`。回應 `result.data` 是 A 欄位加上 `related_count` 的列資料，`aggregation` 為 `{"operation":"group_count","value":群組數,"exact":true,"total_related_count":關聯紀錄總數}`。`group_count` 是終止操作；目前僅支援依 Mapping 關聯鍵逐筆統計，不是任意欄位 GROUP BY。
+計數問題（例如「共有幾筆」）會由 ReAct 模型呼叫 `count_records`；底層 Adapter 使用來源端精確計數（SQLite／PostgreSQL）或對 Google Sheets 等來源採其支援的計數方式，不受一般列資料回傳上限影響。回應的 `result` 會包含 `aggregation: {"operation":"row_count","value":N,"exact":true}`、`count: N`，且 `data` 為空陣列。此處的「總筆數」指符合 Mapping 主鍵與篩選條件的有效紀錄數，不是來源表中主鍵空白的列數。
+
+詢問資料分布時模型呼叫 `group_count_records(entity, group_by, filters?)`，底層 Adapter 依指定 Mapping 欄位回傳各組精確筆數。若要回答「每筆 A 各有幾筆關聯 B」，ReAct 模型先查 A，再將取得的關聯鍵作為 B 的篩選條件查詢或計數；關係方向與欄位由 Mapping Schema 提供，模型自行決定下一步。結果仍是唯讀，不會寫入來源。
 
 一般聊天回應為 `{success:true, type:"chat", reply}`。部分失敗可同時帶 `success:false`, `error`, `result`（最後成功結果，可能為 null）、`translated_query` 及 `adaptive_summaries`。診斷摘要提供已執行步驟、Entity、來源、筆數與可用 Mapping handoff，不應包含 executor 保留的 raw handoff keys。
 

@@ -345,7 +345,12 @@ def _fallback_suggestions(profile: dict[str, Any], candidates: list[dict[str, An
     return {
         "review_status": "changes_required" if generate_key else "review_required" if relations else "ready",
         "summary": ("目前沒有可沿用的主鍵，建議新增專屬識別欄位，再依預覽處理其他項目。" if generate_key else f"目前有可沿用的主鍵「{assessment.get('column')}」，不需要再新增主鍵欄位。"),
-        "entity": {"name": entity_hint, "label": str(profile.get("table", entity_hint)), "reason": "依來源資料表名稱產生初步 Entity 名稱，請確認。"},
+        "entity": {
+            "name": entity_hint,
+            "label": str(profile.get("table", entity_hint)),
+            "description": f"記錄「{profile.get('table', entity_hint)}」相關資料，包含「{'、'.join(str(item.get('name', '')) for item in profile.get('columns', [])[:8])}」等欄位。",
+            "reason": "依來源資料表名稱與欄位產生初步語意描述，請確認。",
+        },
         "primary_key": primary_key,
         "mapping": {"display_property": preferred_display or (None if generate_key else assessment.get("column")), "field_mappings": properties},
         "cleanup_suggestions": cleanup,
@@ -380,12 +385,13 @@ def propose_import_batch_plans(profiles: list[dict[str, Any]], candidates_by_ref
     mapping_context = [{key: item.get(key) for key in ("entity", "label", "table", "primary_key", "fields", "property_mappings", "relations")} for item in (project_mappings or [])]
     prompt = (
         "你是通用資料導入與 Mapping 顧問。一次分析 SELECTED_TABLES 中所有已選表格，理解欄位意義、資料形狀、識別欄位與跨表關係；同時參照 PROJECT_MAPPINGS 的 Entity、語意欄位、主鍵、來源及既有關係，避免重複建立概念或提出與現有 Mapping 衝突的命名。"
+        "每張表都要提供 entity.description：用繁體中文 1 至 3 句描述此資料類型的領域概念、記錄內容與範圍，供查詢前的 Schema 導航；只能依據表名、欄位、專案 Mapping 與關係，不可臆測資料列值或未提供的業務規則，最多 500 字。"
         "每張表都要提供完整 mapping.field_mappings：逐一涵蓋來源欄位，source_column 必須逐字取自該表欄名；name 是可用於 Mapping 的穩定語意屬性名稱（英文 snake_case），label 是給使用者看的欄位名稱，type 只能是 string/number/boolean，searchable 是布林值，reason 簡述依據。不可虛構來源欄位；語意不明時保守沿用欄名。mapping.display_property 必須是 field_mappings 中的 name，選最適合圖譜節點顯示的名稱/標題欄，找不到時用 null。"
         "主鍵判斷必須服從 primary_key_assessment：usable 時沿用指定欄位且不可新增第二個主鍵；needs_new_key 時建議新增專屬、穩定、唯一的 ID 欄，欄位放第一欄，既有列只產生一次 UUID 並永久保存，絕不可用列號或每次同步重生的值。不能因欄名像 id 就認定唯一。"
         "關係必須引用本表 relation_candidates 的 candidate_id。PROFILE.declared_foreign_keys 是來源資料庫明確宣告的結構資訊，優先於樣本推測；系統會依此自動建立可解析的 Mapping relation，不要為它虛構 candidate_id。其他樣本值推測只能 decision=review。提供 cardinality（one_to_one/many_to_one/one_to_many/unknown）、confidence、證據與限制。父表被多筆子表引用時 target 值重複是正常的一對多；樣本重疊不能單獨證明語意關係，也不能把未知目標當成已建立關係。"
         "只提出有資料依據且排序的修改：先穩定主鍵，再必要欄位整理，接著確認關係，最後列 Mapping 建議。已有可用主鍵時明確說不需新增；沒有必要修改時 review_status=ready；必須由使用者改來源時為 changes_required；仍需確認語意或推測關係時為 review_required。不得建議刪列或自行填外鍵。"
         "Entity 名稱只能使用英文字母、數字與底線且以英文字母開頭；不得與既有 Entity 撞名，除非確定是同一概念。user_instructions 依執行順序排列，理由引用欄名、統計或關聯證據。"
-        "JSON 格式：{tables:[{ref:string,review_status:ready|changes_required|review_required,summary:string,entity:{name,label,reason},primary_key:{action:keep_existing|add_generated|review,column:string|null,suggested_column_name:string|null,generate_platform_id:boolean,reason:string,confidence:high|medium|low},mapping:{display_property:string|null,field_mappings:[{source_column,name,label,type,searchable,reason}]},cleanup_suggestions:[{column,operation,reason}],relation_suggestions:[{candidate_id,decision:auto|review,cardinality,confidence,reason}],user_instructions:[{step,action,reason}]}]}. "
+        "JSON 格式：{tables:[{ref:string,review_status:ready|changes_required|review_required,summary:string,entity:{name,label,description,reason},primary_key:{action:keep_existing|add_generated|review,column:string|null,suggested_column_name:string|null,generate_platform_id:boolean,reason:string,confidence:high|medium|low},mapping:{display_property:string|null,field_mappings:[{source_column,name,label,type,searchable,reason}]},cleanup_suggestions:[{column,operation,reason}],relation_suggestions:[{candidate_id,decision:auto|review,cardinality,confidence,reason}],user_instructions:[{step,action,reason}]}]}. "
         "只能輸出 JSON。每個 ref 必須與輸入完全相同；欄位不得跨表引用。"
         + ("欄位 sample_values 是使用者同意提供的少量樣本。" if include_samples else "使用者未同意傳送樣本值，禁止推測實際值，只能依欄名和統計分析。")
         + "\nSELECTED_TABLES=" + json.dumps(safe_profiles, ensure_ascii=False, default=str)
@@ -460,7 +466,16 @@ def _normalize_batch_suggestion(profile: dict[str, Any], candidates: list[dict[s
     name = re.sub(r"[^A-Za-z0-9_]", "", str(entity.get("name", "")))
     if not name or not name[0].isalpha():
         name = fallback["entity"]["name"]
-    suggestions["entity"] = {"name": name, "label": str(entity.get("label") or profile["table"] or name), "reason": str(entity.get("reason") or "參照所選資料表與專案既有 Mapping 提出。")}
+    fallback_description = fallback["entity"]["description"]
+    description = re.sub(r"\s+", " ", str(entity.get("description") or "")).strip()
+    if not description:
+        description = fallback_description
+    suggestions["entity"] = {
+        "name": name,
+        "label": str(entity.get("label") or profile["table"] or name)[:200],
+        "description": description[:1200],
+        "reason": str(entity.get("reason") or "參照所選資料表與專案既有 Mapping 提出。")[:500],
+    }
     mapping = suggestions.get("mapping") if isinstance(suggestions.get("mapping"), dict) else {}
     source_columns = {item["name"]: item for item in profile.get("columns", [])}
     valid_types = {"string", "number", "boolean"}
