@@ -54,7 +54,7 @@ class SearchRecordsInput(BaseModel):
 
     entity: str = Field(description="Mapping 中的 Entity 名稱")
     filters: list[RecordFilterInput] = Field(min_length=1, max_length=10, description="至少一項、最多 10 項條件；條件之間是 AND")
-    fields: list[str] = Field(min_length=1, max_length=30, description="回答需要的最少 Mapping property 欄位")
+    fields: list[str] = Field(min_length=1, max_length=30, description="只填 Schema 中列出的 Mapping property 名稱；不可使用來源欄名或自行猜欄位")
     limit: int = Field(default=20, ge=1, le=MAX_ROWS_PER_TOOL)
     offset: int = Field(default=0, ge=0)
 
@@ -63,7 +63,7 @@ class ListRecordsInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     entity: str = Field(description="Mapping 中的 Entity 名稱")
-    fields: list[str] = Field(min_length=1, max_length=30, description="回答需要的最少 Mapping property 欄位")
+    fields: list[str] = Field(min_length=1, max_length=30, description="只填 Schema 中列出的 Mapping property 名稱；不可使用來源欄名或自行猜欄位")
     limit: int = Field(default=20, ge=1, le=20, description="列出資料每頁最多 20 筆")
     offset: int = Field(default=0, ge=0)
 
@@ -88,6 +88,14 @@ class SearchSchemaInput(BaseModel):
 
     query: str = Field(min_length=2, max_length=2000, description="要尋找的概念、資料類型、欄位或關係")
     limit: int = Field(default=5, ge=1, le=10, description="最多回傳的相關資料類型數")
+
+
+class MappedFieldValidationError(ValueError):
+    """A query field is not an executable Mapping property for this Entity."""
+
+    def __init__(self, details: dict[str, Any]):
+        self.details = details
+        super().__init__(details["message"])
 
 
 def _json(value: Any) -> str:
@@ -169,15 +177,71 @@ class NLQueryGraph:
             if hasattr(metrics_owner, "last_query_metrics"):
                 metrics_owner.last_query_metrics = None
 
-        def normalize_filters(filters: list[dict[str, Any]] | None, properties: dict[str, Any]) -> list[dict[str, Any]]:
+        def available_fields(properties: dict[str, Any]) -> list[dict[str, str]]:
+            fields = []
+            for name, definition in properties.items():
+                if not isinstance(definition, dict) or not definition.get("column"):
+                    continue
+                fields.append({
+                    "property": str(name),
+                    "label": str(definition.get("label") or name),
+                    "source_column": str(definition["column"]),
+                })
+            return fields
+
+        def validate_mapped_fields(
+            entity: str,
+            properties: dict[str, Any],
+            selected_fields: list[str] | None = None,
+            filters: list[dict[str, Any]] | None = None,
+            group_by: str | None = None,
+        ) -> None:
+            available = available_fields(properties)
+            available_names = {item["property"] for item in available}
+            requested_fields = selected_fields or []
+            requested_filter_fields = [item.get("field") for item in filters or [] if isinstance(item, dict)]
+            requested_group_fields = [group_by] if group_by else []
+            all_requested = [*requested_fields, *requested_filter_fields, *requested_group_fields]
+            invalid_fields = list(dict.fromkeys(
+                str(name) for name in all_requested if not isinstance(name, str) or name not in available_names
+            ))
+            if not invalid_fields:
+                return
+
+            properties_without_source = [
+                str(name) for name, definition in properties.items()
+                if isinstance(definition, dict) and not definition.get("column")
+            ]
+            invalid_filter_fields = list(dict.fromkeys(
+                str(name) for name in requested_filter_fields
+                if not isinstance(name, str) or name not in available_names
+            ))
+            details = {
+                "code": "MAPPED_FIELD_INVALID",
+                "entity": entity,
+                "invalid_fields": invalid_fields,
+                "invalid_filter_fields": invalid_filter_fields,
+                "unmapped_properties": properties_without_source,
+                "available_fields": available,
+                "message": f"{entity} 的查詢欄位不在可執行的 Mapping 欄位清單中。",
+                "instruction": "重試時只能使用 available_fields 中的 property 名稱；不可使用 source_column 或自行猜欄位。若需要的資料不在清單中，請說明 Mapping 尚未包含該欄位。",
+            }
+            raise MappedFieldValidationError(details)
+
+        def error_payload(error: Exception, entity: str) -> dict[str, Any]:
+            payload: dict[str, Any] = {"error": str(error), "entity": entity}
+            if isinstance(error, MappedFieldValidationError):
+                payload["field_validation"] = error.details
+            return payload
+
+        def normalize_filters(filters: list[dict[str, Any]] | None, properties: dict[str, Any], entity: str) -> list[dict[str, Any]]:
+            validate_mapped_fields(entity, properties, filters=filters)
             normalized = []
             for item in filters or []:
                 if not isinstance(item, dict):
                     raise ValueError("每個 filter 都必須包含 field、operator 和 value")
                 field = item.get("field")
                 operator = str(item.get("operator", "")).upper()
-                if field not in properties:
-                    raise ValueError(f"欄位 {field!r} 不在此 Entity 的 Mapping properties 中")
                 if operator not in ALLOWED_OPERATORS:
                     raise ValueError(f"不支援的條件運算子：{operator}")
                 value = item.get("value")
@@ -207,19 +271,21 @@ class NLQueryGraph:
                 "tool": tool_name, "entity": entity, "filters": filters,
                 "fields": fields, "limit": limit, "offset": offset,
             }
+            source_query_started = False
             try:
                 if require_filters and not filters:
                     raise ValueError("條件搜尋至少需要一項 filter；若使用者明確要求列出資料，請使用 list_records")
                 mapping, table, source, source_info = entity_mapping(entity)
                 properties = mapping.get("properties", {})
                 selected = fields
-                if not isinstance(selected, list) or not selected or not set(selected) <= set(properties):
+                validate_mapped_fields(entity, properties, selected_fields=selected, filters=filters)
+                if not isinstance(selected, list) or not selected:
                     raise ValueError("fields 必須是此 Entity 已映射的非空欄位清單")
                 if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_ROWS_PER_TOOL:
                     raise ValueError(f"limit 必須介於 1 到 {MAX_ROWS_PER_TOOL}")
                 if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
                     raise ValueError("offset 必須是非負整數")
-                normalized = normalize_filters(filters, properties)
+                normalized = normalize_filters(filters, properties, entity)
                 entry["normalized_filters"] = [
                     {"field": item["field"], "operator": item["operator"], "value": item["value"]}
                     for item in normalized
@@ -230,6 +296,7 @@ class NLQueryGraph:
                 primary_key = mapping.get("ingestion", {}).get("primary_key", "id")
                 columns.add(primary_key)
                 reset_source_metrics(source)
+                source_query_started = True
                 # Fetch one probe row beyond the requested page so the model
                 # and UI can distinguish a complete result from a partial page.
                 rows = source.query_rows(
@@ -254,12 +321,14 @@ class NLQueryGraph:
                 return _json(result)
             except Exception as error:
                 source = locals().get("source")
-                metrics = getattr(source, "last_query_metrics", None) if source is not None else None
+                metrics = getattr(source, "last_query_metrics", None) if source_query_started and source is not None else None
                 if metrics:
                     entry["source_read"] = dict(metrics)
                 entry["error"] = str(error)
+                if isinstance(error, MappedFieldValidationError):
+                    entry["field_validation"] = error.details
                 trace.append(entry)
-                return _json({"error": str(error), "entity": entity})
+                return _json(error_payload(error, entity))
 
         @tool(args_schema=SearchSchemaInput)
         def search_schema(query: str, limit: int = 5) -> str:
@@ -289,12 +358,12 @@ class NLQueryGraph:
             limit: int = 20,
             offset: int = 0,
         ) -> str:
-            """Search mapped records with at least one filter; supports up to 500 rows per page and reports whether more rows exist."""
+            """Search mapped records with at least one filter. fields and filter.field must be exact Mapping property names from the Entity Schema; on a field error, use field_validation.available_fields to correct the call."""
             return read_records("search_records", entity, filter_dicts(filters), fields, limit, offset, "records", True)
 
         @tool(args_schema=ListRecordsInput)
         def list_records(entity: str, fields: list[str], limit: int = 20, offset: int = 0) -> str:
-            """Browse one page of unfiltered records only when the user explicitly asks to browse all records; max 20 per page."""
+            """Browse one page of unfiltered records only when the user explicitly asks to browse all records. fields must be exact Mapping property names from the Entity Schema; max 20 per page."""
             blocked = filtered_question_list_error() or failed_search_list_error()
             if blocked:
                 trace.append({"tool": "list_records", "entity": entity, "operation": "policy", "error": blocked})
@@ -306,18 +375,20 @@ class NLQueryGraph:
             """Return an exact count of mapped records matching filters, without fetching every row."""
             filters = filter_dicts(filters)
             entry: dict[str, Any] = {"tool": "count_records", "entity": entity, "filters": filters}
+            source_query_started = False
             try:
                 if filtered_question and not filters:
                     raise ValueError("此問題包含篩選條件，count_records 不可省略 filters；請先確認實際欄位值，再用相同條件計數。")
                 mapping, table, source, source_info = entity_mapping(entity)
                 properties = mapping.get("properties", {})
                 primary_key = mapping.get("ingestion", {}).get("primary_key", "id")
-                normalized = normalize_filters(filters, properties)
+                normalized = normalize_filters(filters, properties, entity)
                 entry["normalized_filters"] = [
                     {"field": item["field"], "operator": item["operator"], "value": item["value"]}
                     for item in normalized
                 ]
                 reset_source_metrics(source)
+                source_query_started = True
                 count = source.count_rows(
                     table,
                     primary_key=primary_key,
@@ -339,31 +410,34 @@ class NLQueryGraph:
                 return _json(result)
             except Exception as error:
                 source = locals().get("source")
-                metrics = getattr(source, "last_query_metrics", None) if source is not None else None
+                metrics = getattr(source, "last_query_metrics", None) if source_query_started and source is not None else None
                 if metrics:
                     entry["source_read"] = dict(metrics)
                 entry["error"] = str(error)
+                if isinstance(error, MappedFieldValidationError):
+                    entry["field_validation"] = error.details
                 trace.append(entry)
-                return _json({"error": str(error), "entity": entity})
+                return _json(error_payload(error, entity))
 
         @tool(args_schema=GroupCountRecordsInput)
         def group_count_records(entity: str, group_by: str, filters: list[RecordFilterInput] | None = None) -> str:
             """Return exact record counts grouped by one mapped property; never count records mentally."""
             filters = filter_dicts(filters)
             entry: dict[str, Any] = {"tool": "group_count_records", "entity": entity, "group_by": group_by, "filters": filters}
+            source_query_started = False
             try:
                 mapping, table, source, source_info = entity_mapping(entity)
                 properties = mapping.get("properties", {})
+                validate_mapped_fields(entity, properties, filters=filters, group_by=group_by)
                 definition = properties.get(group_by)
-                if not isinstance(definition, dict) or not definition.get("column"):
-                    raise ValueError(f"分組欄位 {group_by!r} 不在此 Entity 的 Mapping properties 中")
                 primary_key = mapping.get("ingestion", {}).get("primary_key", "id")
-                normalized = normalize_filters(filters, properties)
+                normalized = normalize_filters(filters, properties, entity)
                 entry["normalized_filters"] = [
                     {"field": item["field"], "operator": item["operator"], "value": item["value"]}
                     for item in normalized
                 ]
                 reset_source_metrics(source)
+                source_query_started = True
                 groups = source.group_value_counts(
                     table, primary_key=primary_key, group_column=definition["column"], filters=normalized,
                 )
@@ -382,12 +456,14 @@ class NLQueryGraph:
                 return _json(result)
             except Exception as error:
                 source = locals().get("source")
-                metrics = getattr(source, "last_query_metrics", None) if source is not None else None
+                metrics = getattr(source, "last_query_metrics", None) if source_query_started and source is not None else None
                 if metrics:
                     entry["source_read"] = dict(metrics)
                 entry["error"] = str(error)
+                if isinstance(error, MappedFieldValidationError):
+                    entry["field_validation"] = error.details
                 trace.append(entry)
-                return _json({"error": str(error), "entity": entity})
+                return _json(error_payload(error, entity))
 
         def validation_error_handler(tool_name: str):
             def handle(error: Any) -> str:
@@ -412,6 +488,7 @@ class NLQueryGraph:
             "Mapping 關係只是理解資料的參考，不必等待系統替你交接關聯鍵。需要更多資料時繼續呼叫工具；資料足以回答時直接用繁體中文回答。",
             "使用者提到平台、組織或來源名稱（例如 iAI 平台）時，這通常是查詢範圍，不代表資料欄位內必須包含該字串；除非使用者明確指定某欄位要包含該字串，否則不可自行對類別、名稱等欄位做 LIKE。",
             "只能查詢以下 Mapping 定義的 Entity 和 properties。不要產生 SQL。filters 每項必須使用 {field, operator, value}；field 是 Mapping 語意欄位名稱，operator 僅用 =、!=、IN、LIKE、>、>=、<、<=。多項條件以 AND 組合；IN 表示符合清單任一值。",
+            "工具的 fields、filters.field、group_by 都只能使用本 Entity Schema 列出的 Mapping property 名稱，不可使用來源欄位名、顯示文字或自行猜欄位。若工具回傳 field_validation.available_fields，請用其中的 property 名稱修正呼叫；不要重送相同無效欄位，也不要靜默刪除問題條件。若所需資料欄位不在清單，明確告知 Mapping 尚未映射該欄位。",
             "問題中提到名稱、編號、狀態、日期或其他限制時，必須將條件保留在 search_records.filters。search_records 至少要有一項 filter；格式錯誤時依錯誤訊息修正，絕不可清空條件或改用 list_records 繞過錯誤。",
             "使用者要求列出『符合條件』的資料時必須用 search_records，limit 可設為 100；只在使用者明確要求瀏覽整個 Entity、未指定條件時用 list_records，limit 不可超過 20。search_records 回傳 complete=true 才代表從 offset 0 起已取完符合條件的結果；has_more=true 或 offset>0 時不得把目前頁面筆數說成總數。",
             "使用者以語意描述狀態（例如尚未完成、正在開發），而來源列舉值不確定時，先對狀態 Mapping property 呼叫 group_count_records，讀取來源實際狀態值，再以 search_records 的 IN 條件查詢相符狀態。不得用 LIKE 在類別或工作項目欄位搜尋平台名稱來代替狀態條件。",
@@ -474,7 +551,7 @@ class NLQueryGraph:
             "result": latest,
             "translated_query": {"tool_calls": [{key: value for key, value in item.items() if key in {
                 "tool", "entity", "filters", "normalized_filters", "fields", "limit", "offset",
-                "operation", "source", "result_count", "source_read", "has_more", "complete", "error",
+                "operation", "source", "result_count", "source_read", "has_more", "complete", "error", "field_validation",
             }} for item in trace] + [{key: value for key, value in item.items() if key in {"tool", "limit", "result_count", "retrieval", "entities", "error"}} for item in schema_trace]},
             "adaptive_summaries": [
                 {"step_id": f"schema-{index}", "tool": item.get("tool"), "entity": "Schema 導航",
