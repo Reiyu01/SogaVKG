@@ -11,10 +11,10 @@ const learningSteps = [
   },
   {
     number: '02',
-    title: '匯入資料來源',
+    title: '檢查並導入資料',
     description: '連接資料庫、試算表、HTTP JSON API 或上傳檔案；可先看 AI 建議與修改前後預覽。',
-    link: '/guide/docs/data-import',
-    linkLabel: '查看資料導入步驟',
+    link: '/guide/docs/data-import-sop',
+    linkLabel: '閱讀資料導入完整 SOP',
   },
   {
     number: '03',
@@ -41,8 +41,14 @@ const resources = [
   },
   {
     category: '資料導入',
-    title: '資料導入教學',
-    description: '從選來源、AI 檢查到預覽和後續 Mapping。',
+    title: '資料導入完整操作 SOP',
+    description: '從批次選來源、AI 建議與修改，到 Mapping、發布和檢查圖譜。',
+    to: '/guide/docs/data-import-sop',
+  },
+  {
+    category: '資料導入',
+    title: 'AI 整理建議與預覽',
+    description: '了解分析內容、預覽限制，以及修改外部來源的方式。',
     to: '/guide/docs/data-import',
   },
   {

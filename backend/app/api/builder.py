@@ -1168,7 +1168,7 @@ def _auto_build_public_tables(plans: list[dict[str, Any]], include_samples: bool
 
 
 @external_router.post("/projects/{project_id}/auto-build")
-def external_auto_build(project_id: str, body: AutoBuildRequest, request: Request):
+def external_auto_build(project_id: str, body: AutoBuildRequest, request: Request, background_tasks: BackgroundTasks):
     """Review selected sources with the same preflight used by the UI, then publish safe Mappings."""
     authenticate_project_api_key(request, project_id, "ingestion:write")
     if state_repository.get_project(project_id) is None:
@@ -1437,17 +1437,23 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
         for mapping in pending_mappings:
             mapping_service_for_project.save_mapping(mapping)
         result = start_build(BuildRequest(project_id=project_id, source_id=plans[0]["source"]["id"],
-            validation_scope="affected", entity_names=created_entities), background_tasks=None)
+            validation_scope="affected", entity_names=created_entities), background_tasks=background_tasks)
     except Exception:
         for entity in created_entities:
             mapping_service_for_project.delete_mapping(entity)
         for mapping in updated_existing.values():
             mapping_service_for_project.save_mapping(mapping)
         raise
+    schema_index = result.get("schema_index") or {}
+    notice = "資料來源已完成分析，Mapping 已驗證並發布；圖譜會依既有來源讀取流程呈現資料。"
+    if schema_index.get("status") == "scheduled":
+        notice += " Schema 向量索引已排程更新。"
+    elif schema_index.get("status") == "lexical_fallback":
+        notice += " Embedding 尚未設定，AI 查詢目前會使用關鍵字排序。"
     return {"status": "published", "project_id": project_id, "sources": source_results,
             "entities": created_entities, "mapping_version": result.get("mapping_version"),
-            "job_id": result.get("job_id"), "tables": public_plans,
-            "notice": "資料來源已完成分析，Mapping 已驗證並發布；圖譜會依既有來源讀取流程呈現資料。"}
+            "job_id": result.get("job_id"), "schema_index": result.get("schema_index"), "tables": public_plans,
+            "notice": notice}
 
 
 @router.post("/projects/{project_id}/data-preflight/preview")

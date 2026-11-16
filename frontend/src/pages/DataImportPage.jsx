@@ -592,7 +592,7 @@ export default function DataImportPage() {
   if (projects.error && !workspaceMode) return <main className="page"><PageHeader eyebrow="資料整理" title="資料導入" description="選擇專案後，可上傳表格或使用已設定的來源。" /><Notice error={projects.error} onRetry={projects.reload} /></main>;
 
   return <main className="page data-import-page">
-    <PageHeader eyebrow="Data import" title="資料導入" description="選擇來源、檢視 AI 整理建議，並將資料帶入專案或保存為通用資源。" actions={<Link className="button" to="/guide/docs/data-import">操作教學</Link>} />
+    <PageHeader eyebrow="Data import" title="資料導入" description="選擇來源、檢視整理建議，並將資料帶入專案或保存為通用資源。" actions={<Link className="button" to="/guide/docs/data-import-sop">完整操作 SOP</Link>} />
     <nav className="data-import-steps" aria-label="資料導入步驟">
       <div className={`data-import-step-indicator ${batchSelections.length ? 'is-complete' : 'is-active'}`}><span>01</span><div><strong>選擇資料來源</strong><small>{batchSelections.length ? `已選 ${batchSelections.length} 張資料表` : '上傳檔案或選擇連線'}</small></div></div>
       <span className="data-import-step-connector" aria-hidden="true" />

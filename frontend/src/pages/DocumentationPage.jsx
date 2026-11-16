@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { Loading, Notice, PageHeader } from '../ui';
 
 const documents = {
+  'data-import-sop': { title: '資料導入完整操作 SOP', description: '從批次選來源、查看建議，到修改資料、建立 Mapping 和發布。', file: 'DATA_IMPORT_SOP.md' },
   'table-design': { title: '通用資料表設計 SOP', description: '主鍵、外鍵、欄位與資料表的通用設計方式。', file: 'DATA_TABLE_DESIGN_SOP.md' },
   'data-import': { title: '資料導入教學', description: '從選擇來源、AI 檢查到預覽並進入 Mapping。', file: 'DATA_IMPORT_TUTORIAL.md' },
   'auto-build-api': { title: 'Auto-build API 使用教學', description: '使用專案 API Key 導入來源、自動分析資料並發布 Mapping。', file: 'AUTO_BUILD_API_TUTORIAL.md' },
@@ -25,7 +26,7 @@ function inline(text, keyPrefix) {
     const link = piece.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
     if (link) {
       const [, label, rawHref] = link;
-      const internalDocuments = { 'DATA_TABLE_DESIGN_SOP.md': '/guide/docs/table-design', 'DATA_IMPORT_TUTORIAL.md': '/guide/docs/data-import', 'AUTO_BUILD_API_TUTORIAL.md': '/guide/docs/auto-build-api', 'HTTP_JSON_API_SOURCE_TUTORIAL.md': '/guide/docs/http-json-api', 'SCHEMA_NAVIGATION_TUTORIAL.md': '/guide/docs/schema-navigation' };
+      const internalDocuments = { 'DATA_IMPORT_SOP.md': '/guide/docs/data-import-sop', 'DATA_TABLE_DESIGN_SOP.md': '/guide/docs/table-design', 'DATA_IMPORT_TUTORIAL.md': '/guide/docs/data-import', 'AUTO_BUILD_API_TUTORIAL.md': '/guide/docs/auto-build-api', 'HTTP_JSON_API_SOURCE_TUTORIAL.md': '/guide/docs/http-json-api', 'SCHEMA_NAVIGATION_TUTORIAL.md': '/guide/docs/schema-navigation' };
       const href = internalDocuments[rawHref] || (/^https?:\/\//i.test(rawHref) || rawHref.startsWith('/') ? rawHref : `/docs/${rawHref}`);
       const external = /^https?:\/\//i.test(href);
       return <a key={key} href={href} target={external ? '_blank' : undefined} rel={external ? 'noreferrer' : undefined}>{label}</a>;
@@ -102,7 +103,7 @@ function Markdown({ source }) {
   }, [source]);
 
   const headings = blocks.filter((block) => block.type === 'h2' || block.type === 'h3');
-  return <div className="guide-document-layout">
+  return <div className={`guide-document-layout${headings.length > 1 ? ' has-toc' : ''}`}>
     {headings.length > 1 && <nav className="guide-document-toc" aria-label="本頁章節">
       <strong>本頁內容</strong>
       <ul>{headings.map((heading) => <li className={heading.type === 'h3' ? 'nested' : ''} key={heading.id}><a href={`#${heading.id}`}>{heading.value}</a></li>)}</ul>

@@ -716,7 +716,8 @@ form :user-invalid:focus-visible { outline-color: #c74747; }
 .guide-note strong { font-size: 13px; }
 .guide-note p { margin: 5px 0 0; color: var(--muted); font-size: 13px; }
 .document-page { max-width: 1280px; }
-.guide-document-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); align-items: start; gap: 24px; }
+.guide-document-layout { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 24px; }
+.guide-document-layout.has-toc { grid-template-columns: 220px minmax(0, 1fr); }
 .guide-document-toc { position: sticky; top: 12px; max-height: calc(100dvh - 48px); overflow: auto; padding: 18px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
 .guide-document-toc > strong { display: block; margin: 0 0 10px 8px; font-size: 13px; }
 .guide-document-toc ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
@@ -731,7 +732,7 @@ form :user-invalid:focus-visible { outline-color: #c74747; }
 @media (max-width: 900px) {
   .guide-overview { grid-template-columns: 1fr; gap: 20px; }
   .guide-main-grid { grid-template-columns: 1fr; }
-  .guide-document-layout { grid-template-columns: minmax(0, 1fr); }
+  .guide-document-layout.has-toc { grid-template-columns: minmax(0, 1fr); }
   .guide-document-toc { position: static; max-height: none; }
 }
 @media (max-width: 600px) {
