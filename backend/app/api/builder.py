@@ -391,6 +391,30 @@ def builder_health():
 def get_source_schema(request: SourceSchemaRequest):
     try:
         config = dict(request.config)
+        if request.source_type == "google_sheets":
+            # The data-import page verifies a new source before saving it. Its
+            # uploaded Service Account JSON is therefore still in the request
+            # as `service_account_json`, while the adapter accepts the parsed
+            # in-memory form `service_account_info` (or a credential_ref).
+            # Normalize it here without persisting or logging the secret.
+            service_account_json = config.pop("service_account_json", None)
+            if service_account_json:
+                try:
+                    service_account_info = (
+                        json.loads(service_account_json)
+                        if isinstance(service_account_json, str)
+                        else service_account_json
+                    )
+                except (TypeError, json.JSONDecodeError) as error:
+                    raise ValueError("Service Account JSON 格式無效，請重新上傳憑證檔。") from error
+                if (
+                    not isinstance(service_account_info, dict)
+                    or service_account_info.get("type") != "service_account"
+                    or not service_account_info.get("client_email")
+                    or not service_account_info.get("private_key")
+                ):
+                    raise ValueError("請提供完整的 Google Service Account JSON 憑證檔。")
+                config["service_account_info"] = service_account_info
         if request.source_type == "sqlite":
             config["path"] = str(resolve_sqlite_path(request.path or config.get("path")))
     except Exception as error:
