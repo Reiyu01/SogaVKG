@@ -416,10 +416,15 @@ def list_projects(request: Request):
     user = getattr(request.state, "user", None)
     projects = state_repository.list_projects() if not user or user["role"] == "admin" else state_repository.list_user_projects(user["id"])
     for project in projects:
-        project["can_delete"] = bool(user and (
-            user["role"] == "admin"
-            or state_repository.can_delete_project(project["id"], user["id"])
-        ))
+        owned_by_user = bool(user and project.get("owner_user_id") == user["id"])
+        project.setdefault("access_role", "owner" if owned_by_user else "manager" if user and user["role"] == "admin" else state_repository.project_role(project["id"], user["id"]) if user else None)
+        project.setdefault("project_scope", "personal" if owned_by_user else "team")
+        project.setdefault("access_teams", [])
+        role = project.get("access_role")
+        project["can_delete"] = bool(user and (user["role"] == "admin" or role == "owner"))
+        project["can_manage_sharing"] = bool(user and (user["role"] == "admin" or role in {"manager", "owner"}))
+        project["can_edit"] = bool(user and (user["role"] == "admin" or role in {"manager", "owner", "editor", "member"}))
+        project.pop("owner_user_id", None)
     return {"projects": projects}
 
 @router.post("/projects")
@@ -477,7 +482,7 @@ def mapping_templates():
         raise HTTPException(status_code=500, detail=f"Could not load Mapping templates: {error}") from error
 
 @router.get("/projects/{project_id}/overview")
-def project_overview(project_id: str):
+def project_overview(project_id: str, request: Request):
     project = state_repository.get_project(project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -502,7 +507,17 @@ def project_overview(project_id: str):
         == definitions(latest_snapshot["entity_alignments"], "source_entity")
     )
     draft_status = "no_draft" if not draft_mappings else "published" if synced else "unpublished"
-    return {"project": project, "source_count": len(state_repository.list_sources(project_id)), "entity_count": entity_count, "relation_count": relation_count, "latest_mapping_version": latest_version, "draft_status": draft_status, "latest_job": state_repository.latest_job(project_id), "builds": state_repository.list_jobs(project_id)}
+    user = getattr(request.state, "user", None)
+    project["access_role"] = ("owner" if project.get("owner_user_id") == user["id"] else "manager") if user and user.get("role") == "admin" else state_repository.project_role(project_id, user["id"]) if user else None
+    project["can_manage_sharing"] = bool(user and (user.get("role") == "admin" or state_repository.project_role_allows(project_id, user["id"], "manager")))
+    project["can_edit"] = bool(user and (user.get("role") == "admin" or state_repository.project_role_allows(project_id, user["id"], "editor")))
+    project.pop("owner_user_id", None)
+    build_history = []
+    latest_job = None
+    if project["can_edit"]:
+        build_history = state_repository.list_jobs(project_id)
+        latest_job = state_repository.latest_job(project_id)
+    return {"project": project, "source_count": len(state_repository.list_sources(project_id)), "entity_count": entity_count, "relation_count": relation_count, "latest_mapping_version": {"version": latest_version["version"], "created_at": latest_version.get("created_at")} if latest_version else None, "draft_status": draft_status, "latest_job": latest_job, "builds": build_history}
 
 @router.get("/projects/{project_id}/mapping-versions")
 def mapping_versions(project_id: str):

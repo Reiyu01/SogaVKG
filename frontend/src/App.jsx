@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate, Link, useLocation, useParams } 
 
 import Sidebar from './Sidebar';
 import ProjectsPage from './pages/ProjectsPage';
+import TeamsPage from './pages/TeamsPage';
 import ProjectWorkspace from './pages/ProjectWorkspace';
 import ModelWorkspace, { ModelRedirect } from './pages/ModelWorkspace';
 import ProjectAskPage from './pages/ProjectAskPage';
@@ -28,6 +29,9 @@ function ProjectApiRedirect() {
 class FrontendErrorBoundary extends Component {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
+  componentDidUpdate(previousProps) {
+    if (this.state.failed && previousProps.resetKey !== this.props.resetKey) this.setState({ failed: false });
+  }
   render() {
     if (this.state.failed) return <main className="page"><section className="error-boundary" role="alert"><h1>頁面載入時發生問題</h1><p>目前頁面無法正常顯示。重新載入頁面，或回到專案列表繼續操作。</p><div className="actions"><button className="primary" onClick={() => window.location.reload()}>重新載入頁面</button><Link className="button" to="/projects">返回專案列表</Link></div></section></main>;
     return this.props.children;
@@ -44,9 +48,10 @@ function RoutedApp() {
         <a className="skip-link" href="#main-content">跳至主要內容</a>
         <Sidebar />
 
-        <div className="app-routes" id="main-content" tabIndex="-1"><FrontendErrorBoundary key={location.pathname}><Routes>
+        <div className="app-routes" id="main-content" tabIndex="-1"><FrontendErrorBoundary resetKey={location.pathname}><Routes>
           <Route path="/" element={<Navigate to="/projects" replace />} />
           <Route path="/projects" element={<ProjectsPage />} />
+          <Route path="/teams" element={<TeamsPage />} />
           <Route path="/guide" element={<UserGuidePage />} />
           <Route path="/guide/docs/:docId" element={<DocumentationPage />} />
           <Route path="/api" element={<ProjectApiKeysPage />} />

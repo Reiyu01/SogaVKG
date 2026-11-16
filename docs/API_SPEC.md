@@ -13,7 +13,43 @@
 - 目前執行查詢使用已儲存的模型；發布是建立快照，不是草稿與正式環境的切換。
 - 圖譜直接投影自來源資料；不會將資料匯入 Neo4j。
 - 文件流程執行以模型抽取結構化候選列，人工審核後寫入專案管理的 SQLite 來源並新增 Mapping Entity；目前是線性流程，不是任意分支或平行 DAG 引擎。
-- API 不提供通用 CRUD、專案刪除、使用者管理或憑證讀取端點。
+- API 不提供通用 CRUD 或憑證明文讀取端點。專案刪除與帳號管理限專案擁有者／平台管理者。
+
+## 團隊與專案分享
+
+系統角色（平台管理者／一般使用者）與專案角色分開。一般使用者可建立多個團隊；加入團隊不會自動取得任何專案，必須由專案擁有者或專案管理者明確分享。
+
+| 專案角色 | 可用範圍 |
+|---|---|
+| `owner` | 管理專案分享、管理成員、編輯專案、建立 API Key、刪除專案 |
+| `manager` | 管理專案分享與成員、編輯專案、建立 API Key；不能刪除專案 |
+| `editor` | 編輯資料來源、Mapping、圖譜資料、文件流程與自動化；不能管理分享或 API Key |
+| `viewer` | 查看圖譜、查看專案概覽、使用 AI 查詢；不能讀取來源設定或修改專案 |
+
+舊版 `project_members.role=member` 會按編輯者處理，避免既有成員升級後失去原權限。所有網站 API 都在後端檢查角色；隱藏前端按鈕不會取代 API 授權檢查。專案 API Key 會再次確認持有人目前仍有專案權限；`ingestion:write` 另要求編輯者以上權限。
+
+| Method / Path | 權限／Body | 行為 |
+|---|---|---|
+| `GET /teams` | 登入 Cookie | 列出目前使用者加入的團隊。 |
+| `POST /teams` | 登入 Cookie；`{name, description?}` | 建立團隊，建立者成為團隊擁有者。 |
+| `GET /teams/{team_id}` | 團隊成員 | 查看團隊與成員；待接受邀請只提供給團隊擁有者／管理者。 |
+| `PATCH /teams/{team_id}` | 團隊擁有者／管理者；`{name, description?}` | 修改團隊資訊。 |
+| `DELETE /teams/{team_id}` | 團隊擁有者 | 刪除團隊及其邀請、專案分享；不刪除專案。 |
+| `PATCH /teams/{team_id}/members/{user_id}` | 團隊擁有者；`{role: "admin"|"member"}` | 調整團隊管理者或一般成員；團隊擁有者不能被降權。 |
+| `DELETE /teams/{team_id}/members/{user_id}` | 團隊擁有者／管理者 | 移除團隊成員；若成員只透過此團隊取得專案權限，該權限會立即失效。 |
+| `POST /teams/{team_id}/invitations` | 團隊擁有者／管理者；`{emails: ["a@example.com", "b@example.com"]}` | 一次寄送最多 50 封邀請。邀請有效 7 天；每個帳號每 24 小時最多建立 100 個邀請。 |
+| `GET /teams/invitations/preview?token={token}` | 登入 Cookie；必須是受邀 email | 確認邀請效期與受邀帳號，接受前不會加入團隊。 |
+| `POST /teams/invitations/accept` | 登入 Cookie；`{token}` | 只有登入 email 與受邀 email 相同時才能加入團隊。 |
+| `DELETE /teams/{team_id}/invitations/{invitation_id}` | 團隊擁有者／管理者 | 取消尚未接受的邀請，原邀請連結立即失效。 |
+| `GET /collaboration/projects/{project_id}/shares` | 專案擁有者／管理者 | 查看直接共享對象、團隊共享對象，以及自己可選擇的團隊。 |
+| `POST /collaboration/projects/{project_id}/teams` | 專案擁有者／管理者；`{team_id, role}` | 分享給目前使用者加入的團隊；`role` 為 `manager`、`editor` 或 `viewer`。 |
+| `PATCH /collaboration/projects/{project_id}/teams/{team_id}` | 專案擁有者／管理者；`{role}` | 修改團隊在該專案的權限。 |
+| `DELETE /collaboration/projects/{project_id}/teams/{team_id}` | 專案擁有者／管理者 | 撤銷團隊分享。 |
+| `POST /collaboration/projects/{project_id}/users` | 專案擁有者／管理者；`{email, role}` | 直接分享給已註冊且啟用的帳號。尚未註冊者應先邀請加入團隊。 |
+| `PATCH /collaboration/projects/{project_id}/users/{user_id}` | 專案擁有者／管理者；`{role}` | 修改直接共享帳號的專案角色。 |
+| `DELETE /collaboration/projects/{project_id}/users/{user_id}` | 專案擁有者／管理者 | 撤銷直接分享；若該使用者仍透過其他團隊取得權限，團隊授權仍有效。 |
+
+團隊邀請使用隨機一次性 token，平台只保存 token 的 SHA-256 雜湊。需設定 SMTP 才會寄信：`SOGAVKG_SMTP_HOST`、`SOGAVKG_SMTP_PORT`、`SOGAVKG_SMTP_FROM`，並視郵件服務設定 `SOGAVKG_SMTP_SSL`、`SOGAVKG_SMTP_STARTTLS`、`SOGAVKG_SMTP_USERNAME`、`SOGAVKG_SMTP_PASSWORD`。邀請連結使用 `SOGAVKG_FRONTEND_URL`。未設定寄信服務時，邀請 API 回 503，不會回報寄送成功。
 
 ## Health
 

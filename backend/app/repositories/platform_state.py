@@ -128,6 +128,43 @@ class PlatformStateRepository:
                     created_at TEXT NOT NULL,
                     PRIMARY KEY(project_id, user_id)
                 );
+                CREATE TABLE IF NOT EXISTS teams (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description TEXT,
+                    owner_user_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS team_members (
+                    team_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'member',
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY(team_id, user_id)
+                );
+                CREATE TABLE IF NOT EXISTS team_invitations (
+                    id TEXT PRIMARY KEY,
+                    team_id TEXT NOT NULL,
+                    email TEXT NOT NULL COLLATE NOCASE,
+                    role TEXT NOT NULL DEFAULT 'member',
+                    token_hash TEXT NOT NULL UNIQUE,
+                    invited_by_user_id TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    accepted_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_team_invitations_pending
+                    ON team_invitations(team_id, email, status);
+                CREATE TABLE IF NOT EXISTS project_team_shares (
+                    project_id TEXT NOT NULL,
+                    team_id TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'viewer',
+                    created_by_user_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY(project_id, team_id)
+                );
                 CREATE TABLE IF NOT EXISTS api_keys (
                     id TEXT PRIMARY KEY,
                     token_hash TEXT NOT NULL UNIQUE,
@@ -441,10 +478,36 @@ class PlatformStateRepository:
         with self._connection() as connection:
             connection.execute("DELETE FROM user_sessions WHERE token_hash=?", (token_hash,))
 
-    def project_access(self, project_id: str, user_id: str) -> bool:
+    @staticmethod
+    def _role_rank(role: str | None) -> int:
+        # Legacy `member` rows historically had full project access; preserve that
+        # behavior as editor during the role-based authorization rollout.
+        return {"viewer": 1, "member": 2, "editor": 2, "manager": 3, "owner": 4}.get(role or "", 0)
+
+    def project_role(self, project_id: str, user_id: str) -> str | None:
         with self._connection() as connection:
-            row = connection.execute("SELECT 1 FROM projects LEFT JOIN project_members ON project_members.project_id=projects.id WHERE projects.id=? AND (projects.owner_user_id=? OR project_members.user_id=?)", (project_id, user_id, user_id)).fetchone()
-        return row is not None
+            project = connection.execute("SELECT owner_user_id FROM projects WHERE id=?", (project_id,)).fetchone()
+            if not project:
+                return None
+            if project["owner_user_id"] == user_id:
+                return "owner"
+            roles = [row[0] for row in connection.execute(
+                "SELECT role FROM project_members WHERE project_id=? AND user_id=?", (project_id, user_id)
+            ).fetchall()]
+            roles.extend(row[0] for row in connection.execute(
+                """SELECT s.role FROM project_team_shares s
+                   JOIN team_members tm ON tm.team_id=s.team_id
+                   WHERE s.project_id=? AND tm.user_id=?""", (project_id, user_id)
+            ).fetchall())
+        role = max(roles, key=self._role_rank, default=None)
+        return "editor" if role == "member" else role
+
+    def project_access(self, project_id: str, user_id: str) -> bool:
+        return self.project_role(project_id, user_id) is not None
+
+    def project_role_allows(self, project_id: str, user_id: str, minimum_role: str) -> bool:
+        role = self.project_role(project_id, user_id)
+        return self._role_rank(role) >= self._role_rank(minimum_role)
 
     def save_reusable_resource(self, resource: dict[str, Any]) -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
@@ -511,19 +574,34 @@ class PlatformStateRepository:
         item["scopes"] = json.loads(item.pop("scopes_json"))
         return item
 
-    def list_api_keys(self, project_id: str, user_id: str) -> list[dict[str, Any]]:
+    def list_api_keys(self, project_id: str, user_id: str | None = None) -> list[dict[str, Any]]:
+        where = "k.project_id=?"
+        params: list[Any] = [project_id]
+        if user_id is not None:
+            where += " AND k.user_id=?"
+            params.append(user_id)
         with self._connection() as connection:
-            rows = connection.execute("SELECT id,token_prefix,user_id,project_id,name,scopes_json,created_at,expires_at,revoked_at,last_used_at FROM api_keys WHERE project_id=? AND user_id=? ORDER BY created_at DESC", (project_id, user_id)).fetchall()
+            rows = connection.execute(f"""SELECT k.id,k.token_prefix,k.user_id,k.project_id,k.name,k.scopes_json,
+                    k.created_at,k.expires_at,k.revoked_at,k.last_used_at,u.email AS created_by_email
+                    FROM api_keys k LEFT JOIN users u ON u.id=k.user_id
+                    WHERE {where}
+                    ORDER BY k.created_at DESC""", params).fetchall()
         result = []
         for row in rows:
             item = dict(row)
+            item.pop("user_id", None)
             item["scopes"] = json.loads(item.pop("scopes_json"))
             result.append(item)
         return result
 
-    def revoke_api_key(self, key_id: str, project_id: str, user_id: str, revoked_at: str) -> bool:
+    def revoke_api_key(self, key_id: str, project_id: str, user_id: str | None, revoked_at: str) -> bool:
+        where = "id=? AND project_id=? AND revoked_at IS NULL"
+        params: list[Any] = [revoked_at, key_id, project_id]
+        if user_id is not None:
+            where += " AND user_id=?"
+            params.append(user_id)
         with self._connection() as connection:
-            cursor = connection.execute("UPDATE api_keys SET revoked_at=? WHERE id=? AND project_id=? AND user_id=? AND revoked_at IS NULL", (revoked_at, key_id, project_id, user_id))
+            cursor = connection.execute(f"UPDATE api_keys SET revoked_at=? WHERE {where}", params)
         return cursor.rowcount > 0
 
     def touch_api_key(self, key_id: str, used_at: str) -> None:
@@ -545,10 +623,182 @@ class PlatformStateRepository:
         with self._connection() as connection:
             connection.execute("INSERT INTO project_members(project_id,user_id,role,created_at) VALUES (?,?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET role=excluded.role", (project_id, user_id, role, datetime.now(timezone.utc).isoformat()))
 
+    def remove_project_member(self, project_id: str, user_id: str) -> bool:
+        with self._connection() as connection:
+            return connection.execute(
+                """DELETE FROM project_members WHERE project_id=? AND user_id=? AND role!='owner'
+                   AND user_id != (SELECT owner_user_id FROM projects WHERE id=?)""", (project_id, user_id, project_id)
+            ).rowcount > 0
+
+    def list_project_shares(self, project_id: str) -> dict[str, list[dict[str, Any]]]:
+        with self._connection() as connection:
+            users = connection.execute(
+                """SELECT m.user_id, u.email, u.display_name, m.role, m.created_at
+                   FROM project_members m JOIN users u ON u.id=m.user_id
+                   WHERE m.project_id=? AND m.role!='owner' ORDER BY u.email COLLATE NOCASE""", (project_id,)
+            ).fetchall()
+            teams = connection.execute(
+                """SELECT s.team_id, t.name, s.role, s.created_at, s.created_by_user_id
+                   FROM project_team_shares s JOIN teams t ON t.id=s.team_id
+                   WHERE s.project_id=? ORDER BY t.name COLLATE NOCASE""", (project_id,)
+            ).fetchall()
+        return {"users": [dict(row) for row in users], "teams": [dict(row) for row in teams]}
+
+    def share_project_with_team(self, project_id: str, team_id: str, role: str, actor_user_id: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connection() as connection:
+            connection.execute(
+                """INSERT INTO project_team_shares(project_id,team_id,role,created_by_user_id,created_at)
+                   VALUES (?,?,?,?,?) ON CONFLICT(project_id,team_id) DO UPDATE SET
+                   role=excluded.role, created_by_user_id=excluded.created_by_user_id, created_at=excluded.created_at""",
+                (project_id, team_id, role, actor_user_id, now),
+            )
+
+    def unshare_project_from_team(self, project_id: str, team_id: str) -> bool:
+        with self._connection() as connection:
+            return connection.execute("DELETE FROM project_team_shares WHERE project_id=? AND team_id=?", (project_id, team_id)).rowcount > 0
+
+    def set_project_member_role(self, project_id: str, user_id: str, role: str) -> bool:
+        with self._connection() as connection:
+            return connection.execute("UPDATE project_members SET role=? WHERE project_id=? AND user_id=? AND role!='owner'", (role, project_id, user_id)).rowcount > 0
+
+    def create_team(self, team: dict[str, Any]) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("INSERT INTO teams(id,name,description,owner_user_id,created_at,updated_at) VALUES (?,?,?,?,?,?)", (team["id"], team["name"], team.get("description"), team["owner_user_id"], now, now))
+            connection.execute("INSERT INTO team_members(team_id,user_id,role,created_at) VALUES (?,?,?,?)", (team["id"], team["owner_user_id"], "owner", now))
+        return self.get_team(team["id"], team["owner_user_id"])
+
+    def get_team(self, team_id: str, user_id: str | None = None) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                """SELECT t.*, tm.role AS member_role,
+                   (SELECT COUNT(*) FROM team_members members WHERE members.team_id=t.id) AS member_count
+                   FROM teams t JOIN team_members tm ON tm.team_id=t.id
+                   WHERE t.id=? AND (? IS NULL OR tm.user_id=?)""", (team_id, user_id, user_id)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_user_teams(self, user_id: str) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """SELECT t.*, tm.role AS member_role,
+                   (SELECT COUNT(*) FROM team_members members WHERE members.team_id=t.id) AS member_count
+                   FROM teams t JOIN team_members tm ON tm.team_id=t.id
+                   WHERE tm.user_id=? ORDER BY t.name COLLATE NOCASE""", (user_id,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_team_members(self, team_id: str) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """SELECT tm.user_id, u.email, u.display_name, tm.role, tm.created_at
+                   FROM team_members tm JOIN users u ON u.id=tm.user_id
+                   WHERE tm.team_id=? ORDER BY CASE tm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.email COLLATE NOCASE""", (team_id,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_team(self, team_id: str, name: str, description: str | None) -> bool:
+        with self._connection() as connection:
+            return connection.execute("UPDATE teams SET name=?,description=?,updated_at=? WHERE id=?", (name, description, datetime.now(timezone.utc).isoformat(), team_id)).rowcount > 0
+
+    def delete_team_member(self, team_id: str, user_id: str) -> bool:
+        with self._connection() as connection:
+            row = connection.execute("SELECT role FROM team_members WHERE team_id=? AND user_id=?", (team_id, user_id)).fetchone()
+            if not row or row["role"] == "owner":
+                return False
+            return connection.execute("DELETE FROM team_members WHERE team_id=? AND user_id=?", (team_id, user_id)).rowcount > 0
+
+    def set_team_member_role(self, team_id: str, user_id: str, role: str) -> bool:
+        with self._connection() as connection:
+            return connection.execute("UPDATE team_members SET role=? WHERE team_id=? AND user_id=? AND role!='owner'", (role, team_id, user_id)).rowcount > 0
+
+    def delete_team(self, team_id: str) -> bool:
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            exists = connection.execute("SELECT 1 FROM teams WHERE id=?", (team_id,)).fetchone()
+            if not exists:
+                return False
+            connection.execute("DELETE FROM project_team_shares WHERE team_id=?", (team_id,))
+            connection.execute("DELETE FROM team_invitations WHERE team_id=?", (team_id,))
+            connection.execute("DELETE FROM team_members WHERE team_id=?", (team_id,))
+            connection.execute("DELETE FROM teams WHERE id=?", (team_id,))
+        return True
+
+    def create_team_invitation(self, invite: dict[str, Any]) -> None:
+        with self._connection() as connection:
+            connection.execute("UPDATE team_invitations SET status='revoked' WHERE team_id=? AND email=? COLLATE NOCASE AND status='pending'", (invite["team_id"], invite["email"]))
+            connection.execute(
+                """INSERT INTO team_invitations(id,team_id,email,role,token_hash,invited_by_user_id,status,created_at,expires_at)
+                   VALUES (?,?,?,?,?,?,'pending',?,?)""",
+                (invite["id"], invite["team_id"], invite["email"], invite.get("role", "member"), invite["token_hash"], invite["invited_by_user_id"], invite["created_at"], invite["expires_at"]),
+            )
+
+    def count_team_invitations_created_by(self, user_id: str, since: str) -> int:
+        with self._connection() as connection:
+            return int(connection.execute(
+                "SELECT COUNT(*) FROM team_invitations WHERE invited_by_user_id=? AND created_at>=?", (user_id, since)
+            ).fetchone()[0])
+
+    def list_team_invitations(self, team_id: str) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """SELECT id,team_id,email,role,invited_by_user_id,status,created_at,expires_at,accepted_at
+                   FROM team_invitations WHERE team_id=? AND status='pending' ORDER BY created_at DESC""", (team_id,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_team_invitation(self, token_hash: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM team_invitations WHERE token_hash=?", (token_hash,)).fetchone()
+        return dict(row) if row else None
+
+    def accept_team_invitation(self, invitation_id: str, user_id: str, accepted_at: str) -> bool:
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            invite = connection.execute("SELECT * FROM team_invitations WHERE id=?", (invitation_id,)).fetchone()
+            if not invite or invite["status"] != "pending" or invite["expires_at"] <= accepted_at:
+                return False
+            connection.execute("INSERT INTO team_members(team_id,user_id,role,created_at) VALUES (?,?,?,?) ON CONFLICT(team_id,user_id) DO NOTHING", (invite["team_id"], user_id, invite["role"], accepted_at))
+            connection.execute("UPDATE team_invitations SET status='accepted',accepted_at=? WHERE id=?", (accepted_at, invitation_id))
+        return True
+
+    def revoke_team_invitation(self, team_id: str, invitation_id: str) -> bool:
+        with self._connection() as connection:
+            return connection.execute("UPDATE team_invitations SET status='revoked' WHERE id=? AND team_id=? AND status='pending'", (invitation_id, team_id)).rowcount > 0
+
     def list_user_projects(self, user_id: str) -> list[dict[str, Any]]:
         with self._connection() as connection:
-            rows = connection.execute("SELECT DISTINCT projects.* FROM projects LEFT JOIN project_members ON project_members.project_id=projects.id WHERE projects.owner_user_id=? OR project_members.user_id=? ORDER BY projects.updated_at DESC", (user_id, user_id)).fetchall()
-        return [dict(row) for row in rows]
+            rows = connection.execute(
+                """SELECT p.*, m.role AS direct_role, s.role AS team_role, t.id AS access_team_id,
+                          t.name AS access_team_name, p.owner_user_id AS project_owner_user_id
+                   FROM projects p
+                   LEFT JOIN project_members m ON m.project_id=p.id AND m.user_id=?
+                   LEFT JOIN project_team_shares s ON s.project_id=p.id
+                   LEFT JOIN team_members tm ON tm.team_id=s.team_id AND tm.user_id=?
+                   LEFT JOIN teams t ON t.id=s.team_id
+                   WHERE p.owner_user_id=? OR m.user_id=? OR tm.user_id=?
+                   ORDER BY p.updated_at DESC""", (user_id, user_id, user_id, user_id, user_id)
+            ).fetchall()
+        projects: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            item = dict(row)
+            current = projects.get(item["id"])
+            roles = [role for role in (item.get("direct_role"), item.get("team_role")) if role]
+            role = "owner" if item["project_owner_user_id"] == user_id else max(roles, key=self._role_rank, default="")
+            if current is None:
+                current = {key: value for key, value in item.items() if key not in {"direct_role", "team_role", "access_team_id", "access_team_name", "project_owner_user_id"}}
+                current.update({"access_role": "editor" if role == "member" else role, "access_teams": []})
+                current["project_scope"] = "personal" if item["project_owner_user_id"] == user_id else "team"
+                projects[item["id"]] = current
+            elif self._role_rank(role) > self._role_rank(current["access_role"]):
+                current["access_role"] = "editor" if role == "member" else role
+            if item.get("team_role") and item.get("access_team_id") and item.get("access_team_name"):
+                current["access_teams"].append({"id": item["access_team_id"], "name": item["access_team_name"]})
+        for project in projects.values():
+            project["access_teams"] = list({team["id"]: team for team in project["access_teams"]}.values())
+        return list(projects.values())
 
     @staticmethod
     def _add_column_if_missing(connection, table: str, column: str, definition: str):

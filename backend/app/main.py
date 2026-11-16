@@ -13,6 +13,7 @@ from app.api.query import router as query_router, external_router as external_ap
 from app.api.pipelines import router as pipelines_router
 from app.api.automation_flows import router as automation_flows_router, google_callback_router, webhook_router
 from app.api.auth import router as auth_router, auth_scope_middleware, bootstrap_admin
+from app.api.teams import router as teams_router
 from app.api.notifications import router as notifications_router
 from app.api.resource_library import router as resource_library_router
 from fastapi.middleware.cors import CORSMiddleware
@@ -89,6 +90,7 @@ app.include_router(webhook_router)
 app.include_router(notifications_router)
 app.include_router(resource_library_router)
 app.include_router(auth_router)
+app.include_router(teams_router)
 
 @app.on_event("startup")
 def ensure_bootstrap_admin():

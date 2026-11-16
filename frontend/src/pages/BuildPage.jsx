@@ -516,6 +516,9 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
       });
       if (!res.ok) { const body = await res.json().catch(() => null); throw new Error(formatApiError(body, res.status, res.headers.get('content-type') || '')); }
       const source = await res.json();
+      if (sourceType === 'google_sheets' && !source.credential_configured) {
+        throw new Error('後端已收到來源設定，但沒有確認到可用的 Google 憑證。請重新選取 Service Account JSON，或確認 credential_ref 指向已載入的後端環境變數，再儲存一次。');
+      }
       setSources((items) => [source, ...items.filter((item) => item.id !== source.id)]);
       setSourceId(source.id);
       setPostgresConfig((current) => ({ ...current, password: '' }));
@@ -1084,7 +1087,7 @@ async function startBuild() {
             <Input label="Port" value={postgresConfig.port} onChange={(value) => setPostgresConfig({ ...postgresConfig, port: value })} />
             <Input label="Database" value={postgresConfig.database} onChange={(value) => setPostgresConfig({ ...postgresConfig, database: value })} />
             <Input label="Username" value={postgresConfig.username} onChange={(value) => setPostgresConfig({ ...postgresConfig, username: value })} />
-            <Input label="Credential reference" value={postgresConfig.credential_ref} onChange={(value) => setPostgresConfig({ ...postgresConfig, credential_ref: value })} />
+            <Input label="Credential reference（後端環境變數名稱）" help="填變數名稱，不是資料庫密碼，例如 SOGAVKG_POSTGRES_PASSWORD。若在下方輸入密碼或已保存密碼，這欄請留白。" value={postgresConfig.credential_ref} onChange={(value) => setPostgresConfig({ ...postgresConfig, credential_ref: value })} />
             <Input label="PostgreSQL 密碼" type="password" value={postgresConfig.password} onChange={(value) => setPostgresConfig({ ...postgresConfig, password: value })} />
             <p style={{ marginTop: -6, color: '#667085', fontSize: 12 }}>密碼會由平台加密後儲存於資料庫，API 不會回傳密碼。若已選取既有來源且不更換密碼，可留白。</p>
             <button onClick={saveSourceProfile} disabled={sourceSaving || !postgresConfig.host || !postgresConfig.database || !postgresConfig.username || (!postgresConfig.credential_ref && !postgresConfig.password && !sourceId)} style={{ marginTop: -4, marginBottom: 16, border: '1px solid #185fa5', borderRadius: 8, padding: '8px 12px', color: '#185fa5', background: '#fff', cursor: 'pointer' }}>{sourceSaving ? '儲存中...' : sourceId ? '更新資料來源' : '儲存為資料來源'}</button>
@@ -1094,7 +1097,7 @@ async function startBuild() {
             <Input label="Google 試算表／Drive Excel 檔案 ID" value={googleSheetsConfig.spreadsheet_id} onChange={(value) => setGoogleSheetsConfig({ ...googleSheetsConfig, spreadsheet_id: value })} />
             {!sourceId && sources.some((item) => item.source_type === 'google_sheets' && item.credential_configured) && <label style={{ display: 'block', marginBottom: 12 }}>共用已保存的 Google 憑證（選填）<select value={googleSheetsConfig.credential_source_id || ''} onChange={(event) => setGoogleSheetsConfig((current) => ({ ...current, credential_source_id: event.target.value, credential_ref: '', service_account_json: '' }))}><option value="">不共用已保存憑證</option>{sources.filter((item) => item.source_type === 'google_sheets' && item.credential_configured).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
             {googleSheetsConfig.credential_source_id ? <p style={{ marginTop: -4, color: '#475467', fontSize: 13 }}>此試算表會使用所選資料來源已加密保存的憑證。</p> : <>
-            <Input label="Credential reference（伺服器環境變數名稱，可留白）" value={googleSheetsConfig.credential_ref} onChange={(value) => setGoogleSheetsConfig((current) => ({ ...current, credential_ref: value, service_account_json: '' }))} />
+            <Input label="Credential reference（後端環境變數名稱，可留白）" help="填後端已設定的變數名稱，不是 JSON 憑證內容。沒有使用環境變數時，請上傳 Service Account JSON 或選擇已保存憑證。" value={googleSheetsConfig.credential_ref} onChange={(value) => setGoogleSheetsConfig((current) => ({ ...current, credential_ref: value, service_account_json: '' }))} />
             {!googleSheetsConfig.credential_ref.trim() && <label style={{ display: 'block', marginBottom: 12 }}>上傳 Google Service Account JSON（與 Credential reference 擇一）<input type="file" accept=".json,application/json" onChange={async (event) => {
               const file = event.target.files?.[0];
               if (!file) return;
@@ -1107,6 +1110,8 @@ async function startBuild() {
               } catch (error) { setSchemaError(error.message || '無法讀取憑證檔。'); }
             }} /></label>}
             </>}
+            {googleSheetsConfig.service_account_json && <p className="credential-upload-status" role="status">Service Account JSON 已讀取；按「儲存為資料來源」或「連線並讀取結構」後，系統會加密保存並用它連線。</p>}
+            {!googleSheetsConfig.service_account_json && sourceId && sources.find((item) => item.id === sourceId)?.credential_configured && <p className="credential-upload-status" role="status">此來源已設定憑證；系統會使用已保存的憑證或有效的後端環境變數。</p>}
             <p style={{ marginTop: -6, color: '#667085', fontSize: 12 }}>憑證會加密儲存於平台資料庫。支援原生 Google 試算表與 Drive Excel；請將檔案分享給 Service Account 的 email。</p>
             <button onClick={saveSourceProfile} disabled={sourceSaving || !googleSheetsConfig.spreadsheet_id || (!googleSheetsConfig.credential_ref && !googleSheetsConfig.service_account_json && !googleSheetsConfig.credential_source_id && !sourceId)} style={{ marginTop: -4, marginBottom: 16, border: '1px solid #185fa5', borderRadius: 8, padding: '8px 12px', color: '#185fa5', background: '#fff', cursor: 'pointer' }}>{sourceSaving ? '儲存中...' : sourceId ? '更新資料來源' : '儲存為資料來源'}</button>
             </>}
@@ -1143,17 +1148,9 @@ async function startBuild() {
 
             {/* Schema Discovery Error */}
             {schemaError && (
-            <div
-                style={{
-                marginTop: 12,
-                marginBottom: 12,
-                padding: 12,
-                borderRadius: 8,
-                background: '#faece7',
-                color: '#993c1d',
-                }}
-            >
-                {schemaError}
+            <div className="source-schema-error" role="alert" aria-live="assertive">
+                <strong>資料來源連線失敗</strong>
+                <p>{schemaError}</p>
             </div>
             )}
 

@@ -21,8 +21,9 @@ export default function DataImportPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const projects = useResource('/builder/projects');
-  const workspaceMode = params.get('workspace') === '1' || (!projects.loading && !projects.error && !(projects.data?.projects || []).length);
-  const projectId = workspaceMode ? '' : (projects.data?.projects || []).some((item) => item.id === params.get('project_id')) ? params.get('project_id') : projects.data?.projects?.[0]?.id || '';
+  const editableProjects = (projects.data?.projects || []).filter((item) => item.can_edit !== false);
+  const workspaceMode = params.get('workspace') === '1' || (!projects.loading && !projects.error && !editableProjects.length);
+  const projectId = workspaceMode ? '' : editableProjects.some((item) => item.id === params.get('project_id')) ? params.get('project_id') : editableProjects[0]?.id || '';
   const importsPath = workspaceMode ? '/resource-library/imports' : projectId ? `/builder/projects/${encodeURIComponent(projectId)}/imports` : '';
   const imports = useResource(importsPath);
   const [workspaceSourceProjectId, setWorkspaceSourceProjectId] = useState('');
@@ -599,7 +600,7 @@ export default function DataImportPage() {
       <div className={`data-import-step-indicator ${analysis ? 'is-complete' : batchSelections.length || sourceMode === 'resource' ? 'is-active' : ''}`}><span>02</span><div><strong>{sourceMode === 'resource' ? '套用已整理資源' : 'AI 分析與預覽'}</strong><small>{analysis ? '已產生整理建議' : sourceMode === 'resource' ? '沿用現有 Mapping' : batchSelections.length ? '確認後開始分析' : '完成來源選擇後進行'}</small></div></div>
     </nav>
     <section className="card data-import-source-step">
-      <div className="data-import-step-heading"><span className="data-import-step-number">01</span><div><h2>選擇資料來源</h2><p>選擇檔案、連線或已整理資源，並確認本次要處理的資料表。</p></div><label>匯入目標<select value={workspaceMode ? 'workspace' : projectId} onChange={(event) => setImportTarget(event.target.value)}><option value="workspace">通用資源區</option>{(projects.data?.projects || []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label></div>
+      <div className="data-import-step-heading"><span className="data-import-step-number">01</span><div><h2>選擇資料來源</h2><p>選擇檔案、連線或已整理資源，並確認本次要處理的資料表。</p></div><label>匯入目標<select value={workspaceMode ? 'workspace' : projectId} onChange={(event) => setImportTarget(event.target.value)}><option value="workspace">通用資源區</option>{editableProjects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label></div>
       <div className={`data-import-source-layout ${sourceMode === 'resource' ? 'is-resource-mode' : ''}`}>
       <div className="data-import-source-config">
       <div className="data-import-source-tabs" role="group" aria-label="選擇資料來源類型">

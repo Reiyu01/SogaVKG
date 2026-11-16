@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Empty, Loading, Notice, PageHeader } from '../ui';
 import { request, useResource } from '../api';
 
 export default function ProjectsPage() {
   const { data, loading, error, reload } = useResource('/builder/projects');
+  const [searchParams, setSearchParams] = useSearchParams();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [search, setSearch] = useState('');
@@ -15,9 +16,18 @@ export default function ProjectsPage() {
   const [deleteConfirmation, setDeleteConfirmation] = useState('');
   const [deleteFailure, setDeleteFailure] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const [scope, setScope] = useState('personal');
+  const [shareProject, setShareProject] = useState(null);
+  const [shareRole, setShareRole] = useState('viewer');
+  const [shareTeamId, setShareTeamId] = useState('');
+  const [shareEmail, setShareEmail] = useState('');
+  const [shareError, setShareError] = useState('');
+  const [shareMessage, setShareMessage] = useState('');
+  const [shareBusy, setShareBusy] = useState(false);
   const pending = useRef(false);
   const menuRef = useRef(null);
   const navigate = useNavigate();
+  const shareInfo = useResource(shareProject ? `/collaboration/projects/${encodeURIComponent(shareProject.id)}/shares` : null);
   async function create(event) {
     event.preventDefault();
     if (!name.trim() || pending.current) return;
@@ -41,6 +51,27 @@ export default function ProjectsPage() {
     };
   }, [openMenu]);
 
+  useEffect(() => {
+    const requestedId = searchParams.get('share_project');
+    if (!requestedId || !data?.projects) return;
+    const target = data.projects.find((item) => item.id === requestedId);
+    if (target?.can_manage_sharing) {
+      setScope(target.project_scope === 'personal' ? 'personal' : 'team');
+      setShareProject(target);
+      setShareRole('viewer');
+      setShareError('');
+      setShareMessage('');
+      setShareTeamId('');
+    } else {
+      setFailure(target ? '你沒有管理此專案共享權限。' : '找不到此專案，或你已失去存取權。');
+    }
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      next.delete('share_project');
+      return next;
+    }, { replace: true });
+  }, [data, searchParams, setSearchParams]);
+
   function requestDelete(project) {
     setOpenMenu(''); setDeleteTarget(project); setDeleteConfirmation(''); setDeleteFailure('');
   }
@@ -60,7 +91,35 @@ export default function ProjectsPage() {
       if (window.location.pathname.startsWith(`/projects/${deleteTarget.id}`)) navigate('/projects');
     } catch (e) { setDeleteFailure(e.message); } finally { setDeleting(false); }
   }
-  const projects = (data?.projects || []).filter((project) => `${project.name} ${project.description || ''}`.toLowerCase().includes(search.toLowerCase()));
+  async function shareWithTeam(event) {
+    event.preventDefault(); if (!shareProject || !shareTeamId || shareBusy) return;
+    setShareBusy(true); setShareError(''); setShareMessage('');
+    try { await request(`/collaboration/projects/${shareProject.id}/teams`, { method: 'POST', body: JSON.stringify({ team_id: shareTeamId, role: shareRole }) }); setShareMessage('已分享給團隊。'); shareInfo.reload(); reload(); }
+    catch (e) { setShareError(e.message); } finally { setShareBusy(false); }
+  }
+  async function shareWithUser(event) {
+    event.preventDefault(); if (!shareProject || !shareEmail.trim() || shareBusy) return;
+    setShareBusy(true); setShareError(''); setShareMessage('');
+    try { await request(`/collaboration/projects/${shareProject.id}/users`, { method: 'POST', body: JSON.stringify({ email: shareEmail.trim(), role: shareRole }) }); setShareEmail(''); setShareMessage('已分享給使用者。'); shareInfo.reload(); reload(); }
+    catch (e) { setShareError(e.message); } finally { setShareBusy(false); }
+  }
+  async function removeShare(kind, id) {
+    if (!shareProject || shareBusy) return;
+    setShareBusy(true); setShareError('');
+    try { await request(`/collaboration/projects/${shareProject.id}/${kind}/${encodeURIComponent(id)}`, { method: 'DELETE' }); setShareMessage('已撤銷分享。'); shareInfo.reload(); reload(); }
+    catch (e) { setShareError(e.message); } finally { setShareBusy(false); }
+  }
+  async function changeSharedUserRole(member, role) {
+    setShareBusy(true); setShareError('');
+    try { await request(`/collaboration/projects/${shareProject.id}/users/${encodeURIComponent(member.user_id)}`, { method: 'PATCH', body: JSON.stringify({ role }) }); shareInfo.reload(); }
+    catch (e) { setShareError(e.message); } finally { setShareBusy(false); }
+  }
+  async function changeSharedTeamRole(team, role) {
+    setShareBusy(true); setShareError('');
+    try { await request(`/collaboration/projects/${shareProject.id}/teams/${encodeURIComponent(team.team_id)}`, { method: 'PATCH', body: JSON.stringify({ role }) }); shareInfo.reload(); reload(); }
+    catch (e) { setShareError(e.message); } finally { setShareBusy(false); }
+  }
+  const projects = (data?.projects || []).filter((project) => (scope === 'personal' ? project.project_scope === 'personal' : project.project_scope !== 'personal') && `${project.name} ${project.description || ''}`.toLowerCase().includes(search.toLowerCase()));
   return <main className="page">
     <PageHeader eyebrow="Workspace" title="知識專案" description="依你的資料與使用情境建立專案，連接來源、定義關係，再開始探索。" actions={<Link className="button" to="/guide">查看使用教學</Link>} />
     <form className="card" onSubmit={create}>
@@ -70,15 +129,21 @@ export default function ProjectsPage() {
       </div><div className="actions" style={{ marginTop: 16 }}><button className="primary" disabled={creating || !name.trim()}>{creating ? '建立中…' : '建立並進入專案'}</button><small>以空白模型開始，之後可套用範本。</small></div>
       <Notice error={failure} />
     </form>
-    <div className="row-between project-list-toolbar" style={{ marginTop: 28 }}><h2>我的專案 <small>({data?.projects?.length ?? 0})</small></h2><label className="project-list-search"><span className="visually-hidden">搜尋專案</span><input type="search" placeholder="搜尋名稱或說明" value={search} onChange={(event) => setSearch(event.target.value)} /></label></div>
+    <div className="row-between project-list-toolbar" style={{ marginTop: 28 }}><div><h2>專案</h2><div className="project-scope-tabs" role="group" aria-label="專案範圍"><button type="button" aria-pressed={scope === 'personal'} className={scope === 'personal' ? 'active' : ''} onClick={() => setScope('personal')}>個人 <span>{(data?.projects || []).filter((item) => item.project_scope === 'personal').length}</span></button><button type="button" aria-pressed={scope === 'team'} className={scope === 'team' ? 'active' : ''} onClick={() => setScope('team')}>團隊 <span>{(data?.projects || []).filter((item) => item.project_scope !== 'personal').length}</span></button></div></div><label className="project-list-search"><span className="visually-hidden">搜尋專案</span><input type="search" placeholder="搜尋名稱或說明" value={search} onChange={(event) => setSearch(event.target.value)} /></label></div>
     <Notice error={error} onRetry={reload} />
     {loading ? <Loading /> : !error && (projects.length ? <div className="card-grid project-grid">{projects.map((project) => <article className="card project-card" key={project.id}>
-      <div className="project-card-heading"><div className="eyebrow">專案</div>{project.can_delete && <div className="project-actions" ref={openMenu === project.id ? menuRef : null}>
+      <div className="project-card-heading"><div className="eyebrow">{project.project_scope === 'personal' ? '個人專案' : project.access_teams?.length ? '團隊共享' : '直接分享給我'}</div><div className="project-card-tools">{project.can_manage_sharing && <button type="button" onClick={() => { setShareProject(project); setShareRole('viewer'); setShareError(''); setShareMessage(''); setShareTeamId(''); }}>共享與權限</button>}{project.can_delete && <div className="project-actions" ref={openMenu === project.id ? menuRef : null}>
         <button type="button" className="project-more-button" aria-label={`專案「${project.name}」操作`} aria-haspopup="menu" aria-expanded={openMenu === project.id} onClick={() => setOpenMenu((current) => current === project.id ? '' : project.id)}><span aria-hidden="true">⋮</span></button>
         {openMenu === project.id && <div className="project-actions-menu" role="menu"><Link role="menuitem" to={`/projects/${project.id}`} onClick={() => setOpenMenu('')}>開啟專案</Link><button type="button" role="menuitem" className="danger" onClick={() => requestDelete(project)}>刪除專案</button></div>}
-      </div>}</div><h3><Link to={`/projects/${project.id}`}>{project.name}</Link></h3><p className="muted">{project.description || '尚未填寫用途說明'}</p>
+      </div>}</div></div><h3><Link to={`/projects/${project.id}`}>{project.name}</Link></h3><p className="muted">{project.description || '尚未填寫用途說明'}</p>
+      {project.project_scope !== 'personal' && <div className="project-access-meta"><span>權限：{{ manager: '管理者', editor: '編輯者', viewer: '檢視者', member: '編輯者' }[project.access_role] || '檢視者'}</span>{project.access_teams?.map((team) => <span key={team.id}>{team.name}</span>)}</div>}
       <div className="row-between"><small>{new Date(project.created_at).toLocaleDateString()} 建立</small><Link to={`/projects/${project.id}`}>開啟專案 →</Link></div>
-    </article>)}</div> : <Empty title={search ? '沒有符合的專案' : '開始建立你的第一個專案'}>{search ? '試試其他搜尋字詞。' : '在上方填入名稱，即可建立獨立的資料工作空間。'}</Empty>)}
+    </article>)}</div> : <Empty title={search ? '沒有符合的專案' : scope === 'team' ? '目前沒有團隊共享專案' : '開始建立你的第一個專案'}>{search ? '試試其他搜尋字詞。' : scope === 'team' ? '加入團隊或接受專案分享後，會顯示在這裡。' : '在上方填入名稱，即可建立個人專案。'}</Empty>)}
+    {shareProject && <div className="dialog project-share-dialog" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !shareBusy) setShareProject(null); }}><section role="dialog" aria-modal="true" aria-labelledby="project-share-title"><div className="row-between"><div><div className="eyebrow">專案權限</div><h2 id="project-share-title">分享「{shareProject.name}」</h2></div><button type="button" aria-label="關閉分享設定" disabled={shareBusy} onClick={() => setShareProject(null)}>×</button></div><p className="muted">團隊成員只會取得這個專案的權限；加入團隊不會自動開放其他專案。</p><Notice error={shareError || shareInfo.error} onRetry={shareInfo.reload} />{shareMessage && <p role="status" className="teams-feedback">{shareMessage}</p>}
+      <form className="share-form" onSubmit={shareWithTeam}><label>分享給團隊<select required value={shareTeamId} onChange={(event) => setShareTeamId(event.target.value)}><option value="">選擇你加入的團隊</option>{shareInfo.data?.teams?.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label><label>權限<select value={shareRole} onChange={(event) => setShareRole(event.target.value)}><option value="viewer">檢視者：查看圖譜與 AI 查詢</option><option value="editor">編輯者：修改專案資料模型</option><option value="manager">管理者：管理成員與分享</option></select></label><button className="primary" disabled={shareBusy || !shareTeamId}>{shareBusy ? '儲存中…' : '分享給團隊'}</button></form>
+      <form className="share-form" onSubmit={shareWithUser}><label>直接分享給已註冊使用者<input type="email" required value={shareEmail} onChange={(event) => setShareEmail(event.target.value)} placeholder="name@example.com" /></label><label>權限<select value={shareRole} onChange={(event) => setShareRole(event.target.value)}><option value="viewer">檢視者</option><option value="editor">編輯者</option><option value="manager">管理者</option></select></label><button disabled={shareBusy || !shareEmail.trim()}>直接分享</button></form>
+      <div className="project-share-current"><h3>目前已分享</h3>{shareInfo.loading ? <Loading /> : <>{shareInfo.data?.shares?.teams?.map((team) => <div className="share-row" key={team.team_id}><span><strong>{team.name}</strong><small>團隊</small></span><div><select aria-label={`${team.name} 的專案權限`} value={team.role} onChange={(event) => changeSharedTeamRole(team, event.target.value)} disabled={shareBusy}><option value="viewer">檢視者</option><option value="editor">編輯者</option><option value="manager">管理者</option></select><button type="button" disabled={shareBusy} onClick={() => removeShare('teams', team.team_id)}>撤銷</button></div></div>)}{shareInfo.data?.shares?.users?.map((member) => <div className="share-row" key={member.user_id}><span><strong>{member.display_name}</strong><small>{member.email}</small></span><div><select aria-label={`${member.email} 的專案權限`} value={member.role === 'member' ? 'editor' : member.role} onChange={(event) => changeSharedUserRole(member, event.target.value)} disabled={shareBusy}><option value="viewer">檢視者</option><option value="editor">編輯者</option><option value="manager">管理者</option></select><button type="button" disabled={shareBusy} onClick={() => removeShare('users', member.user_id)}>撤銷</button></div></div>)}{!shareInfo.data?.shares?.teams?.length && !shareInfo.data?.shares?.users?.length && <p className="muted">目前沒有其他共享對象。</p>}</>}</div>
+      <div className="actions"><button type="button" onClick={() => setShareProject(null)}>完成</button></div></section></div>}
     {deleteTarget && <div className="dialog project-delete-dialog" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !deleting) setDeleteTarget(null); }}>
       <section role="dialog" aria-modal="true" aria-labelledby="project-delete-title" aria-describedby="project-delete-description" onKeyDown={(event) => { if (event.key === 'Escape' && !deleting) setDeleteTarget(null); }}>
         <div className="row-between"><div><div className="eyebrow">永久刪除</div><h2 id="project-delete-title">刪除「{deleteTarget.name}」？</h2></div><button type="button" aria-label="關閉刪除確認" disabled={deleting} onClick={() => setDeleteTarget(null)}>×</button></div>

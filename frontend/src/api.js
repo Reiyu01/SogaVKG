@@ -10,7 +10,8 @@ export function formatApiError(body, status, contentType = '') {
   if (typeof detail === 'string') return detail;
   if (Array.isArray(detail)) return detail.map((item) => item.msg).filter(Boolean).join('；') || `請求失敗（HTTP ${status}）。`;
   if (detail && typeof detail === 'object') {
-    const parts = [detail.message, detail.action ? `建議：${detail.action}` : '', detail.code ? `錯誤代碼：${detail.code}` : '', detail.error_id ? `參考編號：${detail.error_id}` : ''].filter(Boolean);
+    const sourceStatus = detail.http_status && Number(detail.http_status) !== status ? `來源狀態 HTTP ${detail.http_status}` : `HTTP ${status}`;
+    const parts = [detail.message || `請求失敗（${sourceStatus}）`, detail.action ? `處理方式：${detail.action}` : '', detail.code ? `錯誤代碼：${detail.code}` : '', detail.error_id ? `參考編號：${detail.error_id}` : ''].filter(Boolean);
     if (parts.length) return parts.join(' ');
   }
   if (body === null) return `API 回應不是有效 JSON（HTTP ${status}，Content-Type: ${contentType || '未提供'}）。請確認 API 路由與代理設定。`;

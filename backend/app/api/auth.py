@@ -79,6 +79,7 @@ class Credentials(BaseModel):
     email: str = Field(min_length=5, max_length=254)
     password: str = Field(min_length=12, max_length=256)
     display_name: str = Field(default="", max_length=100)
+    invitation_token: str | None = Field(default=None, max_length=200)
 
 
 class UserUpdate(BaseModel):
@@ -88,7 +89,7 @@ class UserUpdate(BaseModel):
 
 class ProjectMemberRequest(BaseModel):
     email: str = Field(min_length=5, max_length=254)
-    role: str = Field(default="member", pattern="^(owner|member|editor)$")
+    role: str = Field(default="member", pattern="^(owner|manager|member|editor|viewer)$")
 
 
 class PasswordReset(BaseModel):
@@ -120,14 +121,23 @@ def me(request: Request):
 
 @router.post("/register")
 def register(request: Credentials):
-    if os.getenv("SOGAVKG_ALLOW_REGISTRATION", "false").lower() != "true":
-        raise HTTPException(403, "目前未開放自行註冊，請聯絡管理者")
     email = request.email.strip().lower()
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
         raise HTTPException(400, "請輸入有效的電子郵件")
+    invitation = None
+    if request.invitation_token:
+        invitation = state.get_team_invitation(_token_hash(request.invitation_token))
+        if not invitation or invitation["status"] != "pending" or invitation["expires_at"] <= _now().isoformat():
+            raise HTTPException(410, "團隊邀請不存在、已使用或已過期")
+        if invitation["email"].lower() != email:
+            raise HTTPException(403, "註冊電子郵件必須與收到邀請的地址相同")
+    elif os.getenv("SOGAVKG_ALLOW_REGISTRATION", "false").lower() != "true":
+        raise HTTPException(403, "目前未開放自行註冊；請使用團隊邀請連結建立帳號")
     user = state.create_user({"id": str(uuid.uuid4()), "email": email, "display_name": request.display_name.strip() or email.split("@", 1)[0], "password_hash": _password_hash(request.password), "role": "user", "created_at": _now().isoformat()})
     if user is None:
         raise HTTPException(409, "此電子郵件已註冊")
+    if invitation and not state.accept_team_invitation(invitation["id"], user["id"], _now().isoformat()):
+        raise HTTPException(410, "邀請已被使用或已過期，請請求新的邀請")
     return _issue_session(user)
 
 
@@ -206,8 +216,8 @@ def _require_project_user(request: Request, project_id: str) -> dict:
         raise HTTPException(401, "請先登入")
     if not state.get_project(project_id):
         raise HTTPException(404, "專案不存在")
-    if user["role"] != "admin" and not state.project_access(project_id, user["id"]):
-        raise HTTPException(403, "只有專案成員可以管理此專案的 API Key")
+    if user["role"] != "admin" and not state.project_role_allows(project_id, user["id"], "manager"):
+        raise HTTPException(403, "只有專案管理者可以管理此專案的 API Key")
     return user
 
 
@@ -234,14 +244,14 @@ def create_project_api_key(project_id: str, body: APIKeyRequest, request: Reques
 
 @router.get("/projects/{project_id}/api-keys")
 def list_project_api_keys(project_id: str, request: Request):
-    user = _require_project_user(request, project_id)
-    return {"api_keys": state.list_api_keys(project_id, user["id"])}
+    _require_project_user(request, project_id)
+    return {"api_keys": state.list_api_keys(project_id)}
 
 
 @router.delete("/projects/{project_id}/api-keys/{key_id}")
 def revoke_project_api_key(project_id: str, key_id: str, request: Request):
-    user = _require_project_user(request, project_id)
-    if not state.revoke_api_key(key_id, project_id, user["id"], _now().isoformat()):
+    _require_project_user(request, project_id)
+    if not state.revoke_api_key(key_id, project_id, None, _now().isoformat()):
         raise HTTPException(404, "API Key 不存在或已撤銷")
     return {"status": "revoked", "id": key_id}
 
@@ -262,6 +272,8 @@ def authenticate_project_api_key(request: Request, project_id: str, scope: str) 
         raise HTTPException(401, "API Key 所屬帳號已停用")
     if user["role"] != "admin" and not state.project_access(project_id, user["id"]):
         raise HTTPException(403, "API Key 所屬帳號已不再是此專案成員")
+    if scope == "ingestion:write" and user["role"] != "admin" and not state.project_role_allows(project_id, user["id"], "editor"):
+        raise HTTPException(403, "API Key 所屬帳號沒有編輯此專案的權限")
     if scope not in key["scopes"]:
         raise HTTPException(403, "API Key 缺少此操作所需權限")
     if not state.consume_api_key_request(key["id"], int(now.timestamp() // 60), limit=30):
@@ -274,7 +286,7 @@ async def auth_scope_middleware(request: Request, call_next):
     path = request.url.path
     external_query_route = re.fullmatch(r"/api/v1/projects/[^/]+/query", path) is not None
     external_ingestion_route = re.fullmatch(r"/api/v1/projects/[^/]+/auto-build", path) is not None
-    if request.method == "OPTIONS" or path in {"/health", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc", "/integrations/google/callback"} or path.startswith("/automation/webhooks/") or path.startswith("/auth/") or path == "/notifications" or path.startswith("/notifications/") or external_query_route or external_ingestion_route:
+    if request.method == "OPTIONS" or path in {"/health", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc", "/integrations/google/callback"} or path.startswith("/automation/webhooks/") or path.startswith("/auth/") or path == "/teams" or path.startswith("/teams/") or path.startswith("/collaboration/") or path == "/notifications" or path.startswith("/notifications/") or external_query_route or external_ingestion_route:
         return await call_next(request)
     user = current_user(request)
     if not user:
@@ -307,7 +319,27 @@ async def auth_scope_middleware(request: Request, call_next):
         source = state.get_source(source_match.group(1))
         project_id = source.get("project_id") if source else None
     if project_id:
-        if not state.project_access(project_id, user["id"]):
+        project_role = state.project_role(project_id, user["id"])
+        required_role = "viewer"
+        if path == f"/builder/projects/{project_id}" and request.method == "DELETE":
+            required_role = "owner"
+        elif path == f"/builder/projects/{project_id}/overview" and request.method == "GET":
+            required_role = "viewer"
+        elif path in {"/query/ask", "/query/ask/stream"} and request.method == "POST":
+            required_role = "viewer"
+        elif path.endswith("/audit-events"):
+            required_role = "manager"
+        elif project_role == "viewer" and not path.startswith("/query/"):
+            return JSONResponse({"detail": "檢視者只能查看專案圖譜與使用 AI 查詢；此 API 需要編輯者權限"}, status_code=403)
+        elif path.startswith("/builder/sources"):
+            required_role = "editor"
+        elif path.startswith("/auth/projects/") and path.endswith("/api-keys"):
+            required_role = "manager"
+        elif path.startswith("/builder/"):
+            required_role = "editor"
+        elif request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+            required_role = "editor"
+        if not state.project_role_allows(project_id, user["id"], required_role):
             return JSONResponse({"detail": "無權存取此專案"}, status_code=403)
     elif path not in {"/builder/templates", "/builder/health", "/builder/source/http-json/openapi-preview"}:
         return JSONResponse({"detail": "此操作需要指定可存取的專案；舊版全域操作僅限管理者"}, status_code=403)

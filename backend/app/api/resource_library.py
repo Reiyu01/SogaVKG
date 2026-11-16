@@ -62,8 +62,8 @@ def _user(request: Request) -> dict:
     return user
 
 
-def _can_project(user: dict, project_id: str) -> bool:
-    return user.get("role") == "admin" or state.project_access(project_id, user["id"])
+def _can_project(user: dict, project_id: str, minimum_role: str = "viewer") -> bool:
+    return user.get("role") == "admin" or state.project_role_allows(project_id, user["id"], minimum_role)
 
 
 def _safe_config(config: dict) -> dict:
@@ -500,14 +500,14 @@ def save_project_resource(body: SaveProjectPackage, request: Request):
     project = state.get_project(body.project_id)
     if not project:
         raise HTTPException(404, "Project not found")
-    if not _can_project(user, body.project_id):
-        raise HTTPException(403, "沒有此專案的存取權")
+    if not _can_project(user, body.project_id, "editor"):
+        raise HTTPException(403, "需要專案編輯者權限才能保存專案資源")
     if body.visibility_scope == "project":
         scope_project = body.visibility_project_id or body.project_id
         if not state.get_project(scope_project):
             raise HTTPException(404, "可見範圍專案不存在")
-        if not _can_project(user, scope_project):
-            raise HTTPException(403, "你無權將資源分享至所選專案")
+        if not _can_project(user, scope_project, "manager"):
+            raise HTTPException(403, "需要目標專案管理者權限才能將資源分享至該專案")
     else:
         scope_project = None
 
@@ -590,8 +590,8 @@ def apply_resource(resource_id: str, project_id: str, request: Request, replace_
     resource = _visible_resource(user, resource_id)
     if not state.get_project(project_id):
         raise HTTPException(404, "Project not found")
-    if not _can_project(user, project_id):
-        raise HTTPException(403, "沒有此專案的存取權")
+    if not _can_project(user, project_id, "editor"):
+        raise HTTPException(403, "需要專案編輯者權限才能套用資源")
     package = resource["package"]
     target_sources = state.list_sources(project_id)
     by_ref = {item["key"]: item for item in package.get("sources", [])}

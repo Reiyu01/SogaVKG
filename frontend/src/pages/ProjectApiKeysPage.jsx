@@ -7,8 +7,9 @@ import { apiUrl } from '../config';
 export default function ProjectApiKeysPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const projects = useResource('/builder/projects');
+  const manageableProjects = (projects.data?.projects || []).filter((item) => item.can_manage_sharing || ['owner', 'manager'].includes(item.access_role));
   const requestedProjectId = searchParams.get('project_id');
-  const project = (projects.data?.projects || []).find((item) => item.id === requestedProjectId) || projects.data?.projects?.[0];
+  const project = manageableProjects.find((item) => item.id === requestedProjectId) || manageableProjects[0];
   const projectId = project?.id || '';
   const resource = useResource(projectId ? `/auth/projects/${encodeURIComponent(projectId)}/api-keys` : '/auth/me');
   const sourceProfiles = useResource(projectId ? `/builder/sources?project_id=${encodeURIComponent(projectId)}` : '/auth/me');
@@ -63,11 +64,11 @@ export default function ProjectApiKeysPage() {
       <label>選擇專案<select aria-label="選擇 API Key 專案" disabled={projects.loading || !projectId} value={projectId} onChange={(event) => { setRevealedKey(''); setNotice(''); setError(''); setSearchParams({ project_id: event.target.value }); }}>
         {projects.loading && <option value="">載入專案中…</option>}
         {!projects.loading && !projectId && <option value="">目前沒有可管理的專案</option>}
-        {(projects.data?.projects || []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+        {manageableProjects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select></label>
       {project && <small className="muted" style={{ display: 'block', marginTop: 8 }}>Key 僅能存取「{project.name}」，不能跨專案使用。</small>}
     </section>
-    {!projects.loading && !projectId ? <Empty title="沒有可管理的專案">加入專案後，才能建立專案限定的 API Key。</Empty> : <>
+    {!projects.loading && !projectId ? <Empty title="沒有可管理的專案">只有專案擁有者、管理者或系統管理員可以建立與撤銷 API Key。</Empty> : <>
     <section className="card">
       <h2>建立 API Key</h2>
       <p className="muted">每把 Key 只對目前專案有效，每分鐘最多呼叫 30 次。只勾選此整合需要的權限。</p>
@@ -93,8 +94,8 @@ export default function ProjectApiKeysPage() {
 
     <section className="card" style={{ marginTop: 20 }}>
       <div className="row-between"><h2>API Keys</h2><Badge>{resource.data?.api_keys?.length || 0} 把</Badge></div>
-      {resource.loading ? <Loading /> : resource.data?.api_keys?.length ? <div className="table-scroll"><table><thead><tr><th>用途</th><th>Key 前綴</th><th>權限</th><th>到期時間</th><th>上次使用</th><th>狀態</th><th>操作</th></tr></thead><tbody>
-        {resource.data.api_keys.map((key) => <tr key={key.id}><td>{key.name}</td><td><code>{key.token_prefix}…</code></td><td>{key.scopes.join(', ')}</td><td>{new Date(key.expires_at).toLocaleString()}</td><td>{key.last_used_at ? new Date(key.last_used_at).toLocaleString() : '尚未使用'}</td><td><Badge tone={key.revoked_at || new Date(key.expires_at) <= new Date() ? 'warning' : 'good'}>{key.revoked_at ? '已撤銷' : new Date(key.expires_at) <= new Date() ? '已過期' : '有效'}</Badge></td><td>{!key.revoked_at && new Date(key.expires_at) > new Date() && <button className="danger" disabled={busy} onClick={() => revoke(key)}>撤銷</button>}</td></tr>)}
+      {resource.loading ? <Loading /> : resource.data?.api_keys?.length ? <div className="table-scroll"><table><thead><tr><th>用途</th><th>建立者</th><th>Key 前綴</th><th>權限</th><th>到期時間</th><th>上次使用</th><th>狀態</th><th>操作</th></tr></thead><tbody>
+        {resource.data.api_keys.map((key) => <tr key={key.id}><td>{key.name}</td><td>{key.created_by_email || '帳號已停用或不存在'}</td><td><code>{key.token_prefix}…</code></td><td>{key.scopes.join(', ')}</td><td>{new Date(key.expires_at).toLocaleString()}</td><td>{key.last_used_at ? new Date(key.last_used_at).toLocaleString() : '尚未使用'}</td><td><Badge tone={key.revoked_at || new Date(key.expires_at) <= new Date() ? 'warning' : 'good'}>{key.revoked_at ? '已撤銷' : new Date(key.expires_at) <= new Date() ? '已過期' : '有效'}</Badge></td><td>{!key.revoked_at && new Date(key.expires_at) > new Date() && <button className="danger" disabled={busy} onClick={() => revoke(key)}>撤銷</button>}</td></tr>)}
       </tbody></table></div> : <Empty title="尚未建立 API Key">建立後，外部系統可依授權範圍呼叫此專案的 AI 查詢或自動建置 API。</Empty>}
     </section>
 

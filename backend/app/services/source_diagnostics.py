@@ -69,6 +69,12 @@ def _credential_setup(error: Exception) -> SourceDiagnostic | None:
         return SourceDiagnostic("CREDENTIAL_DECRYPTION_FAILED", "已保存的來源憑證無法解密。", "請確認伺服器仍使用保存憑證時的同一把加密金鑰；若金鑰已遺失，請重新設定來源憑證。", http_status=503)
     if "沒有已保存的連線憑證" in message or "no saved password" in message or "no saved credential" in message:
         return SourceDiagnostic("SOURCE_CREDENTIAL_MISSING", "此資料來源尚未保存連線憑證。", "請在來源設定中輸入密碼或上傳憑證後，再重新檢查。")
+    if "service account json 尚未設定" in message or "未能從已保存憑證讀取" in message:
+        return SourceDiagnostic("SOURCE_CREDENTIAL_MISSING", "此 Google 試算表來源沒有可讀取的 Service Account 憑證。", "請重新上傳 Service Account JSON 並儲存來源；若使用共用憑證，請確認所選來源已保存憑證。")
+    if "credential_ref" in message and ("環境變數未設定" in message or "environment variable is not set" in message):
+        return SourceDiagnostic("SOURCE_CREDENTIAL_REFERENCE_INVALID", "Google 憑證參照指向的後端環境變數不存在或未設定。", "請確認 credential_ref 填的是後端環境變數名稱，且後端已載入該變數。")
+    if "credential_ref" in message and "does not contain valid json" in message:
+        return SourceDiagnostic("SOURCE_CREDENTIAL_REFERENCE_INVALID", "credential_ref 指向的環境變數內容不是有效的 Service Account JSON。", "請確認環境變數值是完整的 Service Account JSON；若直接上傳 JSON，請清空 credential_ref。")
     if "credential_ref" in message and ("environment" in message or "環境變數" in message):
         return SourceDiagnostic("SOURCE_CREDENTIAL_REFERENCE_INVALID", "來源憑證參照未解析到有效的後端環境變數。", "請確認 credential_ref 是後端環境變數名稱，且該變數已設定。")
     return None

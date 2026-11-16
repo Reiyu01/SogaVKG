@@ -115,8 +115,10 @@ class GoogleSheetsSourceAdapter(SourceAdapter):
                     service_account = json.loads(encoded_credentials)
                 except json.JSONDecodeError as error:
                     raise ValueError("Google Sheets credential_ref does not contain valid JSON") from error
+            else:
+                raise ValueError("Google Sheets credential_ref 指向的後端環境變數未設定。")
         if not isinstance(service_account, dict):
-            raise ValueError("請在資料來源設定 Service Account JSON 憑證，或設定有效的 credential_ref 環境變數。")
+            raise ValueError("Google Service Account JSON 尚未設定或未能從已保存憑證讀取。")
         credentials = Credentials.from_service_account_info(
             service_account,
             scopes=[

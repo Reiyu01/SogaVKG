@@ -10,6 +10,8 @@ export default defineConfig({
   server: {
     proxy: {
       '/auth': 'http://127.0.0.1:8000',
+      '/teams': 'http://127.0.0.1:8000',
+      '/collaboration': 'http://127.0.0.1:8000',
       '/builder': 'http://127.0.0.1:8000',
       '/query': 'http://127.0.0.1:8000',
       '/api/v1': 'http://127.0.0.1:8000',

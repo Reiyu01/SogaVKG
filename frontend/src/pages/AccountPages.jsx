@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { request, useResource } from '../api';
 import { useAuth } from '../auth';
 import { Loading, Notice, PageHeader } from '../ui';
@@ -7,16 +7,23 @@ import { Loading, Notice, PageHeader } from '../ui';
 export function LoginPage() {
   const { login } = useAuth();
   const navigate = useNavigate();
-  const [registering, setRegistering] = useState(false);
+  const location = useLocation();
+  const invitationToken = new URLSearchParams(location.search).get('invite_token') || '';
+  const [registering, setRegistering] = useState(Boolean(invitationToken));
   const [email, setEmail] = useState(''); const [name, setName] = useState(''); const [password, setPassword] = useState('');
   const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
   async function submit(event) {
     event.preventDefault(); setError(''); setBusy(true);
-    try { await login({ email, password, display_name: name }, registering); navigate('/projects', { replace: true }); }
+    try {
+      await login({ email, password, display_name: name, ...(registering && invitationToken ? { invitation_token: invitationToken } : {}) }, registering);
+      if (invitationToken && registering) navigate('/teams?invite_accepted=1', { replace: true });
+      else if (invitationToken) navigate(`/teams?invite_token=${encodeURIComponent(invitationToken)}`, { replace: true });
+      else navigate('/projects', { replace: true });
+    }
     catch (e) { setError(e.message); } finally { setBusy(false); }
   }
   return <main className="page" style={{ maxWidth: 560, margin: '8vh auto', width: '100%' }}>
-    <PageHeader eyebrow="SogaVKG" title={registering ? '建立使用者帳號' : '登入工作空間'} description="專案與資料會保存在系統管理者部署的伺服器上。" />
+    <PageHeader eyebrow="SogaVKG" title={registering ? '建立使用者帳號' : '登入工作空間'} description={invitationToken ? '你收到團隊邀請。請使用受邀的電子郵件登入，或建立該電子郵件的帳號。' : '專案與資料會保存在系統管理者部署的伺服器上。'} />
     <form className="card auth-form" onSubmit={submit}>
       {registering && <label>顯示名稱<input required maxLength={100} value={name} onChange={(e) => setName(e.target.value)} /></label>}
       <label>電子郵件<input required type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
