@@ -1015,7 +1015,7 @@ def data_import_preflight(project_id: str, body: DataPreflightRequest):
         raise source_error_http_exception(source["source_type"], error, prefix=f"讀取資料表「{body.table}」失敗") from error
     try:
         candidates = _relation_candidates_for_project(project_id, body.source_id, body.table, adapter)
-        suggestions, model_used = propose_import_plan(profile, candidates, body.include_samples, _project_mapping_context(project_id))
+        suggestions, model_used = propose_import_plan(profile, candidates, body.include_samples, _project_mapping_context(project_id), adapter=adapter)
         public_profile = {key: value for key, value in profile.items() if not key.startswith("_")}
         default_transforms = [
             {"operation": item["operation"], "column": item["column"]}
@@ -1040,6 +1040,7 @@ def data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest
     profiles: list[dict[str, Any]] = []
     result_sources: dict[str, dict[str, Any]] = {}
     adapters_by_source: dict[str, Any] = {}
+    adapters_by_ref: dict[str, Any] = {}
     active_source_type = "unknown"
     try:
         for item in body.tables:
@@ -1077,6 +1078,7 @@ def data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest
             ref = f"{item.kind}:{identifier}:{item.table}"
             profile.update({"ref": ref, "source_id": identifier, "source_name": source_info.get("name"), "kind": item.kind})
             profiles.append(profile)
+            adapters_by_ref[ref] = adapter
             result_sources[ref] = {"kind": item.kind, "id": identifier, "name": source_info.get("name"), "source_type": source_info.get("source_type"), "table": item.table}
             adapters_by_source[identifier] = adapter
 
@@ -1139,7 +1141,7 @@ def data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest
                 current["label"] = None
         targets.extend(mapping_targets.values())
         candidates_by_ref = relation_candidates_for_batch(profiles, targets)
-        suggestions_by_ref, model_used = propose_import_batch_plans(profiles, candidates_by_ref, body.include_samples, mappings)
+        suggestions_by_ref, model_used = propose_import_batch_plans(profiles, candidates_by_ref, body.include_samples, mappings, adapters_by_ref=adapters_by_ref)
         results = []
         for profile in profiles:
             ref = profile["ref"]
@@ -1739,7 +1741,7 @@ def uploaded_data_preflight(project_id: str, upload_id: str, body: UploadedPrefl
     try:
         profile = profile_table(adapter, body.table)
         candidates = _relation_candidates_for_project(project_id, upload_id, body.table, adapter, uploaded=True)
-        suggestions, model_used = propose_import_plan(profile, candidates, body.include_samples, _project_mapping_context(project_id))
+        suggestions, model_used = propose_import_plan(profile, candidates, body.include_samples, _project_mapping_context(project_id), adapter=adapter)
         public_profile = {key: value for key, value in profile.items() if not key.startswith("_")}
         defaults = [{"operation": item["operation"], "column": item["column"]} for item in suggestions.get("cleanup_suggestions", []) if item.get("apply_by_default") is True]
         return {"project_id": project_id, "upload": {"id": metadata["id"], "name": metadata["name"]}, "profile": public_profile,

@@ -214,6 +214,11 @@ class UploadedTableAdapter:
             raise ValueError(f"Unknown uploaded column: {column}")
         return set(self._transformed_frame(table)[column].dropna().tolist())
 
+    def column_values(self, table: str, column: str) -> list[Any]:
+        if column not in self.table_columns(table):
+            raise ValueError(f"Unknown uploaded column: {column}")
+        return self._transformed_frame(table)[column].tolist()
+
     def find_rows(self, table: str, column: str | None = None, value: Any = None, limit: int = 300) -> list[dict[str, Any]]:
         frame = self._transformed_frame(table)
         if column is not None:
@@ -221,10 +226,15 @@ class UploadedTableAdapter:
         return self._records(frame.head(limit))
 
     def duplicate_keys(self, table: str, primary_key: str) -> dict[str, Any]:
-        series = self._transformed_frame(table)[primary_key].dropna()
+        if primary_key not in self.table_columns(table):
+            raise ValueError(f"Unknown uploaded primary key column: {primary_key}")
+        values = self.column_values(table, primary_key)
+        series = pd.Series([value for value in values if value is not None and str(value).strip()])
         counts = series.value_counts()
         duplicates = counts[counts > 1]
         return {
+            "total_rows": len(values),
+            "missing_key_rows": sum(value is None or not str(value).strip() for value in values),
             "duplicate_key_count": int(len(duplicates)),
             "duplicate_row_count": int((duplicates - 1).sum()),
             "samples": [{"primary_key": str(key), "occurrences": int(count)} for key, count in duplicates.head(20).items()],

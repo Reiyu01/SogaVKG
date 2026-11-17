@@ -353,10 +353,13 @@ export default function DataImportPage() {
         // confirmations from the old sample into the newly generated plan.
         setConfirmedRelations({});
         setAnalysis(nextResult);
-        setSourceVerified(true);
-        setVerifiedBatchRefs((current) => [...current.filter((ref) => ref !== analysis.ref && ref !== freshRef), freshRef]);
+        const primaryKeyConfirmed = freshResult.suggestions?.primary_key?.action === 'keep_existing';
+        setSourceVerified(primaryKeyConfirmed);
+        setVerifiedBatchRefs((current) => [...current.filter((ref) => ref !== analysis.ref && ref !== freshRef), ...(primaryKeyConfirmed ? [freshRef] : [])]);
         setBatchUsedAi(Boolean(refreshed.model_used));
-        setVerificationMessage(`已重新讀取並預覽「${analysisTable}」；欄位「${keyColumn}」存在，右側預覽已更新。`);
+        setVerificationMessage(primaryKeyConfirmed
+          ? `已重新讀取並檢查「${analysisTable}」；「${freshResult.suggestions.primary_key.column}」通過完整性檢查，右側預覽已更新。`
+          : `已重新讀取「${analysisTable}」，但主鍵尚未通過完整檢查；請依最新建議處理後再確認。`);
       } else {
         setVerificationMessage(`目前讀取到的「${analysisTable}」仍沒有「${keyColumn}」欄位。請確認修改並重新匯入／同步後再檢查。`);
       }
@@ -724,7 +727,7 @@ export default function DataImportPage() {
       <div className="data-import-preview-heading"><div><h2>修改前後預覽</h2><p>左側是目前資料，右側是套用建議後的預覽。</p></div></div>
       <div className="data-import-preview-grid"><PreviewTable title="修改前" rows={analysis.preview.original_rows} /><PreviewTable title="修改後" rows={analysis.preview.rows} originalRows={analysis.preview.original_rows} highlightChanges illustrativeColumns={analysis.preview.illustrative_columns} /></div>
       {suggestions?.primary_key?.generate_platform_id && <p className="data-import-footnote">新增欄位中的 UUID 是預覽示意值；正式修改時，請在來源表為每筆資料產生並保存唯一值。這裡不會寫入或修改來源。</p>}
-      {!workspaceMode && batchResults.length === 1 && <div className="data-import-next"><div><strong>{sourceVerified ? '來源主鍵已確認' : '先修改來源再繼續'}</strong><span>{suggestions?.primary_key?.action === 'keep_existing' ? `將沿用「${keyColumn}」作為主鍵，可直接前往 Mapping。` : analysis.source_snapshot?.mode === 'upload' ? `請先重新上傳修改後的檔案（目前建議欄位：${keyColumn}），再檢查新檔案。` : `在來源新增「${keyColumn}」並填入穩定值後，重新讀取來源欄位。`}</span>{verificationMessage && <span role="status">{verificationMessage}</span>}</div><div className="actions"><button disabled={busy || registering} onClick={verifyUpdatedSource}>{busy ? '讀取中…' : '重新讀取並確認欄位'}</button><button className="primary" disabled={!sourceVerified || registering || busy} onClick={continueToMapping}>{registering ? '準備來源…' : '前往 Mapping 建置'}</button></div></div>}
+      {!workspaceMode && batchResults.length === 1 && <div className="data-import-next"><div><strong>{sourceVerified ? '來源主鍵已確認' : suggestions?.primary_key?.action === 'review' ? '需要重新檢查主鍵' : '先修改來源再繼續'}</strong><span>{suggestions?.primary_key?.action === 'keep_existing' ? `將沿用「${keyColumn}」作為主鍵，可直接前往 Mapping。` : suggestions?.primary_key?.action === 'review' ? `系統尚未完成「${keyColumn}」的完整資料檢查，請重新讀取並分析後再確認。` : analysis.source_snapshot?.mode === 'upload' ? `請先重新上傳修改後的檔案（目前建議欄位：${keyColumn}），再檢查新檔案。` : `在來源新增「${keyColumn}」並填入穩定值後，重新讀取來源欄位。`}</span>{verificationMessage && <span role="status">{verificationMessage}</span>}</div><div className="actions"><button disabled={busy || registering} onClick={verifyUpdatedSource}>{busy ? '讀取中…' : '重新讀取並確認欄位'}</button><button className="primary" disabled={!sourceVerified || registering || busy} onClick={continueToMapping}>{registering ? '準備來源…' : '前往 Mapping 建置'}</button></div></div>}
       {workspaceMode ? <div className="data-import-next data-import-batch-next"><div><strong>保存通用資源</strong><span>批次資料表、Mapping 草稿和來源檔案會保存到資源庫；不會寫回原始檔。</span><small>已確認 {verifiedBatchRefs.filter((ref) => batchResults.some((item) => item.ref === ref)).length} / {batchResults.length} 張</small></div><button className="primary" disabled={registering || busy || batchResults.some((item) => !verifiedBatchRefs.includes(item.ref))} onClick={saveBatchToWorkspace}>{registering ? '保存中…' : `保存 ${batchResults.length} 張表至資源庫`}</button></div> : batchResults.length > 1 && <div className="data-import-next data-import-batch-next"><div><strong>批次 Mapping</strong><span>將 {batchResults.length} 張已確認的資料表一起帶入建置頁，保留各自來源，並可設定跨表關係。</span><small>已確認 {verifiedBatchRefs.filter((ref) => batchResults.some((item) => item.ref === ref)).length} / {batchResults.length} 張</small></div><button className="primary" disabled={registering || busy || batchResults.some((item) => !verifiedBatchRefs.includes(item.ref))} onClick={continueBatchToMapping}>{registering ? '準備批次來源…' : '批次帶入 Mapping'}</button></div>}
     </section>}
   </main>;

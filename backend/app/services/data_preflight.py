@@ -118,33 +118,18 @@ def profile_table(adapter, table: str) -> dict[str, Any]:
             key_reason = f"來源宣告的主鍵「{candidate}」有重複值或樣本空值，需先檢查來源資料。"
     elif len(declared_keys) > 1:
         key_reason = f"來源宣告了複合主鍵（{', '.join(declared_keys)}）；目前 Mapping 使用單一識別欄位，建議新增專屬 ID。"
-    if usable_key is None and not declared_keys and getattr(adapter, "source_type", "") in {"google_sheets", "uploaded_file", "prepared_dataset", "http_json"}:
-        # Spreadsheets and uploaded files have no database PK metadata. Recognize
-        # an existing stable ID column only when its values are unique across
-        # the complete table, rather than trusting a small sample.
-        id_like = [column["name"] for column in columns if re.search(r"(^id$|(?:^|[_\s-])id$|uuid|record[_\s-]?id)", column["name"], re.IGNORECASE)]
-        for candidate in id_like:
-            try:
-                duplicates = adapter.duplicate_keys(table, candidate)
-                complete_count = total_rows or duplicates.get("total_rows")
-                if getattr(adapter, "source_type", "") == "http_json":
-                    values = None
-                else:
-                    values = adapter.values(table, candidate)
-            except Exception:
-                continue
-            values_complete = values is None or complete_count and len(values) == complete_count
-            if complete_count and values_complete and not duplicates.get("missing_key_rows") and not duplicates.get("duplicate_key_count"):
-                usable_key = candidate
-                total_rows = complete_count
-                key_reason = f"「{candidate}」在完整資料表中每列都有不同值，建議沿用並在 Mapping 設為主鍵。"
-                break
+    if usable_key is None and not declared_keys and getattr(adapter, "source_type", "") in {"google_sheets", "uploaded_file", "prepared_dataset", "http_json", "postgresql", "sqlite"}:
+        # Do not decide that a source lacks a key from column-name heuristics.
+        # The model proposes a semantic candidate from the complete schema and
+        # sample profile; the caller then verifies that candidate against the
+        # full column before accepting it.
+        key_reason = "來源沒有宣告主鍵；請依欄位名稱與樣本提出候選，再由系統檢查完整欄位。"
     primary_key_assessment = {
-        "status": "usable" if usable_key else "needs_new_key",
+        "status": "usable" if usable_key else "candidate_selection_required" if not declared_keys else "needs_new_key",
         "column": usable_key,
         "declared_columns": declared_keys,
         "reason": key_reason,
-        "check_scope": "full" if usable_key and not declared_keys else "schema_and_sample",
+        "check_scope": "full" if usable_key and not declared_keys else "awaiting_candidate" if not declared_keys else "schema_and_sample",
     }
     sampled = total_rows is None or total_rows > len(rows)
     return {
@@ -303,6 +288,20 @@ def relation_candidates_for_batch(profiles: list[dict[str, Any]], targets: list[
     return results
 
 
+def _suggested_identity_name(profile: dict[str, Any]) -> str:
+    entity_hint = "".join(part[:1].upper() + part[1:] for part in re.findall(r"[A-Za-z0-9]+", str(profile.get("table", "Record"))) or ["Record"])
+    identity_prefix = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", entity_hint).casefold() if entity_hint != "Record" else "record"
+    if identity_prefix.endswith("ies"):
+        identity_prefix = identity_prefix[:-3] + "y"
+    elif identity_prefix.endswith("s") and not identity_prefix.endswith(("ss", "us", "is")):
+        identity_prefix = identity_prefix[:-1]
+    existing_columns = {item["name"] for item in profile.get("columns", [])}
+    suggested = f"{identity_prefix}_id"
+    while suggested in existing_columns:
+        suggested = f"{suggested}_new"
+    return suggested
+
+
 def _fallback_suggestions(profile: dict[str, Any], candidates: list[dict[str, Any]], note: str) -> dict[str, Any]:
     cleanup = []
     for column in profile["columns"]:
@@ -310,24 +309,31 @@ def _fallback_suggestions(profile: dict[str, Any], candidates: list[dict[str, An
         if whitespace_values:
             cleanup.append({"operation": "trim_whitespace", "column": column["name"], "reason": f"抽樣發現 {whitespace_values} 筆字串前後有空白。", "apply_by_default": True})
     entity_hint = "".join(part[:1].upper() + part[1:] for part in re.findall(r"[A-Za-z0-9]+", str(profile.get("table", "Record"))) or ["Record"])
-    identity_prefix = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", entity_hint).casefold() if entity_hint != "Record" else "record"
-    if identity_prefix.endswith("ies"):
-        identity_prefix = identity_prefix[:-3] + "y"
-    elif identity_prefix.endswith("s") and not identity_prefix.endswith(("ss", "us", "is")):
-        identity_prefix = identity_prefix[:-1]
     assessment = profile.get("primary_key_assessment", {})
-    generate_key = assessment.get("status") != "usable"
-    suggested_key_name = f"{identity_prefix}_id"
-    existing_columns = {item["name"] for item in profile["columns"]}
-    while suggested_key_name in existing_columns:
-        suggested_key_name = f"{suggested_key_name}_new"
+    candidate_columns = set(profile.get("candidate_primary_keys", []))
+    identifier_name = re.compile(
+        r"(^id$|(?:^|[_\s-])id$|uuid|record[_\s-]?id|編號|编号|代碼|代码|識別碼|识别码|識別子|序號|序号|流水號|流水号|主鍵|主键)",
+        re.IGNORECASE,
+    )
+    fallback_candidate = next((
+        column["name"] for column in profile["columns"]
+        if column["name"] in candidate_columns and identifier_name.search(column["name"])
+    ), None)
+    existing_candidate = assessment.get("column") if assessment.get("status") == "usable" else fallback_candidate
+    generate_key = not bool(existing_candidate)
+    suggested_key_name = _suggested_identity_name(profile)
     primary_key = {
         "action": "add_generated" if generate_key else "keep_existing",
-        "column": None if generate_key else assessment.get("column"),
+        "column": None if generate_key else existing_candidate,
         "suggested_column_name": suggested_key_name if generate_key else None,
         "generate_platform_id": generate_key,
-        "reason": ("目前沒有可沿用的單欄主鍵；建議新增專屬、穩定且唯一的識別欄位，為既有資料產生一次 UUID，後續更新保留原值。" if generate_key else assessment.get("reason", "沿用現有主鍵。")),
-        "confidence": "high" if generate_key or assessment.get("declared_columns") or assessment.get("check_scope") == "full" else "medium",
+        "reason": (
+            "目前沒有可沿用的單欄主鍵；建議新增專屬、穩定且唯一的識別欄位，為既有資料產生一次 UUID，後續更新保留原值。"
+            if generate_key else
+            f"欄位「{existing_candidate}」在樣本中沒有空值且值皆不同；仍須由系統檢查完整欄位後才能沿用。"
+            if assessment.get("status") != "usable" else assessment.get("reason", "沿用來源已宣告的主鍵。")
+        ),
+        "confidence": "high" if assessment.get("status") == "usable" else "medium",
     }
     properties = []
     for column in profile["columns"]:
@@ -344,7 +350,7 @@ def _fallback_suggestions(profile: dict[str, Any], candidates: list[dict[str, An
         instructions.append({"step": "資料關係", "action": f"確認「{profile['table']}.{candidate['source_column']}」是否應連到「{candidate['target_table']}.{candidate['target_column']}」。", "reason": item["reason"]})
     return {
         "review_status": "changes_required" if generate_key else "review_required" if relations else "ready",
-        "summary": ("目前沒有可沿用的主鍵，建議新增專屬識別欄位，再依預覽處理其他項目。" if generate_key else f"目前有可沿用的主鍵「{assessment.get('column')}」，不需要再新增主鍵欄位。"),
+        "summary": ("目前沒有可沿用的主鍵，建議新增專屬識別欄位，再依預覽處理其他項目。" if generate_key else f"樣本顯示「{existing_candidate}」可能是識別欄位，需再檢查完整資料後確認。" if assessment.get("status") != "usable" else f"目前有可沿用的主鍵「{existing_candidate}」，不需要再新增主鍵欄位。"),
         "entity": {
             "name": entity_hint,
             "label": str(profile.get("table", entity_hint)),
@@ -352,7 +358,7 @@ def _fallback_suggestions(profile: dict[str, Any], candidates: list[dict[str, An
             "reason": "依來源資料表名稱與欄位產生初步語意描述，請確認。",
         },
         "primary_key": primary_key,
-        "mapping": {"display_property": preferred_display or (None if generate_key else assessment.get("column")), "field_mappings": properties},
+        "mapping": {"display_property": preferred_display or (None if generate_key else existing_candidate), "field_mappings": properties},
         "cleanup_suggestions": cleanup,
         "relation_suggestions": relations,
         "user_instructions": instructions[:8],
@@ -360,20 +366,197 @@ def _fallback_suggestions(profile: dict[str, Any], candidates: list[dict[str, An
     }
 
 
-def propose_import_plan(profile: dict[str, Any], candidates: list[dict[str, Any]], include_samples: bool = True, project_mappings: list[dict[str, Any]] | None = None) -> tuple[dict[str, Any], bool]:
+def _check_full_column_identity(profile: dict[str, Any], adapter: Any, column: str) -> dict[str, Any]:
+    """Verify an AI-proposed key over the complete source column."""
+    table = profile["table"]
+    column_reader = getattr(adapter, "column_values", None)
+    if callable(column_reader):
+        values = column_reader(table, column)
+        tokens = [str(value).strip() for value in values if not _empty(value)]
+        counts = Counter(tokens)
+        return {
+            "total_rows": len(values),
+            "missing_key_rows": sum(1 for value in values if _empty(value)),
+            "duplicate_key_count": sum(1 for count in counts.values() if count > 1),
+            "duplicate_row_count": sum(count - 1 for count in counts.values() if count > 1),
+        }
+
+    stats = adapter.duplicate_keys(table, column)
+    total_rows = stats.get("total_rows")
+    if total_rows is None:
+        total_rows = profile.get("total_rows")
+    if total_rows is None:
+        row_counter = getattr(adapter, "count_table_rows", None)
+        if callable(row_counter):
+            total_rows = row_counter(table)
+    missing_rows = stats.get("missing_key_rows")
+    if missing_rows is None and total_rows is not None:
+        valid_counter = getattr(adapter, "count_rows", None)
+        if callable(valid_counter):
+            missing_rows = int(total_rows) - int(valid_counter(table, primary_key=column))
+    if total_rows is None or missing_rows is None:
+        raise ValueError("來源無法提供完整欄位的空值檢查結果")
+    return {
+        "total_rows": int(total_rows),
+        "missing_key_rows": int(missing_rows),
+        "duplicate_key_count": int(stats.get("duplicate_key_count") or 0),
+        "duplicate_row_count": int(stats.get("duplicate_row_count") or 0),
+    }
+
+
+def _finalize_primary_key(profile: dict[str, Any], suggestions: dict[str, Any], adapter: Any | None) -> None:
+    """Keep AI semantic choice, then accept it only after deterministic checks."""
+    key = suggestions.get("primary_key") or {}
+    assessment = profile.get("primary_key_assessment") or {}
+    if assessment.get("status") == "usable" and assessment.get("column"):
+        key = dict(_fallback_suggestions(profile, [], "")["primary_key"])
+        suggestions["primary_key"] = key
+        return
+
+    candidate = key.get("column")
+    action = key.get("action")
+    valid_columns = {item.get("name") for item in profile.get("columns", [])}
+    sampled_candidates = set(profile.get("candidate_primary_keys", []))
+    fallback_key = _fallback_suggestions(profile, [], "")["primary_key"]
+
+    if action in {"keep_existing", "review"} and isinstance(candidate, str) and candidate in valid_columns:
+        # A duplicate or blank in the sample already disproves uniqueness, so
+        # avoid a complete-column read in that case.
+        candidate_profile = next((item for item in profile.get("columns", []) if item.get("name") == candidate), {})
+        sample_disproved = int(candidate_profile.get("sample_count") or 0) > 0 and candidate not in sampled_candidates
+        if sample_disproved:
+            sample_present = max(0, int(candidate_profile.get("sample_count") or 0) - int(candidate_profile.get("empty_count") or 0))
+            sample_duplicate_rows = max(0, sample_present - int(candidate_profile.get("distinct_non_empty_count") or 0))
+            stats = {
+                "total_rows": profile.get("sampled_rows", 0),
+                "missing_key_rows": candidate_profile.get("empty_count", 0),
+                "duplicate_key_count": int(sample_duplicate_rows > 0),
+                "duplicate_row_count": sample_duplicate_rows,
+            }
+        elif adapter is None:
+            stats = None
+        else:
+            try:
+                stats = _check_full_column_identity(profile, adapter, candidate)
+            except Exception:
+                stats = None
+
+        if stats is not None and stats["total_rows"] > 0 and not stats["missing_key_rows"] and not stats["duplicate_key_count"]:
+            key.update({
+                "action": "keep_existing", "column": candidate, "suggested_column_name": None,
+                "generate_platform_id": False,
+                "reason": f"AI 建議沿用「{candidate}」；系統已檢查完整資料 {stats['total_rows']} 列，沒有空值或重複值。",
+                "confidence": "high",
+            })
+            assessment.update({"status": "usable", "column": candidate, "reason": key["reason"], "check_scope": "full", "checked_rows": stats["total_rows"]})
+            profile["primary_key_assessment"] = assessment
+            profile["total_rows"] = stats["total_rows"]
+            profile["sampled"] = stats["total_rows"] > int(profile.get("sampled_rows") or 0)
+            suggestions["summary"] = f"沿用「{candidate}」作為主鍵；完整檢查 {stats['total_rows']} 列，沒有空值或重複值。"
+        elif stats is None:
+            key.update({
+                "action": "review", "column": candidate, "suggested_column_name": None,
+                "generate_platform_id": False,
+                "reason": f"AI 建議沿用「{candidate}」，但系統未能完成整欄檢查；目前不會確認此欄為主鍵，請重新檢查。",
+                "confidence": "low",
+            })
+            assessment.update({"status": "verification_required", "column": candidate, "reason": key["reason"], "check_scope": "incomplete"})
+            profile["primary_key_assessment"] = assessment
+            suggestions["summary"] = key["reason"]
+            suggestions["review_status"] = "review_required"
+        else:
+            missing = int(stats["missing_key_rows"])
+            duplicate_groups = int(stats["duplicate_key_count"])
+            duplicate_rows = int(stats["duplicate_row_count"])
+            generated_name = key.get("suggested_column_name") or fallback_key.get("suggested_column_name") or _suggested_identity_name(profile)
+            existing_columns = {item.get("name") for item in profile.get("columns", [])}
+            if (not isinstance(generated_name, str)
+                    or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", generated_name)
+                    or generated_name in existing_columns):
+                generated_name = _suggested_identity_name(profile)
+            failure_reason = (
+                f"AI 提出的「{candidate}」在樣本中已出現空值或重複值，不能作為全表唯一識別欄位。"
+                if sample_disproved else
+                f"AI 提出的「{candidate}」未通過完整檢查：{stats['total_rows']} 列中有 {missing} 列空值、{duplicate_groups} 組重複值（多出 {duplicate_rows} 列）。"
+            )
+            key.update({
+                "action": "add_generated", "column": None,
+                "suggested_column_name": generated_name,
+                "generate_platform_id": True,
+                "reason": f"{failure_reason} 建議新增穩定識別欄位。",
+                "confidence": "high",
+            })
+            assessment.update({"status": "invalid_candidate", "column": candidate, "reason": key["reason"], "check_scope": "sample" if sample_disproved else "full", "checked_rows": stats["total_rows"], "missing_key_rows": missing, "duplicate_key_count": duplicate_groups})
+            profile["primary_key_assessment"] = assessment
+            suggestions["summary"] = key["reason"]
+    elif action == "add_generated":
+        key["generate_platform_id"] = True
+        key["action"] = "add_generated"
+        suggested_name = key.get("suggested_column_name")
+        existing_columns = {item.get("name") for item in profile.get("columns", [])}
+        if (not isinstance(suggested_name, str)
+                or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", suggested_name)
+                or suggested_name in existing_columns):
+            key["suggested_column_name"] = _suggested_identity_name(profile)
+        key.setdefault("reason", fallback_key["reason"])
+    else:
+        key = dict(fallback_key)
+
+    suggestions["primary_key"] = key
+    if key.get("generate_platform_id"):
+        suggestions["review_status"] = "changes_required"
+        instructions = suggestions.get("user_instructions") or []
+        instructions = [item for item in instructions if not re.search(r"主鍵|primary.?key", f"{item.get('step', '')} {item.get('action', '')}", re.IGNORECASE)]
+        instructions.insert(0, {
+            "step": "新增主鍵欄位",
+            "action": f"在「{profile['table']}」最前面新增「{key['suggested_column_name']}」欄，為每筆資料產生一個唯一 UUID；既有資料產生一次後要保存，後續更新不可重新產生。",
+            "reason": key.get("reason", fallback_key["reason"]),
+        })
+        suggestions["user_instructions"] = instructions[:8]
+    elif key.get("action") == "keep_existing":
+        if suggestions.get("review_status") == "changes_required":
+            suggestions["review_status"] = "ready"
+        instructions = suggestions.get("user_instructions") or []
+        suggestions["user_instructions"] = [item for item in instructions if not re.search(r"主鍵|primary.?key", f"{item.get('step', '')} {item.get('action', '')}", re.IGNORECASE)]
+    elif key.get("action") == "review":
+        suggestions["review_status"] = "review_required"
+        instructions = suggestions.get("user_instructions") or []
+        instructions.insert(0, {"step": "確認主鍵", "action": f"系統尚未完成「{key.get('column')}」的完整檢查，請重新執行資料分析後再確認是否沿用。", "reason": key.get("reason", "完整資料檢查尚未完成。")})
+        suggestions["user_instructions"] = instructions[:8]
+
+
+def _apply_verified_batch_target_keys(profiles: list[dict[str, Any]], candidates_by_ref: dict[str, list[dict[str, Any]]]) -> None:
+    verified_keys = {
+        (str(profile.get("source_id") or ""), str(profile.get("table") or "")): profile.get("primary_key_assessment", {}).get("column")
+        for profile in profiles
+        if profile.get("primary_key_assessment", {}).get("status") == "usable"
+    }
+    for candidates in candidates_by_ref.values():
+        for candidate in candidates:
+            target_key = verified_keys.get((str(candidate.get("target_source_id") or ""), str(candidate.get("target_table") or "")))
+            if target_key and candidate.get("target_column") == target_key:
+                candidate["target_column_is_primary_key"] = True
+
+
+def propose_import_plan(profile: dict[str, Any], candidates: list[dict[str, Any]], include_samples: bool = True, project_mappings: list[dict[str, Any]] | None = None, adapter: Any | None = None) -> tuple[dict[str, Any], bool]:
     """Use the batch planner for one table too, keeping one prompt and contract."""
     ref = str(profile.get("ref") or f"single:{profile.get('source_id', '')}:{profile.get('table', '')}")
     selected = {**profile, "ref": ref}
     plans, model_used = propose_import_batch_plans(
-        [selected], {ref: candidates}, include_samples, project_mappings
+        [selected], {ref: candidates}, include_samples, project_mappings,
+        adapters_by_ref={ref: adapter} if adapter is not None else None,
     )
     return plans.get(ref, _fallback_suggestions(profile, candidates, "AI 未回傳有效結果，使用規則式初步建議。")), model_used
 
-def propose_import_batch_plans(profiles: list[dict[str, Any]], candidates_by_ref: dict[str, list[dict[str, Any]]], include_samples: bool = True, project_mappings: list[dict[str, Any]] | None = None) -> tuple[dict[str, dict[str, Any]], bool]:
+def propose_import_batch_plans(profiles: list[dict[str, Any]], candidates_by_ref: dict[str, list[dict[str, Any]]], include_samples: bool = True, project_mappings: list[dict[str, Any]] | None = None, adapters_by_ref: dict[str, Any] | None = None) -> tuple[dict[str, dict[str, Any]], bool]:
     """Ask once about the selected batch so the model can reason across tables."""
     base_url, model_name = os.getenv("MY_MODEL_BASE_URL"), os.getenv("MY_MODEL_NAME")
     if not base_url or not model_name:
-        return {item["ref"]: _fallback_suggestions(item, candidates_by_ref.get(item["ref"], []), "模型尚未設定，使用規則式初步建議。") for item in profiles}, False
+        results = {item["ref"]: _fallback_suggestions(item, candidates_by_ref.get(item["ref"], []), "模型尚未設定，使用規則式初步建議。") for item in profiles}
+        for profile in profiles:
+            _finalize_primary_key(profile, results[profile["ref"]], (adapters_by_ref or {}).get(profile["ref"]))
+        _apply_verified_batch_target_keys(profiles, candidates_by_ref)
+        return results, False
 
     safe_profiles = []
     for profile in profiles:
@@ -387,7 +570,7 @@ def propose_import_batch_plans(profiles: list[dict[str, Any]], candidates_by_ref
         "你是通用資料導入與 Mapping 顧問。一次分析 SELECTED_TABLES 中所有已選表格，理解欄位意義、資料形狀、識別欄位與跨表關係；同時參照 PROJECT_MAPPINGS 的 Entity、語意欄位、主鍵、來源及既有關係，避免重複建立概念或提出與現有 Mapping 衝突的命名。"
         "每張表都要提供 entity.description：用繁體中文 1 至 3 句描述此資料類型的領域概念、記錄內容與範圍，供查詢前的 Schema 導航；只能依據表名、欄位、專案 Mapping 與關係，不可臆測資料列值或未提供的業務規則，最多 500 字。"
         "每張表都要提供完整 mapping.field_mappings：逐一涵蓋來源欄位，source_column 必須逐字取自該表欄名；name 是可用於 Mapping 的穩定語意屬性名稱（英文 snake_case），label 是給使用者看的欄位名稱，type 只能是 string/number/boolean，searchable 是布林值，reason 簡述依據。不可虛構來源欄位；語意不明時保守沿用欄名。mapping.display_property 必須是 field_mappings 中的 name，選最適合圖譜節點顯示的名稱/標題欄，找不到時用 null。"
-        "主鍵判斷必須服從 primary_key_assessment：usable 時沿用指定欄位且不可新增第二個主鍵；needs_new_key 時建議新增專屬、穩定、唯一的 ID 欄，欄位放第一欄，既有列只產生一次 UUID 並永久保存，絕不可用列號或每次同步重生的值。不能因欄名像 id 就認定唯一。"
+        "主鍵建議由你根據欄位語意、樣本值和 candidate_primary_keys 主導。candidate_primary_keys 代表樣本中非空且值不同的候選，不代表整表已驗證；請優先選擇語意上像識別碼的既有欄位，中文名稱如「編號」「代碼」「識別碼」也要考慮。若有合適候選，primary_key.action=keep_existing、column 填原始欄名；若沒有合適欄位才建議 add_generated 並提供新欄名。primary_key_assessment.status=usable 時必須沿用來源宣告且已檢查的欄位。系統會對你提出的既有欄位做完整欄位檢查，若有空值或重複值才會要求新增。不能只因欄名像 id 就認定唯一；也不能只因沒有資料庫 PK 標記就直接要求新增。"
         "關係必須引用本表 relation_candidates 的 candidate_id。PROFILE.declared_foreign_keys 是來源資料庫明確宣告的結構資訊，優先於樣本推測；系統會依此自動建立可解析的 Mapping relation，不要為它虛構 candidate_id。其他樣本值推測只能 decision=review。提供 cardinality（one_to_one/many_to_one/one_to_many/unknown）、confidence、證據與限制。父表被多筆子表引用時 target 值重複是正常的一對多；樣本重疊不能單獨證明語意關係，也不能把未知目標當成已建立關係。"
         "只提出有資料依據且排序的修改：先穩定主鍵，再必要欄位整理，接著確認關係，最後列 Mapping 建議。已有可用主鍵時明確說不需新增；沒有必要修改時 review_status=ready；必須由使用者改來源時為 changes_required；仍需確認語意或推測關係時為 review_required。不得建議刪列或自行填外鍵。"
         "Entity 名稱只能使用英文字母、數字與底線且以英文字母開頭；不得與既有 Entity 撞名，除非確定是同一概念。user_instructions 依執行順序排列，理由引用欄名、統計或關聯證據。"
@@ -417,19 +600,43 @@ def propose_import_batch_plans(profiles: list[dict[str, Any]], candidates_by_ref
             suggestion = suggestions_by_ref.get(ref)
             if not isinstance(suggestion, dict):
                 results[ref] = _fallback_suggestions(profile, candidates, "AI 未回傳此表格的有效建議，已使用規則式分析。")
+                _finalize_primary_key(profile, results[ref], (adapters_by_ref or {}).get(ref))
                 continue
             results[ref] = _normalize_batch_suggestion(profile, candidates, suggestion)
+            _finalize_primary_key(profile, results[ref], (adapters_by_ref or {}).get(ref))
+        _apply_verified_batch_target_keys(profiles, candidates_by_ref)
         return results, True
     except Exception as error:
-        return {item["ref"]: _fallback_suggestions(item, candidates_by_ref.get(item["ref"], []), f"AI 建議服務暫時無法使用，已回退規則式建議：{error}") for item in profiles}, False
+        results = {item["ref"]: _fallback_suggestions(item, candidates_by_ref.get(item["ref"], []), f"AI 建議服務暫時無法使用，已回退規則式建議：{error}") for item in profiles}
+        for profile in profiles:
+            _finalize_primary_key(profile, results[profile["ref"]], (adapters_by_ref or {}).get(profile["ref"]))
+        _apply_verified_batch_target_keys(profiles, candidates_by_ref)
+        return results, False
 
 
 def _normalize_batch_suggestion(profile: dict[str, Any], candidates: list[dict[str, Any]], suggestions: dict[str, Any]) -> dict[str, Any]:
     fallback = _fallback_suggestions(profile, candidates, "")
-    key = suggestions.get("primary_key")
-    if not isinstance(key, dict):
-        key = {}
-    key.update(fallback["primary_key"])
+    model_key = suggestions.get("primary_key")
+    if not isinstance(model_key, dict):
+        key = dict(fallback["primary_key"])
+    elif profile.get("primary_key_assessment", {}).get("status") == "usable":
+        # A database-declared key already passed structural validation.
+        key = dict(fallback["primary_key"])
+    else:
+        action = model_key.get("action")
+        if action not in {"keep_existing", "add_generated", "review"}:
+            key = dict(fallback["primary_key"])
+        else:
+            key = {
+                **fallback["primary_key"],
+                **model_key,
+                "action": action,
+                "generate_platform_id": action == "add_generated",
+                "reason": str(model_key.get("reason") or fallback["primary_key"]["reason"])[:500],
+                "confidence": model_key.get("confidence") if model_key.get("confidence") in {"high", "medium", "low"} else "medium",
+            }
+            if action == "keep_existing" and model_key.get("column") not in {item["name"] for item in profile.get("columns", [])}:
+                key = dict(fallback["primary_key"])
     valid_candidates = {item["candidate_id"] for item in candidates}
     candidate_by_id = {item["candidate_id"]: item for item in candidates}
     relations = suggestions.get("relation_suggestions")
@@ -455,11 +662,13 @@ def _normalize_batch_suggestion(profile: dict[str, Any], candidates: list[dict[s
     instructions = suggestions.get("user_instructions")
     instructions = instructions if isinstance(instructions, list) else []
     normalized = [{"step": str(item.get("step") or "建議")[:80], "action": str(item.get("action") or "")[:500], "reason": str(item.get("reason") or "")[:500]} for item in instructions if isinstance(item, dict) and item.get("action") and not re.search(r"主鍵|primary.?key", str(item.get("step", "")) + str(item.get("action", "")), re.IGNORECASE)][:7]
-    if key["generate_platform_id"]:
+    if key.get("generate_platform_id"):
         normalized.insert(0, {"step": "新增主鍵欄位", "action": f"在「{profile['table']}」最前面新增「{key['suggested_column_name']}」欄，為每筆資料產生一個唯一 UUID；既有資料產生一次後要保存，後續更新不可重新產生。", "reason": key["reason"]})
     suggestions["user_instructions"] = normalized[:8]
-    if key["action"] == "keep_existing":
+    if key.get("action") == "keep_existing":
         suggestions["summary"] = f"現有主鍵「{key['column']}」可沿用，不需要新增第二個主鍵欄位。"
+    elif key.get("action") == "review":
+        suggestions["summary"] = str(suggestions.get("summary") or key.get("reason") or "需要確認主鍵候選。")
     else:
         suggestions["summary"] = str(suggestions.get("summary") or fallback["summary"])
     entity = suggestions.get("entity") if isinstance(suggestions.get("entity"), dict) else {}
@@ -523,7 +732,7 @@ def _normalize_batch_suggestion(profile: dict[str, Any], candidates: list[dict[s
     requested_display = mapping.get("display_property")
     display_property = requested_display if requested_display in seen_names else next((field["name"] for field in normalized_fields if field["name"].casefold() in {"name", "title", "label"}), None)
     suggestions["mapping"] = {"display_property": display_property, "field_mappings": normalized_fields}
-    suggestions["review_status"] = "changes_required" if key["generate_platform_id"] else "review_required" if any(item["decision"] == "review" for item in normalized_relations) else "ready"
+    suggestions["review_status"] = "changes_required" if key.get("generate_platform_id") else "review_required" if key.get("action") == "review" or any(item["decision"] == "review" for item in normalized_relations) else "ready"
     suggestions["primary_key"] = key
     return suggestions
 

@@ -278,7 +278,7 @@ def delete_workspace_import(upload_id: str, request: Request):
 @router.post("/data-preflight/batch")
 def analyze_workspace_batch(body: WorkspaceBatchRequest, request: Request):
     user = _user(request)
-    profiles, sources, adapters = [], {}, {}
+    profiles, sources, adapters, adapters_by_ref = [], {}, {}, {}
     seen = set()
     active_source_type = "unknown"
     try:
@@ -327,9 +327,10 @@ def analyze_workspace_batch(body: WorkspaceBatchRequest, request: Request):
             profiles.append(profile)
             sources[ref] = {"kind": kind, "scope": source_scope, "id": upload_id, "project_id": project_id, "name": metadata["name"], "source_type": source["source_type"], "table": table, "config": _safe_config(source.get("config") or {})}
             adapters[(kind, project_id, upload_id)] = adapter
+            adapters_by_ref[ref] = adapter
         targets = [{"source_id": item["source_id"], "source_name": item["source_name"], "table": item["table"], "columns": [column["name"] for column in item["columns"]], "rows": item["_sample_rows"], "total_rows": item.get("total_rows"), "primary_key": item.get("primary_key_assessment", {}).get("column")} for item in profiles]
         candidates = relation_candidates_for_batch(profiles, targets)
-        suggestions, model_used = propose_import_batch_plans(profiles, candidates, body.include_samples, [])
+        suggestions, model_used = propose_import_batch_plans(profiles, candidates, body.include_samples, [], adapters_by_ref=adapters_by_ref)
         results = []
         for profile in profiles:
             ref = profile["ref"]
