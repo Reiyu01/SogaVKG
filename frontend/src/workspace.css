@@ -325,10 +325,13 @@
 .data-import-preview .table-scroll { max-width: 100%; overflow-x: auto; }
 .data-import-preview table { min-width: 520px; font-size: 14px; }
 .data-import-preview th, .data-import-preview td { padding: 10px 12px; line-height: 1.55; }
+.data-import-preview th:not(.data-import-added):not(.data-import-reordered) { background: #fff !important; color: #35475d; }
 .data-import-footnote { margin: 0; color: #64758a; font-size: 14px !important; }
 .data-import-added { background: #eaf7ef !important; color: #165c34; }
 .data-import-modified { background: #fff5d8 !important; color: #684b00; box-shadow: inset 0 0 0 1px #f0d37a; }
+.data-import-reordered { background: #eef4ff !important; color: #274d86; }
 .data-import-change-tag { display: inline-block; margin-left: 7px; padding: 2px 7px; border-radius: 12px; background: #c8ecd5; color: #155d34; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.data-import-order-tag { display: inline-block; margin-left: 7px; padding: 2px 7px; border-radius: 12px; background: #dbe8ff; color: #274d86; font-size: 12px; font-weight: 700; white-space: nowrap; }
 .data-import-example-value { display: inline-block; padding: 3px 7px; border: 1px dashed #68a883; border-radius: 6px; background: #f6fcf8; color: #256344; font-size: 13px; white-space: nowrap; }
 .data-import-next { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 18px 20px; border: 1px solid #cfe0f2; border-radius: 12px; background: #f4f8fd; }
 .data-import-next > div { display: grid; gap: 4px; }

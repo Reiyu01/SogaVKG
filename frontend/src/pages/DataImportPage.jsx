@@ -5,15 +5,32 @@ import { request, useResource } from '../api';
 
 const display = (value) => value == null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value);
 const sqlIdentifier = (value) => `"${String(value || '').replaceAll('"', '""')}"`;
-function PreviewTable({ title, rows, originalRows = [], highlightChanges = false, illustrativeColumns = [] }) {
+function identityReferenceValues(column, examples, count) {
+  const supplied = Array.isArray(examples) ? examples.map((value) => String(value || '').trim()).filter(Boolean) : [];
+  const values = [...new Set(supplied)];
+  const last = values.at(-1) || '';
+  const numbered = last.match(/^(.*?)(\d+)$/);
+  const stem = String(column || 'record').replace(/(?:[_\s-]?(?:uuid|id|key|code|number|no))$/i, '').replace(/[^a-z\d]+/gi, '_').replace(/^_+|_+$/g, '').toLowerCase() || 'record';
+  while (values.length < count) {
+    const nextNumber = numbered ? Number(numbered[2]) + (values.length - supplied.length + 1) : values.length + 1;
+    const generated = numbered
+      ? `${numbered[1]}${String(nextNumber).padStart(numbered[2].length, '0')}`
+      : `${stem}_${String(nextNumber).padStart(3, '0')}`;
+    values.push(generated);
+  }
+  return values.slice(0, count);
+}
+
+function PreviewTable({ title, rows, originalRows = [], highlightChanges = false, illustrativeColumns = [], reorderedColumns = [] }) {
   const columns = [...new Set((rows || []).flatMap((row) => Object.keys(row)))];
   const originalColumns = new Set(Object.keys(originalRows[0] || {}));
-  const addedColumns = new Set(columns.filter((column) => !originalColumns.has(column)));
-  return <section className="data-import-preview"><h3>{title}</h3>{rows?.length ? <div className="table-scroll"><table><thead><tr>{columns.map((column) => <th className={addedColumns.has(column) ? 'data-import-added' : ''} key={column}>{column}{addedColumns.has(column) && <span className="data-import-change-tag">新增</span>}</th>)}</tr></thead><tbody>{rows.map((row, index) => <tr key={index}>{columns.map((column) => {
+  const addedColumns = new Set(highlightChanges ? columns.filter((column) => !originalColumns.has(column)) : []);
+  const movedColumns = new Set(highlightChanges ? reorderedColumns : []);
+  return <section className="data-import-preview"><h3>{title}</h3>{rows?.length ? <div className="table-scroll"><table><thead><tr>{columns.map((column) => <th className={addedColumns.has(column) ? 'data-import-added' : movedColumns.has(column) ? 'data-import-reordered' : ''} key={column}>{column}{addedColumns.has(column) && <span className="data-import-change-tag">新增</span>}{movedColumns.has(column) && <span className="data-import-order-tag">建議置前</span>}</th>)}</tr></thead><tbody>{rows.map((row, index) => <tr key={index}>{columns.map((column) => {
     const added = addedColumns.has(column);
     const changed = highlightChanges && !added && originalRows[index] && String(originalRows[index][column] ?? '') !== String(row[column] ?? '');
     const illustrative = added && illustrativeColumns.includes(column);
-    return <td className={added ? 'data-import-added' : changed ? 'data-import-modified' : ''} key={column}>{illustrative ? <span className="data-import-example-value">UUID（示意）</span> : display(row[column])}</td>;
+    return <td className={added ? 'data-import-added' : changed ? 'data-import-modified' : ''} key={column}>{illustrative ? <span className="data-import-example-value" title="格式參考，並非實際寫入來源的值">參考：{display(row[column])}</span> : display(row[column])}</td>;
   })}</tr>)}</tbody></table></div> : <p className="muted">沒有可預覽的資料列。</p>}</section>;
 }
 
@@ -278,13 +295,21 @@ export default function DataImportPage() {
         const selected = batchSelections.find((item) => item.kind === result.source?.kind && item.id === result.source?.id && item.table === result.profile?.table);
         if (!selected) throw new Error(`無法對應分析結果「${result.profile?.table || ''}」到本次選取的來源。`);
         const identityColumn = result.suggestions?.primary_key?.suggested_column_name;
+        const primaryKey = result.suggestions?.primary_key || {};
         const originalRows = (result.preview?.original_rows || []).map(({ _preview_platform_id, ...row }) => row);
         const shouldPreviewIdentity = Boolean(result.suggestions?.primary_key?.generate_platform_id && identityColumn && !originalRows.some((row) => Object.hasOwn(row, identityColumn)));
-        const previewRows = (result.preview?.rows || []).map(({ _preview_platform_id, ...row }) => shouldPreviewIdentity ? { [identityColumn]: 'UUID（示意）', ...row } : row);
+        const exampleValues = shouldPreviewIdentity ? identityReferenceValues(identityColumn, primaryKey.example_values, (result.preview?.rows || []).length) : [];
+        const previewRows = (result.preview?.rows || []).map(({ _preview_platform_id, ...row }, index) => {
+          const withSuggestedIdentity = shouldPreviewIdentity ? { [identityColumn]: exampleValues[index], ...row } : row;
+          const moveExistingKey = !shouldPreviewIdentity && primaryKey.move_to_first && primaryKey.column && Object.hasOwn(withSuggestedIdentity, primaryKey.column);
+          if (!moveExistingKey) return withSuggestedIdentity;
+          return { [primaryKey.column]: withSuggestedIdentity[primaryKey.column], ...Object.fromEntries(Object.entries(withSuggestedIdentity).filter(([column]) => column !== primaryKey.column)) };
+        });
+        const movedKeyColumn = !shouldPreviewIdentity && primaryKey.move_to_first && primaryKey.column && originalRows[0] && Object.keys(originalRows[0]).indexOf(primaryKey.column) > 0 ? [primaryKey.column] : [];
         return {
           ...result,
           source_snapshot: { mode: selected.kind, sourceId: selected.kind === 'source' ? selected.id : '', sourceScope: selected.sourceScope, projectId: selected.projectId || '', uploadId: selected.kind === 'upload' ? selected.id : '', tableName: selected.table },
-          preview: { ...result.preview, original_rows: originalRows, rows: previewRows, illustrative_columns: shouldPreviewIdentity ? [identityColumn] : [] },
+          preview: { ...result.preview, original_rows: originalRows, rows: previewRows, illustrative_columns: shouldPreviewIdentity ? [identityColumn] : [], reordered_columns: movedKeyColumn },
         };
       });
       setBatchResults(results);
@@ -725,8 +750,8 @@ export default function DataImportPage() {
         </div>
       </div>
       <div className="data-import-preview-heading"><div><h2>修改前後預覽</h2><p>左側是目前資料，右側是套用建議後的預覽。</p></div></div>
-      <div className="data-import-preview-grid"><PreviewTable title="修改前" rows={analysis.preview.original_rows} /><PreviewTable title="修改後" rows={analysis.preview.rows} originalRows={analysis.preview.original_rows} highlightChanges illustrativeColumns={analysis.preview.illustrative_columns} /></div>
-      {suggestions?.primary_key?.generate_platform_id && <p className="data-import-footnote">新增欄位中的 UUID 是預覽示意值；正式修改時，請在來源表為每筆資料產生並保存唯一值。這裡不會寫入或修改來源。</p>}
+      <div className="data-import-preview-grid"><PreviewTable title="修改前" rows={analysis.preview.original_rows} /><PreviewTable title="修改後" rows={analysis.preview.rows} originalRows={analysis.preview.original_rows} highlightChanges illustrativeColumns={analysis.preview.illustrative_columns} reorderedColumns={analysis.preview.reordered_columns} /></div>
+      {suggestions?.primary_key?.generate_platform_id && <p className="data-import-footnote">綠色欄位是建議新增的主鍵；儲存格中的「參考」值只展示建議格式，不會寫入來源。請依相同格式為每筆資料填入穩定且唯一的值。</p>}
       {!workspaceMode && batchResults.length === 1 && <div className="data-import-next"><div><strong>{sourceVerified ? '來源主鍵已確認' : suggestions?.primary_key?.action === 'review' ? '需要重新檢查主鍵' : '先修改來源再繼續'}</strong><span>{suggestions?.primary_key?.action === 'keep_existing' ? `將沿用「${keyColumn}」作為主鍵，可直接前往 Mapping。` : suggestions?.primary_key?.action === 'review' ? `系統尚未完成「${keyColumn}」的完整資料檢查，請重新讀取並分析後再確認。` : analysis.source_snapshot?.mode === 'upload' ? `請先重新上傳修改後的檔案（目前建議欄位：${keyColumn}），再檢查新檔案。` : `在來源新增「${keyColumn}」並填入穩定值後，重新讀取來源欄位。`}</span>{verificationMessage && <span role="status">{verificationMessage}</span>}</div><div className="actions"><button disabled={busy || registering} onClick={verifyUpdatedSource}>{busy ? '讀取中…' : '重新讀取並確認欄位'}</button><button className="primary" disabled={!sourceVerified || registering || busy} onClick={continueToMapping}>{registering ? '準備來源…' : '前往 Mapping 建置'}</button></div></div>}
       {workspaceMode ? <div className="data-import-next data-import-batch-next"><div><strong>保存通用資源</strong><span>批次資料表、Mapping 草稿和來源檔案會保存到資源庫；不會寫回原始檔。</span><small>已確認 {verifiedBatchRefs.filter((ref) => batchResults.some((item) => item.ref === ref)).length} / {batchResults.length} 張</small></div><button className="primary" disabled={registering || busy || batchResults.some((item) => !verifiedBatchRefs.includes(item.ref))} onClick={saveBatchToWorkspace}>{registering ? '保存中…' : `保存 ${batchResults.length} 張表至資源庫`}</button></div> : batchResults.length > 1 && <div className="data-import-next data-import-batch-next"><div><strong>批次 Mapping</strong><span>將 {batchResults.length} 張已確認的資料表一起帶入建置頁，保留各自來源，並可設定跨表關係。</span><small>已確認 {verifiedBatchRefs.filter((ref) => batchResults.some((item) => item.ref === ref)).length} / {batchResults.length} 張</small></div><button className="primary" disabled={registering || busy || batchResults.some((item) => !verifiedBatchRefs.includes(item.ref))} onClick={continueBatchToMapping}>{registering ? '準備批次來源…' : '批次帶入 Mapping'}</button></div>}
     </section>}
