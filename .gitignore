@@ -4,6 +4,11 @@ venv/
 ENV/
 env/
 data/raw/*.xlsx
+tools/*.xlsx
+tools/*.xlsm
+tools/*.csv
+!tools/auto_build_manifest_template.csv
+tools/google_credentials/
 backend/data/
 semantic/projects/
 .env

@@ -1,0 +1,2 @@
+spreadsheet_id,worksheet_name,source_name,credential_file,enabled,include_samples
+填入Google試算表ID,,,,yes,no
