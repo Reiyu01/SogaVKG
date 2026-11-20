@@ -206,6 +206,31 @@ class PlatformStateRepository:
                 );
                 CREATE INDEX IF NOT EXISTS idx_schema_vectors_project_model
                     ON schema_vectors(project_id, model);
+                CREATE TABLE IF NOT EXISTS project_vocabulary_terms (
+                    project_id TEXT NOT NULL,
+                    term_id TEXT NOT NULL,
+                    entity TEXT NOT NULL,
+                    entity_label TEXT NOT NULL,
+                    property TEXT NOT NULL,
+                    property_label TEXT NOT NULL,
+                    source_id TEXT NOT NULL,
+                    source_name TEXT NOT NULL,
+                    source_table TEXT NOT NULL,
+                    source_column TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    normalized_value TEXT NOT NULL,
+                    occurrences INTEGER NOT NULL DEFAULT 1,
+                    embedding_model TEXT,
+                    fingerprint TEXT NOT NULL,
+                    vector_json TEXT,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(project_id, term_id),
+                    UNIQUE(project_id, source_id, entity, property, value)
+                );
+                CREATE INDEX IF NOT EXISTS idx_project_vocabulary_lookup
+                    ON project_vocabulary_terms(project_id, normalized_value);
+                CREATE INDEX IF NOT EXISTS idx_project_vocabulary_entity
+                    ON project_vocabulary_terms(project_id, entity, property);
                 CREATE TABLE IF NOT EXISTS reusable_resources (
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
@@ -413,6 +438,7 @@ class PlatformStateRepository:
             self._add_column_if_missing(connection, "ingestion_jobs", "mapping_version_id", "TEXT")
             self._add_column_if_missing(connection, "mapping_versions", "entity_alignments_json", "TEXT NOT NULL DEFAULT '[]'")
             self._add_column_if_missing(connection, "mapping_versions", "relation_rules_json", "TEXT NOT NULL DEFAULT '[]'")
+            self._add_column_if_missing(connection, "project_vocabulary_terms", "property_label", "TEXT NOT NULL DEFAULT ''")
             self._add_column_if_missing(connection, "entity_alignments", "normalization_rule", "TEXT NOT NULL DEFAULT 'exact'")
             self._add_column_if_missing(connection, "projects", "owner_user_id", "TEXT")
             self._add_column_if_missing(connection, "automation_flows", "enabled", "INTEGER NOT NULL DEFAULT 0")
@@ -874,6 +900,93 @@ class PlatformStateRepository:
             stale = [(project_id, row["entity"]) for row in rows if row["entity"] not in active]
             if stale:
                 connection.executemany("DELETE FROM schema_vectors WHERE project_id=? AND entity=?", stale)
+
+    def replace_project_vocabulary_entity(self, project_id: str, entity: str, terms: list[dict[str, Any]]) -> None:
+        """Atomically replace one Entity's derived vocabulary terms."""
+        with self._connection() as connection:
+            connection.execute("DELETE FROM project_vocabulary_terms WHERE project_id=? AND entity=?", (project_id, entity))
+            if terms:
+                connection.executemany(
+                    "INSERT INTO project_vocabulary_terms "
+                    "(project_id,term_id,entity,entity_label,property,property_label,source_id,source_name,source_table,source_column,"
+                    "value,normalized_value,occurrences,embedding_model,fingerprint,vector_json,updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    [(
+                        project_id, item["term_id"], entity, item["entity_label"], item["property"], item["property_label"], item["source_id"],
+                        item["source_name"], item["source_table"], item["source_column"], item["value"],
+                        item["normalized_value"], item["occurrences"], item.get("embedding_model"), item["fingerprint"],
+                        json.dumps(item["vector"], separators=(",", ":")) if item.get("vector") is not None else None,
+                        item["updated_at"],
+                    ) for item in terms],
+                )
+
+    def list_project_vocabulary(
+        self, project_id: str, *, limit: int = 50, offset: int = 0, keyword: str | None = None,
+    ) -> dict[str, Any]:
+        if not 1 <= limit <= 200 or not 0 <= offset <= 1_000_000:
+            raise ValueError("詞彙表分頁範圍無效")
+        clauses = ["project_id=?"]
+        params: list[Any] = [project_id]
+        if keyword and keyword.strip():
+            clauses.append("(value LIKE ? ESCAPE '\\' OR entity_label LIKE ? ESCAPE '\\' OR property LIKE ? ESCAPE '\\')")
+            escaped = keyword.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            params.extend([f"%{escaped}%"] * 3)
+        where = " AND ".join(clauses)
+        with self._connection() as connection:
+            total = int(connection.execute(f"SELECT COUNT(*) FROM project_vocabulary_terms WHERE {where}", params).fetchone()[0])
+            rows = connection.execute(
+                "SELECT term_id,entity,entity_label,property,property_label,source_id,source_name,source_table,source_column,"
+                "value,occurrences,updated_at FROM project_vocabulary_terms WHERE " + where +
+                " ORDER BY value COLLATE NOCASE, entity COLLATE NOCASE, property COLLATE NOCASE LIMIT ? OFFSET ?",
+                [*params, limit, offset],
+            ).fetchall()
+        return {"items": [dict(row) for row in rows], "count": total, "limit": limit, "offset": offset,
+                "next_offset": offset + len(rows), "has_more": offset + len(rows) < total}
+
+    def iter_project_vocabulary_terms(self, project_id: str) -> Iterator[dict[str, Any]]:
+        """Stream project terms, including lexical-only entries, without loading them all."""
+        with self._connection() as connection:
+            cursor = connection.execute(
+                "SELECT term_id,entity,entity_label,property,property_label,source_id,source_name,source_table,source_column,"
+                "value,occurrences,embedding_model,fingerprint,vector_json FROM project_vocabulary_terms "
+                "WHERE project_id=?",
+                (project_id,),
+            )
+            for row in cursor:
+                yield dict(row)
+
+    def list_project_vocabulary_entity_vectors(self, project_id: str, entity: str) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT term_id,fingerprint,embedding_model,vector_json FROM project_vocabulary_terms "
+                "WHERE project_id=? AND entity=? AND vector_json IS NOT NULL",
+                (project_id, entity),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def project_vocabulary_summary(self, project_id: str) -> dict[str, Any]:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT COUNT(*) AS term_count, COUNT(DISTINCT entity) AS entity_count, MAX(updated_at) AS updated_at "
+                "FROM project_vocabulary_terms WHERE project_id=?", (project_id,),
+            ).fetchone()
+            entities = connection.execute(
+                "SELECT DISTINCT entity,entity_label FROM project_vocabulary_terms WHERE project_id=? ORDER BY entity_label",
+                (project_id,),
+            ).fetchall()
+        return {"term_count": int(row["term_count"]), "entity_count": int(row["entity_count"]), "updated_at": row["updated_at"],
+                "entities": [dict(item) for item in entities]}
+
+    def delete_project_vocabulary_entities(self, project_id: str, entities: list[str]) -> None:
+        with self._connection() as connection:
+            if not entities:
+                connection.execute("DELETE FROM project_vocabulary_terms WHERE project_id=?", (project_id,))
+            else:
+                placeholders = ",".join("?" for _ in entities)
+                connection.execute(
+                    f"DELETE FROM project_vocabulary_terms WHERE project_id=? AND entity NOT IN ({placeholders})",
+                    [project_id, *entities],
+                )
 
     def can_delete_project(self, project_id: str, user_id: str) -> bool:
         with self._connection() as connection:

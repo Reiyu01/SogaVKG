@@ -42,6 +42,7 @@ from app.services.mapping_relations import (
     mapping_relations, migrate_legacy_relations, represented_legacy_relation_ids,
 )
 from app.services.schema_navigation import SchemaNavigationService
+from app.services.project_vocabulary import ProjectVocabularyService
 from app.services.data_preflight import (
     profile_table, preview_transformations, propose_import_plan, propose_import_batch_plans,
     relation_candidates, relation_candidates_for_batch,
@@ -164,6 +165,9 @@ class AutoBuildRequest(BaseModel):
     sources: list[AutoBuildSourceRequest] = Field(min_length=1, max_length=20)
     include_samples: bool = False
     confirmed_relation_ids: list[str] = Field(default_factory=list, max_length=100)
+    # Optional per-table override keyed by the stable table ref returned by preflight.
+    # Omitted means use the AI recommendations; an explicit empty list disables indexing.
+    vocabulary_fields: dict[str, list[str]] = Field(default_factory=dict)
 
 class DataPreviewRequest(DataPreflightRequest):
     transformations: list[dict[str, Any]] = Field(default_factory=list)
@@ -258,6 +262,55 @@ def schedule_schema_navigation_refresh(project_id: str, background_tasks: Backgr
     return {"status": "scheduled", "indexed": 0}
 
 
+def schedule_project_vocabulary_refresh(
+    project_id: str, background_tasks: BackgroundTasks | None, entity_names: list[str] | None = None,
+) -> dict[str, Any]:
+    """Refresh the selected project term table after a Mapping is published."""
+    mapper = get_mapper(project_id)
+    selected = set(entity_names) if entity_names else set(mapper.mappings)
+    selected &= set(mapper.mappings)
+    if background_tasks is None:
+        return {"status": "pending", "indexed": 0, "reason": "background_tasks_unavailable"}
+    index_entities = {
+        entity for entity in selected
+        if any(isinstance(definition, dict) and definition.get("vocabulary_index")
+               for definition in (mapper.mappings[entity].get("properties") or {}).values())
+    }
+    adapters = {}
+    refresh_mappings = {entity: dict(mapping) for entity, mapping in mapper.mappings.items()}
+    if index_entities:
+        try:
+            sources = [source for source in state_repository.list_sources(project_id) if source.get("active")]
+            adapters = resolve_entity_source_adapters(mapper, sources, entities=index_entities)
+            # Older project Mappings may rely on table-based source resolution
+            # and have no explicit source_id. Resolve provenance the same way
+            # so their terms can be indexed with an accurate source reference.
+            for entity in index_entities:
+                mapping = refresh_mappings[entity]
+                ingestion = dict(mapping.get("ingestion") or {})
+                if ingestion.get("source_id"):
+                    continue
+                table = ingestion.get("source_table") or (mapping.get("source") or {}).get("table")
+                declared_type = ingestion.get("source_type")
+                for source in sources:
+                    if declared_type and source.get("source_type") != declared_type:
+                        continue
+                    try:
+                        candidate = create_source_adapter(source["source_type"], source_config_with_runtime_password(source))
+                        if table and table in candidate.table_columns(table):
+                            ingestion["source_id"] = source["id"]
+                            mapping["ingestion"] = ingestion
+                            break
+                    except Exception:
+                        continue
+        except Exception as error:
+            logger.exception("Could not resolve vocabulary sources for project %s", project_id)
+            return {"status": "failed", "indexed": 0, "reason": type(error).__name__}
+    service = ProjectVocabularyService(state_repository, project_id)
+    background_tasks.add_task(service.refresh, refresh_mappings, adapters, selected)
+    return {"status": "scheduled", "entity_count": len(selected), "embedding_configured": bool(os.getenv("MY_EMBEDDING_BASE_URL") and os.getenv("MY_EMBEDDING_MODEL"))}
+
+
 def validate_saved_transformations(value: Any) -> dict[str, list[dict[str, str]]]:
     if not isinstance(value, dict):
         raise ValueError("transformations must be an object keyed by table name")
@@ -315,6 +368,7 @@ def remove_project_entities(project_id: str, entities: set[str]) -> int:
         remaining.append(mapping)
     service.replace_all(remaining)
     state_repository.delete_stale_schema_vectors(project_id, [item.get("entity") for item in remaining if item.get("entity")])
+    state_repository.delete_project_vocabulary_entities(project_id, [item.get("entity") for item in remaining if item.get("entity")])
     for rule in state_repository.list_relation_rules(project_id):
         if rule.get("source_entity") in entities or rule.get("target_entity") in entities:
             state_repository.delete_relation_rule(project_id, rule["id"])
@@ -1369,11 +1423,35 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
     created_entities: list[str] = []
     pending_mappings: list[dict[str, Any]] = []
     schemas_by_source: dict[str, dict[str, Any]] = {}
+    plan_refs = {item["ref"] for item in plans}
+    unknown_vocabulary_refs = set(request.vocabulary_fields) - plan_refs
+    if unknown_vocabulary_refs:
+        raise HTTPException(status_code=400, detail={
+            "message": "vocabulary_fields 包含本次分析不存在的資料表 ref",
+            "unknown_refs": sorted(unknown_vocabulary_refs),
+        })
     for item in plans:
         source = item["source"]
         suggestion = item["suggestions"]
         fields = suggestion.get("mapping", {}).get("field_mappings", [])
-        properties = {field["name"]: {"column": field["source_column"], "type": field["type"], "label": field["label"], "searchable": field["searchable"]} for field in fields}
+        requested_vocabulary = request.vocabulary_fields.get(item["ref"])
+        available_vocabulary_columns = {field["source_column"] for field in fields}
+        if requested_vocabulary is not None and set(requested_vocabulary) - available_vocabulary_columns:
+            raise HTTPException(status_code=400, detail={
+                "message": f"資料表 {item['profile']['table']} 的 vocabulary_fields 包含未映射欄位",
+                "invalid_columns": sorted(set(requested_vocabulary) - available_vocabulary_columns),
+            })
+        for field in fields:
+            field["vocabulary_index_enabled"] = (
+                field["source_column"] in requested_vocabulary
+                if requested_vocabulary is not None
+                else bool(field.get("vocabulary_index_suggested", False))
+            )
+        properties = {field["name"]: {
+            "column": field["source_column"], "type": field["type"], "label": field["label"],
+            "searchable": field["searchable"],
+            "vocabulary_index": field["vocabulary_index_enabled"],
+        } for field in fields}
         relations: dict[str, Any] = {}
         source_profile = state_repository.get_source(source["id"])
         schema = {"tables": []}
@@ -1486,14 +1564,18 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
             mapping_service_for_project.save_mapping(mapping)
         raise
     schema_index = result.get("schema_index") or {}
+    vocabulary_index = result.get("vocabulary_index") or {}
     notice = "資料來源已完成分析，Mapping 已驗證並發布；圖譜會依既有來源讀取流程呈現資料。"
     if schema_index.get("status") == "scheduled":
         notice += " Schema 向量索引已排程更新。"
     elif schema_index.get("status") == "lexical_fallback":
         notice += " Embedding 尚未設定，AI 查詢目前會使用關鍵字排序。"
+    if vocabulary_index.get("status") == "scheduled":
+        notice += " 詞彙表正在背景建立。"
     return {"status": "published", "project_id": project_id, "sources": source_results,
             "entities": created_entities, "mapping_version": result.get("mapping_version"),
-            "job_id": result.get("job_id"), "schema_index": result.get("schema_index"), "tables": public_plans,
+            "job_id": result.get("job_id"), "schema_index": result.get("schema_index"),
+            "vocabulary_index": vocabulary_index, "tables": public_plans,
             "notice": notice}
 
 
@@ -1974,7 +2056,9 @@ def replace_mappings(request: MappingReplaceRequest, background_tasks: Backgroun
     get_mapping_service(request.project_id).replace_all(list(existing.values()))
     state_repository.delete_stale_schema_vectors(request.project_id, list(existing))
     schema_index = schedule_schema_navigation_refresh(request.project_id, background_tasks)
-    return {"status": "saved", "project_id": request.project_id, "count": len(mappings), "project_entity_count": len(existing), "schema_index": schema_index}
+    return {"status": "saved", "project_id": request.project_id, "count": len(mappings),
+            "project_entity_count": len(existing), "schema_index": schema_index,
+            "vocabulary_index": {"status": "deferred_until_publish"}}
 
 
 @router.get("/entity-alignments")
@@ -2164,6 +2248,9 @@ def start_build(
     # Internal publishing flows are followed by lazy query-time sync, so an
     # external embedding provider cannot delay their API response.
     schema_index = schedule_schema_navigation_refresh(request.project_id, background_tasks)
+    vocabulary_index = schedule_project_vocabulary_refresh(
+        request.project_id, background_tasks, request.entity_names or None
+    )
     job = create_job(source_id=source_id, project_id=request.project_id)
     job.mapping_version_id = version["id"]
     job.status = "done"
@@ -2171,7 +2258,7 @@ def start_build(
     job.result = {
         "mode": "projection", "mapping_version": version["version"], "data_quality": [],
         "data_quality_note": "發布只保存 Mapping 版本；來源資料品質檢查不在發布期間全表掃描。",
-        "schema_index": schema_index,
+        "schema_index": schema_index, "vocabulary_index": vocabulary_index,
     }
     job.logs = [{
         "step": "publish_mapping",
@@ -2191,6 +2278,7 @@ def start_build(
         "status": job.status,
         "mapping_version": version,
         "schema_index": schema_index,
+        "vocabulary_index": vocabulary_index,
     }
 
 
@@ -2245,12 +2333,14 @@ def save_mapping(
             mapping
         )
         schema_index = schedule_schema_navigation_refresh(request.project_id, background_tasks)
+        vocabulary_index = schedule_project_vocabulary_refresh(request.project_id, background_tasks, [request.entity])
 
         return {
             "status": "saved",
             "entity": request.entity,
             "file": str(file_path),
             "schema_index": schema_index,
+            "vocabulary_index": vocabulary_index,
         }
 
     except ValueError as e:

@@ -59,14 +59,19 @@ function createGraphExportSvg(nodes, edges, metadata) {
     const titleLines = title.match(/.{1,14}/gu) || [title];
     const titleSvg = titleLines.slice(0, 3).map((line, index) => `<text x="${x + 18}" y="${y + 31 + index * 21}" class="title">${escapeXml(line)}</text>`).join('');
     const subY = y + Math.min(nodeHeight - 13, 38 + Math.min(titleLines.length, 3) * 18);
-    const subtitle = `${node.data.kind === 'entity' ? '資料類型' : node.data.entity || ''} · ${node.data.sourceName || '來源未標示'}`;
+    const subtitle = node.data.kind === 'vocabulary'
+      ? `專案詞彙表 · ${node.data.term_count || 0} 個詞`
+      : `${node.data.kind === 'entity' ? '資料類型' : node.data.entity || ''} · ${node.data.sourceName || '來源未標示'}`;
     const borderRadius = node.data.kind === 'entity' ? 12 : 10;
     return `<g><rect x="${x}" y="${y}" width="${nodeWidth}" height="${nodeHeight}" rx="${borderRadius}" fill="#ffffff" stroke="${escapeXml(color)}" stroke-width="2"/><rect x="${x}" y="${y}" width="6" height="${nodeHeight}" rx="3" fill="${escapeXml(color)}"/>${titleSvg}<text x="${x + 18}" y="${subY}" class="subtitle" textLength="${Math.max(30, nodeWidth - 32)}" lengthAdjust="spacingAndGlyphs">${escapeXml(subtitle)}</text></g>`;
   }).join('');
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs><marker id="arrow" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><path d="M0,0 L9,3.5 L0,7 z" fill="#94a3b8"/></marker><style>text{font-family:Arial,"Noto Sans TC",sans-serif}.heading{font-size:21px;font-weight:700;fill:#172b4d}.meta{font-size:12px;fill:#64748b}.title{font-size:14px;font-weight:700;fill:#1e293b}.subtitle{font-size:10px;fill:#64748b}.edge-label{font-size:10px;fill:#475569;paint-order:stroke;stroke:#fff;stroke-width:5px;stroke-linejoin:round}.legend{font-size:11px;fill:#475569}</style></defs><rect width="100%" height="100%" fill="#f7fafb"/><text x="${padding}" y="36" class="heading">知識圖譜</text><text x="${padding}" y="58" class="meta">${nodes.length} 個節點 · ${edges.length} 條連線 · 僅包含目前已載入資料</text><g>${edgeSvg}</g><g>${nodesSvg}</g>${sourceLegend}</svg>`;
 }
 function displayNode(node) {
-  return { ...node, sourcePosition: 'right', targetPosition: 'left', data: { ...node.data, label: <div><strong>{node.data.displayName || node.data.entity}</strong><div style={{ fontSize: 11, color: '#64748b' }}>{node.data.kind === 'entity' ? '資料類型' : node.data.entity} · {node.data.sourceName || '來源未標示'}</div></div> } };
+  const subtitle = node.data.kind === 'vocabulary'
+    ? `專案詞彙表 · ${node.data.term_count || 0} 個詞`
+    : `${node.data.kind === 'entity' ? '資料類型' : node.data.entity} · ${node.data.sourceName || '來源未標示'}`;
+  return { ...node, sourcePosition: 'right', targetPosition: 'left', data: { ...node.data, label: <div><strong>{node.data.displayName || node.data.entity}</strong><div style={{ fontSize: 11, color: '#64748b' }}>{subtitle}</div></div> } };
 }
 function writeSnapshot(projectId, snapshot) {
   if (!snapshot) return;
@@ -199,6 +204,43 @@ function ConceptMappingPanel({ concept, projectId, paging, onLoadMore, onClose }
   </aside></>;
 }
 
+function VocabularyPanel({ projectId, onClose }) {
+  const [items, setItems] = useState([]);
+  const [keyword, setKeyword] = useState('');
+  const [appliedKeyword, setAppliedKeyword] = useState('');
+  const [searchRevision, setSearchRevision] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const closeButton = useRef(null);
+  const pageSize = 50;
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true); setError('');
+    const params = new URLSearchParams({ project_id: projectId, limit: String(pageSize), offset: String(offset) });
+    if (appliedKeyword) params.set('keyword', appliedKeyword);
+    request(`/query/graph/vocabulary?${params}`, { signal: controller.signal })
+      .then((result) => { if (!controller.signal.aborted) { setItems((current) => offset ? [...current, ...(result.items || [])] : result.items || []); setHasMore(!!result.has_more); } })
+      .catch((cause) => { if (!controller.signal.aborted) setError(cause.message); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [projectId, appliedKeyword, offset, searchRevision]);
+  useEffect(() => { closeButton.current?.focus(); }, []);
+  useEffect(() => { const handle = (event) => { if (event.key === 'Escape') onClose(); }; document.addEventListener('keydown', handle); return () => document.removeEventListener('keydown', handle); }, [onClose]);
+  function search(event) { event.preventDefault(); setItems([]); setOffset(0); setAppliedKeyword(keyword.trim()); setSearchRevision((value) => value + 1); }
+  return <><button type="button" className="graph-detail-backdrop" aria-label="關閉詞彙表" onClick={onClose} /><aside className="graph-detail-panel graph-detail-panel--concept" role="dialog" aria-modal="true" aria-label="專案詞彙表">
+    <div className="row-between"><Badge>專案詞彙表</Badge><button ref={closeButton} onClick={onClose}>關閉</button></div>
+    <h2 style={{ marginTop: 20 }}>已收錄詞彙</h2>
+    <p className="muted">保留各來源原始寫法與欄位位置。相似寫法分開顯示，不代表系統已判定它們相同。</p>
+    <form className="actions" onSubmit={search} style={{ margin: '16px 0' }}><input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="搜尋詞彙或資料類型" aria-label="搜尋詞彙表" /><button type="submit">搜尋</button></form>
+    {error ? <Notice error={error} /> : loading && !items.length ? <Loading text="正在讀取詞彙…" /> : !items.length ? <Empty title="目前沒有符合的詞彙">在 Mapping 中選取「納入詞彙表」的欄位並重新發布後，詞彙會出現在這裡。</Empty> : <>
+      <div className="table-scroll"><table><thead><tr><th>原始詞值</th><th>資料類型／欄位</th><th>來源</th><th>筆數</th></tr></thead><tbody>{items.map((item) => <tr key={item.term_id}><td>{item.value}</td><td>{item.entity_label} · {item.property_label || item.property}</td><td>{item.source_name} · {item.source_table}.{item.source_column}</td><td>{item.occurrences}</td></tr>)}</tbody></table></div>
+      <div className="row-between" style={{ marginTop: 14 }}><small>{items.length} 筆已載入{loading ? ' · 載入中…' : ''}</small>{hasMore && <button disabled={loading} onClick={() => setOffset((current) => current + pageSize)}>載入更多</button>}</div>
+    </>}
+  </aside></>;
+}
+
 function LazyProjectedGraph({ projectId }) {
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
@@ -208,6 +250,7 @@ function LazyProjectedGraph({ projectId }) {
   const [status, setStatus] = useState('載入資料模型…');
   const [selected, setSelected] = useState(null);
   const [conceptDetails, setConceptDetails] = useState(null);
+  const [vocabularyOpen, setVocabularyOpen] = useState(false);
   const [tableEntity, setTableEntity] = useState('');
   const [tableOpen, setTableOpen] = useState(false);
   const [table, setTable] = useState({ data: [] });
@@ -233,11 +276,11 @@ function LazyProjectedGraph({ projectId }) {
   useEffect(() => {
     const controller = new AbortController(); lifecycle.current = controller;
     const pending = expanding.current;
-    setReady(false); setError(''); setSelected(null); setConceptDetails(null);
+    setReady(false); setError(''); setSelected(null); setConceptDetails(null); setVocabularyOpen(false);
     request(`/query/graph?project_id=${projectId}`, { signal: controller.signal }).then((graph) => {
       if (controller.signal.aborted) return;
       const sourceNames = [...new Set(graph.nodes.map((item) => item.source_name))];
-      const meta = Object.fromEntries(graph.nodes.map((item) => [item.id, { name: item.source_name, color: palette[sourceNames.indexOf(item.source_name) % palette.length] }]));
+      const meta = Object.fromEntries(graph.nodes.map((item) => [item.id, { name: item.source_name, kind: item.kind || 'entity', color: palette[sourceNames.indexOf(item.source_name) % palette.length] }]));
       setMetadata(meta); setRevision(graph.model_revision);
       let saved;
       try { saved = JSON.parse(sessionStorage.getItem(stateKey(projectId))); } catch { /* Ignore corrupt cache. */ }
@@ -246,7 +289,7 @@ function LazyProjectedGraph({ projectId }) {
         setEntityPaging(saved.entityPaging || {});
         setStatus('已還原展開狀態。右鍵概念節點可查看詳細資訊與 Mapping YAML。');
       } else {
-        setNodes(graph.nodes.map((entity, index) => displayNode({ id: `entity:${entity.id}`, position: { x: 70 + index % 4 * 245, y: 70 + Math.floor(index / 4) * 150 }, data: { kind: 'entity', entity: entity.id, displayName: entity.label, sourceName: meta[entity.id].name, created_at: entity.created_at }, style: { width: 210, border: `2px solid ${meta[entity.id].color}`, borderRadius: 12, background: '#f7fbff' } })));
+        setNodes(graph.nodes.map((entity, index) => displayNode({ id: `entity:${entity.id}`, position: { x: 70 + index % 4 * 245, y: 70 + Math.floor(index / 4) * 150 }, data: { ...entity, kind: entity.kind || 'entity', entity: entity.id, displayName: entity.label, sourceName: meta[entity.id].name }, style: { width: 210, border: `2px solid ${meta[entity.id].color}`, borderRadius: 12, background: entity.kind === 'vocabulary' ? '#fff8e8' : '#f7fbff' } })));
         setEdges(graph.edges.map((edge, index) => ({ id: `schema:${index}`, source: `entity:${edge.source}`, target: `entity:${edge.target}`, label: edge.label, style: { stroke: '#94a3b8', strokeDasharray: edge.identity_mapping ? '5 4' : undefined } })));
         setViewport(null); setTableEntity(''); setTableOpen(false); setActiveLayout('network');
         setEntityPaging({});
@@ -338,12 +381,14 @@ function LazyProjectedGraph({ projectId }) {
     finally { expanding.current.delete(node.id); }
   }
   async function click(_, node) {
+    if (node.data.kind === 'vocabulary') { setVocabularyOpen(true); return; }
     if (tableOpen) { setTableEntity(node.data.entity); setKeyword(''); }
     if (node.data.kind !== 'entity') setSelected(node);
     await expandNode(node);
   }
   function openConceptDetails(event, node) {
     event.preventDefault();
+    if (node.data.kind === 'vocabulary') { setVocabularyOpen(true); return; }
     if (node.data.kind === 'entity') setConceptDetails({ entity: node.data.entity, label: node.data.displayName, sourceName: node.data.sourceName });
   }
   function loadNextEntityBatch(entity) {
@@ -445,10 +490,10 @@ function LazyProjectedGraph({ projectId }) {
         {[['network', '網路'], ['tree', '分層'], ['radial', '環狀']].map(([value, label]) => <button key={value} aria-pressed={activeLayout === value} className={activeLayout === value ? 'primary' : ''} onClick={() => arrange(value)}>{label}</button>)}
         <button onClick={() => { setTableOpen(!tableOpen); if (!tableEntity) setTableEntity(nodes[0]?.data.entity || ''); }}>實例列表</button><button onClick={() => flow?.fitView({ padding: .25 })}>適合視窗</button><button onClick={downloadGraphPng} disabled={!ready || !nodes.length || exporting}>{exporting ? '產生中…' : '下載 PNG'}</button><button onClick={reset}>重新載入</button>
       </div></div>
-      <div className="row-between" style={{ marginTop: 8 }}><small role="status">{status}</small><div className="actions"><select aria-label="定位節點" value={locate} onChange={(event) => { setLocate(event.target.value); const node = nodes.find((item) => item.id === event.target.value); if (node) flow?.fitView({ nodes: [node], maxZoom: 1.3, padding: .5 }); }}><option value="">定位節點…</option>{nodes.map((node) => <option key={node.id} value={node.id}>{node.data.displayName} · {node.data.entity}</option>)}</select></div></div>
+      <div className="row-between" style={{ marginTop: 8 }}><small role="status">{status}</small><div className="actions"><select aria-label="定位節點" value={locate} onChange={(event) => { setLocate(event.target.value); const node = nodes.find((item) => item.id === event.target.value); if (node) flow?.fitView({ nodes: [node], maxZoom: 1.3, padding: .5 }); }}><option value="">定位節點…</option>{nodes.map((node) => <option key={node.id} value={node.id}>{node.data.displayName} · {node.data.kind === 'vocabulary' ? '詞彙表' : node.data.entity}</option>)}</select></div></div>
       <form onSubmit={searchGraph} className="actions" style={{ marginTop: 10, alignItems: 'center' }} aria-label="搜尋圖譜實例" aria-busy={searchBusy}>
         <input aria-label="搜尋圖譜實例" placeholder="搜尋未載入的實例…" value={graphSearch} onChange={(event) => setGraphSearch(event.target.value)} />
-        <select aria-label="搜尋資料類型" value={searchEntity} onChange={(event) => setSearchEntity(event.target.value)}><option value="">所有資料類型</option>{Object.keys(metadata).map((entity) => <option key={entity} value={entity}>{entity}</option>)}</select>
+        <select aria-label="搜尋資料類型" value={searchEntity} onChange={(event) => setSearchEntity(event.target.value)}><option value="">所有資料類型</option>{Object.keys(metadata).filter((entity) => metadata[entity].kind !== 'vocabulary').map((entity) => <option key={entity} value={entity}>{entity}</option>)}</select>
         <button type="submit" disabled={searchBusy}>{searchBusy ? '搜尋中…' : '搜尋圖譜'}</button>
         {searchMessage && <small role="status">{searchMessage}</small>}
       </form>
@@ -460,9 +505,10 @@ function LazyProjectedGraph({ projectId }) {
       {!ready ? <Loading text="正在載入圖譜…" /> : !nodes.length ? <Empty title="還沒有可探索的資料類型">請先到資料模型建立 Entity。</Empty> : <ReactFlow nodes={nodes} edges={edges} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onNodeClick={click} onNodeContextMenu={openConceptDetails} onInit={setFlow} onMoveEnd={(_, value) => setViewport(value)} fitView={!viewport} fitViewOptions={{ padding: .25, maxZoom: 1.1 }}><Controls /><Background /></ReactFlow>}
       {selected && <InstancePanel key={selected.id} node={selected} projectId={projectId} onClose={() => setSelected(null)} onSave={save} />}
       {conceptDetails && <ConceptMappingPanel key={conceptDetails.entity} concept={conceptDetails} projectId={projectId} paging={entityPaging[conceptDetails.entity]} onLoadMore={() => loadNextEntityBatch(conceptDetails.entity)} onClose={() => setConceptDetails(null)} />}
+      {vocabularyOpen && <VocabularyPanel projectId={projectId} onClose={() => setVocabularyOpen(false)} />}
     </div>
-    {tableOpen && <section className="graph-table-panel">
-      <div className="row-between"><div className="actions"><select aria-label="列表資料類型" value={tableEntity} onChange={(event) => { setTableEntity(event.target.value); setKeyword(''); }}><option value="">選擇資料類型</option>{Object.keys(metadata).map((entity) => <option key={entity}>{entity}</option>)}</select><input aria-label="搜尋實例" placeholder="搜尋映射欄位" value={keyword} onChange={(event) => setKeyword(event.target.value)} /><small>最多顯示 50 筆 · 已載入 {table.data.length} 筆</small></div><button onClick={() => setTableOpen(false)}>關閉列表</button></div>
+      {tableOpen && <section className="graph-table-panel">
+      <div className="row-between"><div className="actions"><select aria-label="列表資料類型" value={tableEntity} onChange={(event) => { setTableEntity(event.target.value); setKeyword(''); }}><option value="">選擇資料類型</option>{Object.keys(metadata).filter((entity) => metadata[entity].kind !== 'vocabulary').map((entity) => <option key={entity}>{entity}</option>)}</select><input aria-label="搜尋實例" placeholder="搜尋映射欄位" value={keyword} onChange={(event) => setKeyword(event.target.value)} /><small>最多顯示 50 筆 · 已載入 {table.data.length} 筆</small></div><button onClick={() => setTableOpen(false)}>關閉列表</button></div>
       {tableLoading ? <Loading /> : !table.data.length ? <Empty title="沒有符合的資料">可清除搜尋條件或選擇其他資料類型。</Empty> : <><details className="graph-column-picker"><summary>顯示欄位</summary><div>{Object.keys(table.data[0]).map((field) => <label key={field}><input type="checkbox" checked={!(hiddenColumns[tableEntity] || []).includes(field)} onChange={(event) => setHiddenColumns((current) => ({ ...current, [tableEntity]: event.target.checked ? (current[tableEntity] || []).filter((item) => item !== field) : [...(current[tableEntity] || []), field] }))} />{field}</label>)}</div></details><div className="table-scroll"><table><thead><tr><th>操作</th>{Object.keys(table.data[0]).filter((field) => !(hiddenColumns[tableEntity] || []).includes(field)).map((field) => <th key={field}>{field}</th>)}</tr></thead><tbody>{table.data.map((row, index) => <tr key={index}><td><button onClick={() => setSelected({ id: `${tableEntity}:${row[table.primary_key]}`, data: { kind: 'record', entity: tableEntity, source_id: row[table.primary_key], displayName: String(row[table.display_column] ?? row[table.primary_key]), properties: row, editable_fields: table.editable_fields, sourceName: metadata[tableEntity]?.name } })}>檢視／編輯</button></td>{Object.keys(table.data[0]).filter((field) => !(hiddenColumns[tableEntity] || []).includes(field)).map((field) => <td key={field}>{row[field] == null ? '—' : typeof row[field] === 'object' ? JSON.stringify(row[field]) : String(row[field])}</td>)}</tr>)}</tbody></table></div></>}
     </section>}
   </div>;

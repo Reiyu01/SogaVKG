@@ -334,6 +334,8 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
   const [schemaLoading, setSchemaLoading] = useState(false);
   const [schemaError, setSchemaError] = useState(null);
   const [generatingDescriptionEntity, setGeneratingDescriptionEntity] = useState('');
+  const [vocabularyRecommendationBusy, setVocabularyRecommendationBusy] = useState(false);
+  const [vocabularyRecommendationMessage, setVocabularyRecommendationMessage] = useState('');
 
   const [selectedTables, setSelectedTables] = useState(initialSourceId ? [] : restoredSelectionKeys(restoredDraft));
   const [entities, setEntities] = useState(initialSourceId ? [] : restoredDraft?.entities || []);
@@ -671,7 +673,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
             nodeLabel: mapping.source?.node_label || mapping.entity,
             displayProperty: mapping.display_property || '',
             primaryKey: mapping.ingestion?.primary_key || entity.primaryKey,
-            properties: Object.entries(mapping.properties || {}).map(([property, definition]) => ({ ...definition, property, column: definition.column })),
+            properties: Object.entries(mapping.properties || {}).map(([property, definition]) => ({ ...definition, vocabularyIndex: !!definition.vocabulary_index, property, column: definition.column })),
             relations: Object.entries(mapping.relations || {}).map(([name, definition]) => ({
               name, label: definition.label || name, relationshipType: definition.relationship_type || name.toUpperCase(),
               foreignKey: definition.ingestion?.foreign_key, targetKey: definition.ingestion?.target_key,
@@ -792,6 +794,51 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
     return () => clearInterval(timer);
     }, [jobId, fixedProjectId, navigate, saveToResourceLibrary, resourceVisibilityScope, knowledgeName]);
 
+async function recommendVocabularyFields() {
+  const selected = entities.filter((entity) => selectedTables.includes(mappingKey(entity)));
+  if (!selected.length) return;
+  const tables = selected.map((entity) => ({ kind: 'source', source_id: entity.sourceId || sourceId, table: entity.sourceTable }));
+  if (tables.some((item) => !item.source_id)) {
+    setVocabularyRecommendationMessage('請先儲存並驗證資料來源，再產生詞彙欄位建議。');
+    return;
+  }
+  setVocabularyRecommendationBusy(true);
+  setVocabularyRecommendationMessage('AI 正在參照本次選取的資料表與既有 Mapping 分析詞彙欄位…');
+  try {
+    const results = [];
+    for (let offset = 0; offset < tables.length; offset += 20) {
+      const response = await authenticatedFetch(apiUrl(`/builder/projects/${encodeURIComponent(projectId)}/data-preflight/batch`), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tables: tables.slice(offset, offset + 20), include_samples: false }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(formatApiError(body, response.status));
+      results.push(...(body.results || []));
+    }
+    const suggestions = new Map(results.map((item) => [`${item.source?.id}::${item.source?.table || item.profile?.table}`, item.suggestions?.mapping?.field_mappings || []]));
+    const next = structuredClone(entities);
+    let recommended = 0;
+    next.forEach((entity) => {
+      if (!selectedTables.includes(mappingKey(entity))) return;
+      const sourceKey = `${entity.sourceId || sourceId}::${entity.sourceTable}`;
+      const fields = new Map((suggestions.get(sourceKey) || []).map((field) => [field.source_column, field]));
+      entity.properties = entity.properties.map((property) => {
+        const field = fields.get(property.column);
+        if (!field) return property;
+        const enabled = !!field.vocabulary_index_suggested;
+        if (enabled) recommended += 1;
+        return { ...property, vocabularyIndex: enabled, vocabularyReason: field.vocabulary_reason || '' };
+      });
+    });
+    setEntities(next);
+    setVocabularyRecommendationMessage(`已完成建議：${recommended} 個欄位已勾選。請逐表確認，可自行取消或增加。`);
+  } catch (error) {
+    setVocabularyRecommendationMessage(`無法產生詞彙欄位建議：${error.message}`);
+  } finally {
+    setVocabularyRecommendationBusy(false);
+  }
+}
+
 async function startBuild() {
   if (publishLock.current) return;
   publishLock.current = true;
@@ -850,7 +897,8 @@ async function startBuild() {
           property.property,
           { column: property.column, type: property.type, ...(property.label ? { label: property.label } : {}),
             ...(property.searchable !== undefined ? { searchable: property.searchable } : {}),
-            ...(property.fulltext !== undefined ? { fulltext: property.fulltext } : {}) },
+            ...(property.fulltext !== undefined ? { fulltext: property.fulltext } : {}),
+            vocabulary_index: !!property.vocabularyIndex },
         ])),
         relations: Object.fromEntries((entity.relations || []).map((relation) => [
           relation.name,
@@ -1688,22 +1736,17 @@ async function startBuild() {
                 />
                 </div>
 
-                <div
-                style={{
-                    fontWeight: 600,
-                    fontSize: 13,
-                    marginBottom: 8,
-                }}
-                >
-                要顯示的欄位
-                <HelpTip>左側是原始欄位；中間是它在知識圖譜中的名稱。名稱可調整，但原始欄位不會被修改。</HelpTip>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 8, flexWrap: 'wrap' }}>
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>要顯示的欄位 <HelpTip>左側是原始欄位；中間是它在知識圖譜中的名稱。名稱可調整，但原始欄位不會被修改。</HelpTip></div>
+                  <button type="button" disabled={vocabularyRecommendationBusy} onClick={recommendVocabularyFields}>{vocabularyRecommendationBusy ? 'AI 分析中…' : 'AI 建議詞彙欄位'}</button>
                 </div>
+                {vocabularyRecommendationMessage && <small role="status" style={{ display: 'block', marginBottom: 8 }}>{vocabularyRecommendationMessage}</small>}
 
                 <div
                 style={{
                     display: 'grid',
                     gridTemplateColumns:
-                    '1fr 50px 1fr 130px',
+                    'minmax(120px, 1fr) 36px minmax(120px, 1fr) 110px minmax(130px, 1fr)',
                     gap: 8,
                     alignItems: 'center',
                 }}
@@ -1736,6 +1779,8 @@ async function startBuild() {
                 >
                     資料格式
                 </div>
+
+                <div style={{ fontSize: 12, color: '#777' }}>納入詞彙表 <HelpTip>勾選後，系統會保留此欄的原始詞值及來源，供 AI 查詢時找候選值；相似寫法不會自動合併。</HelpTip></div>
 
                 {entity.properties.map(
                     (property, propertyIndex) => (
@@ -1839,6 +1884,15 @@ async function startBuild() {
                             boolean
                         </option>
                         </select>
+
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }} title={property.vocabularyReason || '詞彙表會保存原始詞值與來源欄位。'}>
+                          <input type="checkbox" checked={!!property.vocabularyIndex} onChange={(event) => {
+                            const next = structuredClone(entities);
+                            next[entityIndex].properties[propertyIndex].vocabularyIndex = event.target.checked;
+                            setEntities(next);
+                          }} />
+                          {property.vocabularyReason ? '已依 AI 建議' : '收錄詞彙'}
+                        </label>
                     </div>
                     )
                 )}
@@ -2473,10 +2527,11 @@ async function startBuild() {
                     (property) => [
                         property.property,
                         {
-                        column:
-                            property.column,
-                        type:
-                            property.type,
+                        column: property.column,
+                        type: property.type,
+                        ...(property.label ? { label: property.label } : {}),
+                        ...(property.searchable !== undefined ? { searchable: property.searchable } : {}),
+                        vocabulary_index: !!property.vocabularyIndex,
                         },
                     ]
                     )

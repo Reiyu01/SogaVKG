@@ -22,6 +22,7 @@ from app.services.nl_query_graph import NLQueryGraph
 from app.services.graph_projection import GraphProjectionService
 from app.services.sqlite_semantic_query import SQLiteSemanticQueryService
 from app.services.schema_navigation import SchemaNavigationService
+from app.services.project_vocabulary import ProjectVocabularyService
 from app.services.source_resolution import resolve_entity_source_adapters
 from app.services.mapping_relations import mapping_relations, migrate_legacy_relations, represented_legacy_relation_ids
 from app.services.mapping_service import MappingService
@@ -122,6 +123,7 @@ def get_nl_graph(project_id: str) -> NLQueryGraph:
         schema_navigation=SchemaNavigationService(
             state_repository, project_id, mapper, relations, alignments,
         ),
+        vocabulary_service=ProjectVocabularyService(state_repository, project_id),
         source_profiles=[{key: source.get(key) for key in ("id", "name", "source_type")} for source in state_repository.list_sources(project_id)],
     )
 
@@ -256,6 +258,7 @@ def get_graph(project_id: str):
         nodes.append(
             {
                 "id": entity,
+                "kind": "entity",
                 "label": mapping.get(
                     "label",
                     entity,
@@ -303,15 +306,45 @@ def get_graph(project_id: str):
                 "target_column": alignment["target_column"],
             },
         })
+    vocabulary_entities = [
+        (entity, mapping) for entity, mapping in mapper.mappings.items()
+        if any(isinstance(definition, dict) and definition.get("vocabulary_index")
+               for definition in (mapping.get("properties") or {}).values())
+    ]
+    vocabulary_summary = state_repository.project_vocabulary_summary(project_id)
+    if vocabulary_entities:
+        vocabulary_node_id = "__project_vocabulary__"
+        nodes.append({
+            "id": vocabulary_node_id, "kind": "vocabulary", "label": "詞彙表",
+            "source_name": "專案詞彙索引", "term_count": vocabulary_summary["term_count"],
+            "created_at": vocabulary_summary.get("updated_at"),
+            "properties": ["詞彙", "來源資料類型", "來源欄位", "出現次數"],
+            "searchable_properties": ["詞彙"],
+        })
+        edges.extend({"source": vocabulary_node_id, "target": entity, "label": "收錄詞彙"}
+                     for entity, _ in vocabulary_entities)
     return {
         "nodes": nodes,
         "edges": edges,
         "model_revision": hashlib.sha256(json.dumps(
             {"mappings": mapper.mappings, "alignments": state_repository.list_entity_alignments(project_id),
+             "vocabulary": vocabulary_summary,
              "sources": [(item["id"], item["updated_at"]) for item in sources.values()]},
             sort_keys=True, default=str,
         ).encode()).hexdigest(),
     }
+
+
+@router.get("/graph/vocabulary")
+def get_project_vocabulary(
+    project_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
+    keyword: str | None = Query(default=None, max_length=200),
+):
+    if state_repository.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return state_repository.list_project_vocabulary(project_id, limit=limit, offset=offset, keyword=keyword)
 
 
 @router.get("/graph/concepts/{entity}/mapping")

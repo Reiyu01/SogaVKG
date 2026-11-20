@@ -460,7 +460,7 @@ export default function DataImportPage() {
         return { entity, label: item.suggestions?.entity?.label || sourceTable, description: item.suggestions?.entity?.description || '', sourceType, sourceId: item.sourceId, sourceTable, nodeLabel: entity, displayProperty: item.suggestions?.mapping?.display_property || '', primaryKey: key,
           properties: (item.profile.columns || []).map((column) => {
             const field = propertyByColumn.get(column.name);
-            return { column: column.name, property: field?.name || column.name, label: field?.label || column.name, type: field?.type || (/int|real|num|decimal|float|double/i.test(column.type || '') ? 'number' : /bool/i.test(column.type || '') ? 'boolean' : 'string'), searchable: field?.searchable ?? true, primaryKey: column.name === key };
+            return { column: column.name, property: field?.name || column.name, label: field?.label || column.name, type: field?.type || (/int|real|num|decimal|float|double/i.test(column.type || '') ? 'number' : /bool/i.test(column.type || '') ? 'boolean' : 'string'), searchable: field?.searchable ?? true, vocabularyIndex: field?.vocabulary_index_enabled ?? field?.vocabulary_index_suggested ?? false, primaryKey: column.name === key };
           }), relations: [], _batchRef: item.ref };
       });
       const entityBySourceTable = new Map(generatedEntities.map((entity) => [`${entity.sourceId}::${entity.sourceTable}`, entity.entity]));
@@ -518,6 +518,23 @@ export default function DataImportPage() {
       navigate(`/projects/${encodeURIComponent(projectId)}/build?tab=configure`);
     } catch (e) { setError(e.message); }
     finally { setRegistering(false); }
+  }
+
+  function updateVocabularySelection(ref, sourceColumn, enabled) {
+    const update = (item) => item.ref !== ref ? item : {
+      ...item,
+      suggestions: {
+        ...item.suggestions,
+        mapping: {
+          ...item.suggestions?.mapping,
+          field_mappings: (item.suggestions?.mapping?.field_mappings || []).map((field) => field.source_column === sourceColumn
+            ? { ...field, vocabulary_index_enabled: enabled }
+            : field),
+        },
+      },
+    };
+    setBatchResults((current) => current.map(update));
+    setAnalysis((current) => current?.ref === ref ? update(current) : current);
   }
 
   const relationCandidatesForBatch = batchResults.flatMap((result) => (result.suggestions?.relation_suggestions || []).flatMap((suggestion) => {
@@ -598,7 +615,7 @@ export default function DataImportPage() {
         const propertyByColumn = new Map(fieldMappings.map((field) => [field.source_column, field]));
         const properties = Object.fromEntries((item.profile.columns || []).map((column) => {
           const field = propertyByColumn.get(column.name);
-          return [field?.name || column.name, { column: column.name, label: field?.label || column.name, type: field?.type || (/int|real|num|decimal|float|double/i.test(column.type || '') ? 'number' : /bool/i.test(column.type || '') ? 'boolean' : 'string'), searchable: field?.searchable ?? true }];
+          return [field?.name || column.name, { column: column.name, label: field?.label || column.name, type: field?.type || (/int|real|num|decimal|float|double/i.test(column.type || '') ? 'number' : /bool/i.test(column.type || '') ? 'boolean' : 'string'), searchable: field?.searchable ?? true, vocabulary_index: field?.vocabulary_index_enabled ?? field?.vocabulary_index_suggested ?? false }];
         }));
         const relations = relationChoices.filter((choice) => choice.resultRef === item.ref && confirmedRelations[choice.groupKey]).flatMap((choice) => {
           const candidate = choice.candidate;
@@ -742,7 +759,7 @@ export default function DataImportPage() {
           <p>{suggestions?.summary || `我看過「${analysisTableName}」的欄位與資料，以下列出有依據的建議。`}</p>
           {suggestions?.entity?.description && <p><strong>資料類型描述：</strong>{suggestions.entity.description}</p>}
           {suggestions?.user_instructions?.filter((item) => item.step !== '資料關係').map((item, index) => <p key={`${item.step}-${index}`}><strong>{item.step}：</strong>{item.action}{item.reason ? ` ${item.reason}` : ''}</p>)}
-          {suggestions?.mapping?.field_mappings?.length > 0 && <details className="data-import-field-mapping"><summary>檢視 AI 建議欄位對應（{suggestions.mapping.field_mappings.length} 欄）</summary><div className="table-scroll"><table><thead><tr><th>來源欄位</th><th>Mapping 屬性</th><th>顯示名稱</th><th>節點顯示</th></tr></thead><tbody>{suggestions.mapping.field_mappings.map((field) => <tr key={field.source_column}><td><code>{field.source_column}</code></td><td><code>{field.name}</code></td><td>{field.label}</td><td>{field.name === suggestions.mapping.display_property ? '是' : ''}</td></tr>)}</tbody></table></div></details>}
+          {suggestions?.mapping?.field_mappings?.length > 0 && <details className="data-import-field-mapping"><summary>檢視 AI 建議欄位對應（{suggestions.mapping.field_mappings.length} 欄）</summary><div className="table-scroll"><table><thead><tr><th>來源欄位</th><th>Mapping 屬性</th><th>顯示名稱</th><th>節點顯示</th><th>納入詞彙表 <span title="系統會保留此欄的原始詞值和來源欄位，供 AI 查詢時尋找候選值。相似寫法不會自動合併。" aria-label="詞彙表說明" role="img">ⓘ</span></th></tr></thead><tbody>{suggestions.mapping.field_mappings.map((field) => <tr key={field.source_column}><td><code>{field.source_column}</code></td><td><code>{field.name}</code></td><td>{field.label}</td><td>{field.name === suggestions.mapping.display_property ? '是' : ''}</td><td><label><input type="checkbox" checked={field.vocabulary_index_enabled ?? field.vocabulary_index_suggested ?? false} onChange={(event) => updateVocabularySelection(analysis.ref, field.source_column, event.target.checked)} />{field.vocabulary_index_suggested ? 'AI 建議' : ''}</label>{field.vocabulary_reason && <small title={field.vocabulary_reason} style={{ display: 'block', maxWidth: 220 }}>{field.vocabulary_reason}</small>}</td></tr>)}</tbody></table></div></details>}
           {suggestions?.primary_key?.generate_platform_id && <details className="data-import-source-guide"><summary>查看 {sourceEditGuide.title} 的修改方式</summary><p>{sourceEditGuide.body}</p>{sourceEditGuide.code && <pre><code>{sourceEditGuide.code}</code></pre>}</details>}
           {suggestions?.cleanup_suggestions?.length > 0 && <p><strong>這次預覽的整理：</strong>{suggestions.cleanup_suggestions.filter((item) => item.apply_by_default).map((item) => item.operation === 'trim_whitespace' ? `移除「${item.column}」前後空白` : `將「${item.column}」空白字串轉成空值`).join('；') || '沒有欄位清理操作'}。下方右側可查看結果。</p>}
           {suggestions?.primary_key?.action === 'keep_existing' && !suggestions?.user_instructions?.length && !suggestions?.relation_suggestions?.length && !suggestions?.cleanup_suggestions?.length && <p className="muted">目前沒有其他必須修改的項目。</p>}
