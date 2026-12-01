@@ -285,7 +285,11 @@ def authenticate_project_api_key(request: Request, project_id: str, scope: str) 
 async def auth_scope_middleware(request: Request, call_next):
     path = request.url.path
     external_query_route = re.fullmatch(r"/api/v1/projects/[^/]+/query", path) is not None
-    external_ingestion_route = re.fullmatch(r"/api/v1/projects/[^/]+/auto-build", path) is not None
+    external_ingestion_route = (
+        re.fullmatch(r"/api/v1/projects/[^/]+/auto-build", path) is not None
+        or (request.method == "POST" and re.fullmatch(r"/api/v1/projects/[^/]+/auto-build/relations", path) is not None)
+        or (request.method == "GET" and re.fullmatch(r"/api/v1/projects/[^/]+/auto-build/attempts/[^/]+", path) is not None)
+    )
     if request.method == "OPTIONS" or path in {"/health", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc", "/integrations/google/callback"} or path.startswith("/automation/webhooks/") or path.startswith("/auth/") or path == "/teams" or path.startswith("/teams/") or path.startswith("/collaboration/") or path == "/notifications" or path.startswith("/notifications/") or external_query_route or external_ingestion_route:
         return await call_next(request)
     user = current_user(request)

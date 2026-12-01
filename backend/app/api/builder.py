@@ -1,5 +1,8 @@
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi.responses import JSONResponse
 import base64
+import hashlib
+import re
 from pydantic import BaseModel, Field
 from pathlib import Path
 import shutil
@@ -8,6 +11,7 @@ import uuid
 import json
 import logging
 from datetime import datetime, timezone
+from functools import lru_cache
 from urllib.parse import unquote
 
 from app.core.config import (
@@ -25,7 +29,7 @@ from app.services.ingestion_job import (
     create_job,
     get_job,
 )
-from typing import Any
+from typing import Any, Literal
 from app.services.mapping_service import MappingService
 from app.services.data_quality import preview_mappings_by_source
 from app.services.source_resolution import resolve_entity_source_adapters
@@ -43,9 +47,12 @@ from app.services.mapping_relations import (
 )
 from app.services.schema_navigation import SchemaNavigationService
 from app.services.project_vocabulary import ProjectVocabularyService
+from app.services.relation_backfill import find_published_relation_candidates, plan_published_relations
 from app.services.data_preflight import (
     profile_table, preview_transformations, propose_import_plan, propose_import_batch_plans,
-    relation_candidates, relation_candidates_for_batch,
+    relation_candidates, relation_candidates_for_batch, relation_schema_query, select_relation_tables,
+    basic_import_mapping, propose_automatic_relations, verify_automatic_relations,
+    DEFAULT_RELATION_TABLE_LIMIT, MAX_RELATION_SAMPLE_ROWS,
 )
 from app.services.uploaded_table_adapter import UploadedTableAdapter, upload_directory
 from app.services.prepared_dataset import create_prepared_dataset, prepared_dataset_directory
@@ -147,7 +154,11 @@ class DataPreflightBatchItem(BaseModel):
     upload_id: str | None = None
     table: str = Field(min_length=1, max_length=200)
 
-class DataPreflightBatchRequest(BaseModel):
+class RelationDiscoveryOptions(BaseModel):
+    relation_table_limit: int = Field(default=DEFAULT_RELATION_TABLE_LIMIT, ge=1, le=30)
+    additional_relation_entities: list[str] = Field(default_factory=list, max_length=30)
+
+class DataPreflightBatchRequest(RelationDiscoveryOptions):
     tables: list[DataPreflightBatchItem] = Field(min_length=1, max_length=20)
     include_samples: bool = False
 
@@ -161,13 +172,19 @@ class AutoBuildSourceRequest(BaseModel):
     filename: str | None = Field(default=None, max_length=255)
     file_base64: str | None = Field(default=None, max_length=MAX_UPLOAD_BASE64_CHARS)
 
-class AutoBuildRequest(BaseModel):
+class AutoBuildRequest(RelationDiscoveryOptions):
     sources: list[AutoBuildSourceRequest] = Field(min_length=1, max_length=20)
+    build_mode: Literal["full", "auto_relations"] = "full"
     include_samples: bool = False
     confirmed_relation_ids: list[str] = Field(default_factory=list, max_length=100)
     # Optional per-table override keyed by the stable table ref returned by preflight.
     # Omitted means use the AI recommendations; an explicit empty list disables indexing.
     vocabulary_fields: dict[str, list[str]] = Field(default_factory=dict)
+
+
+class RelationBackfillRequest(BaseModel):
+    after: str | None = Field(default=None, max_length=200)
+    limit: int = Field(default=8, ge=1, le=20)
 
 class DataPreviewRequest(DataPreflightRequest):
     transformations: list[dict[str, Any]] = Field(default_factory=list)
@@ -330,6 +347,7 @@ def validate_saved_transformations(value: Any) -> dict[str, list[dict[str, str]]
 def _project_mapping_context(project_id: str) -> list[dict[str, Any]]:
     sources = {item["id"]: item for item in state_repository.list_sources(project_id)}
     return [{"entity": item.get("entity"), "label": item.get("label"),
+             "description": item.get("description"),
              "source_id": item.get("ingestion", {}).get("source_id"),
              "source_name": sources.get(item.get("ingestion", {}).get("source_id"), {}).get("name"),
              "table": item.get("ingestion", {}).get("source_table") or item.get("source", {}).get("table"),
@@ -1090,6 +1108,10 @@ def data_import_preflight(project_id: str, body: DataPreflightRequest):
 @router.post("/projects/{project_id}/data-preflight/batch")
 def data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest):
     """Analyze only explicitly selected tables and compare them with each other and existing Mappings."""
+    return _data_import_batch_preflight(project_id, body)
+
+
+def _data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest, *, auto_relations: bool = False):
     seen: set[tuple[str, str, str]] = set()
     profiles: list[dict[str, Any]] = []
     result_sources: dict[str, dict[str, Any]] = {}
@@ -1130,12 +1152,40 @@ def data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest
             except Exception as error:
                 raise source_error_http_exception(active_source_type, error, prefix=f"讀取資料表「{item.table}」失敗") from error
             ref = f"{item.kind}:{identifier}:{item.table}"
+            if auto_relations:
+                plan = basic_import_mapping(profile, adapter)
+                if plan["review_status"] == "changes_required" and source_info["source_type"] in {
+                    "sqlite", "postgresql", "google_sheets", "uploaded_file", "prepared_dataset",
+                }:
+                    declared_foreign_keys = profile["declared_foreign_keys"]
+                    try:
+                        snapshot = _create_prepared_source(
+                            project_id, item.table, adapter, plan["entity"]["name"], "snapshot", [], [],
+                            {"kind": item.kind, "source_id": identifier, "source_type": source_info["source_type"],
+                             "name": source_info["name"]},
+                            automatic_snapshot_columns=[column["name"] for column in profile["columns"]],
+                        )
+                        source_info = snapshot["source"]
+                        adapter = create_source_adapter(source_info["source_type"], source_info["config"])
+                        profile = profile_table(adapter, item.table)
+                    except Exception as error:
+                        raise source_error_http_exception(active_source_type, error, prefix=f"建立「{item.table}」的資料快照失敗") from error
+                    profile["declared_foreign_keys"] = declared_foreign_keys
+                    profile["snapshot_identity"] = {
+                        "original_source_id": identifier, "source_id": source_info["id"],
+                        "primary_key": snapshot["dataset"]["primary_key"], "sync_policy": "snapshot",
+                    }
+                    identifier = source_info["id"]
             profile.update({"ref": ref, "source_id": identifier, "source_name": source_info.get("name"), "kind": item.kind})
             profiles.append(profile)
             adapters_by_ref[ref] = adapter
             result_sources[ref] = {"kind": item.kind, "id": identifier, "name": source_info.get("name"), "source_type": source_info.get("source_type"), "table": item.table}
             adapters_by_source[identifier] = adapter
 
+        basic_plans = {
+            profile["ref"]: basic_import_mapping(profile, adapters_by_ref[profile["ref"]]) for profile in profiles
+        } if auto_relations else {}
+        keys_ready = all(plan["review_status"] != "changes_required" for plan in basic_plans.values())
         targets = [{
             "source_id": profile["source_id"], "source_name": profile["source_name"], "table": profile["table"],
             "columns": [item["name"] for item in profile["columns"]],
@@ -1144,58 +1194,102 @@ def data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest
         } for profile in profiles]
         mappings = _project_mapping_context(project_id)
         all_sources = {item["id"]: item for item in state_repository.list_sources(project_id) if item.get("active")}
-        mapping_targets: dict[tuple[str, str], dict[str, Any]] = {}
-        for mapping in mappings:
-            source_id = mapping.get("source_id")
-            table = mapping.get("table")
-            if not source_id or not table or source_id not in all_sources:
-                continue
-            if any(profile["source_id"] == source_id and profile["table"] == table for profile in profiles):
-                continue
+        imported_tables = {(profile["source_id"], profile["table"]) for profile in profiles}
+        eligible = [
+            mapping for mapping in mappings
+            if mapping["source_id"] in all_sources and mapping["table"]
+            and (mapping["source_id"], mapping["table"]) not in imported_tables
+        ]
+        requested_entities = set(body.additional_relation_entities)
+        reserved_entities = {mapping["entity"] for mapping in mappings}
+        if unknown := requested_entities - reserved_entities:
+            raise HTTPException(status_code=400, detail={
+                "code": "RELATION_ENTITY_UNKNOWN", "message": "指定的候選 Entity 不在這個專案。",
+                "entities": sorted(unknown),
+            })
+        rankings, retrieval = ([[] for _ in profiles], "not_needed")
+        if eligible and keys_ready:
+            mapper = get_mapper(project_id)
+            navigation = SchemaNavigationService(state_repository, project_id, mapper, mapping_relations(mapper),
+                                                 state_repository.list_entity_alignments(project_id))
+            rankings, retrieval = navigation.rank_batch([relation_schema_query(profile) for profile in profiles])
+        selections = {
+            profile["ref"]: (
+                select_relation_tables(profile, eligible, ranking, requested_entities, body.relation_table_limit)
+                if keys_ready else {}
+            )
+            for profile, ranking in zip(profiles, rankings)
+        }
+        allowed_targets = {profile["ref"]: {} for profile in profiles}
+        columns_by_table: dict[tuple[str, str], set[str]] = {}
+        mappings_by_table: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for mapping in eligible:
+            entity = mapping["entity"]
+            table_key = (mapping["source_id"], mapping["table"])
+            mappings_by_table.setdefault(table_key, []).append(mapping)
+            for ref, selection in selections.items():
+                if entity in selection:
+                    allowed_targets[ref].setdefault(table_key, set()).update(selection[entity])
+                    columns_by_table.setdefault(table_key, set()).update(selection[entity])
+
+        failed_tables = set()
+        for (source_id, table), columns in columns_by_table.items():
             source = all_sources[source_id]
-            adapter = adapters_by_source.get(source_id)
-            if adapter is None:
-                active_source_type = source["source_type"]
-                try:
+            try:
+                adapter = adapters_by_source.get(source_id)
+                if adapter is None:
                     adapter = create_source_adapter(source["source_type"], source_config_with_runtime_password(source))
-                except Exception as error:
-                    raise source_error_http_exception(active_source_type, error, prefix=f"連線既有來源「{source.get('name', source_id)}」失敗") from error
-                adapters_by_source[source_id] = adapter
-            active_source_type = source["source_type"]
-            try:
-                available = adapter.table_columns(table)
-            except Exception as error:
-                raise source_error_http_exception(active_source_type, error, prefix=f"讀取既有資料表「{table}」失敗") from error
-            columns = (set(mapping.get("fields", [])) | {mapping.get("primary_key")} |
-                       {relation.get("target_key") for other in mappings for relation in other.get("relations", [])
-                        if relation.get("target_entity") == mapping.get("entity")})
-            columns = {column for column in columns if column and column in available}
-            if not columns:
+                    adapters_by_source[source_id] = adapter
+                available = columns & set(adapter.table_columns(table))
+                if not available:
+                    failed_tables.add((source_id, table))
+                    continue
+                read_sample = getattr(adapter, "query_rows", None) or adapter.fetch_rows
+                rows = read_sample(table, columns=available, limit=MAX_RELATION_SAMPLE_ROWS)
+            except Exception:
+                logger.warning("Unable to sample relation table project=%s source=%s table=%s", project_id, source_id, table)
+                failed_tables.add((source_id, table))
                 continue
-            try:
-                query_rows = getattr(adapter, "query_rows", None)
-                if callable(query_rows):
-                    rows = query_rows(table, columns=columns, limit=20)
-                else:
-                    # Uploaded CSV/XLSX adapters expose projected fetch_rows
-                    # rather than the database-oriented query_rows API.
-                    rows = adapter.fetch_rows(table, columns=columns, limit=20)
-            except Exception as error:
-                raise source_error_http_exception(active_source_type, error, prefix=f"讀取既有資料表「{table}」失敗") from error
-            target_key = (source_id, table)
-            current = mapping_targets.get(target_key)
-            if current is None:
-                mapping_targets[target_key] = {
-                    "source_id": source_id, "source_name": mapping.get("source_name") or source.get("name"),
-                    "table": table, "columns": sorted(columns), "rows": rows,
-                    "primary_key": mapping.get("primary_key"), "entity": mapping.get("entity"), "label": mapping.get("label"),
-                }
-            elif current.get("entity") != mapping.get("entity"):
-                current["entity"] = None
-                current["label"] = None
-        targets.extend(mapping_targets.values())
-        candidates_by_ref = relation_candidates_for_batch(profiles, targets)
-        suggestions_by_ref, model_used = propose_import_batch_plans(profiles, candidates_by_ref, body.include_samples, mappings, adapters_by_ref=adapters_by_ref)
+            table_mappings = mappings_by_table[(source_id, table)]
+            mapping = table_mappings[0] if len(table_mappings) == 1 else {}
+            targets.append({
+                "source_id": source_id, "source_name": source.get("name"), "table": table,
+                "columns": sorted(available), "rows": rows, "existing_mapping": True,
+                "primary_key": mapping.get("primary_key"), "entity": mapping.get("entity"), "label": mapping.get("label"),
+            })
+
+        selected_entities = set().union(*(set(selection) for selection in selections.values()))
+        candidates_by_ref = relation_candidates_for_batch(profiles, targets, allowed_targets)
+        selected_mappings = [mapping for mapping in eligible if mapping["entity"] in selected_entities]
+        automatic = None
+        relation_outcomes = []
+        if auto_relations:
+            suggestions_by_ref = basic_plans
+            automatic = propose_automatic_relations(
+                profiles, suggestions_by_ref, candidates_by_ref, body.include_samples, selected_mappings,
+            )
+            model_used = automatic == "complete"
+            if automatic != "unavailable" and keys_ready:
+                relation_outcomes = verify_automatic_relations(
+                    profiles, suggestions_by_ref, candidates_by_ref, adapters_by_source,
+                )
+        else:
+            suggestions_by_ref, model_used = propose_import_batch_plans(
+                profiles, candidates_by_ref, body.include_samples, selected_mappings,
+                adapters_by_ref=adapters_by_ref, reserved_entities=sorted(reserved_entities),
+                relation_tables_by_ref={ref: sorted(selection) for ref, selection in selections.items()},
+            )
+        relation_discovery = {
+            "retrieval": retrieval, "top_k": body.relation_table_limit,
+            "existing_table_count": len(mappings_by_table),
+            "candidate_table_count": len(columns_by_table),
+            "sampled_table_count": len(columns_by_table) - len(failed_tables),
+            "unavailable_tables": [
+                {"source_id": source_id, "source_name": all_sources[source_id].get("name"), "table": table}
+                for source_id, table in sorted(failed_tables)
+            ],
+            "unavailable_requested_entities": sorted(requested_entities - {mapping["entity"] for mapping in eligible}),
+        }
         results = []
         for profile in profiles:
             ref = profile["ref"]
@@ -1206,9 +1300,15 @@ def data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest
             results.append({
                 "ref": ref, "source": result_sources[ref], "profile": public_profile,
                 "relation_candidates": candidates_by_ref[ref], "suggestions": suggestions,
+                "relation_discovery": {
+                    "candidate_tables": [{"source_id": source_id, "table": table, "sampled": (source_id, table) not in failed_tables}
+                                         for source_id, table in sorted(allowed_targets[ref])],
+                    "overlap_found": bool(candidates_by_ref[ref]),
+                },
                 "preview": {"read_only": True, "rows": preview_rows, "original_rows": profile["preview_rows"], "transformations": transforms},
             })
-        return {"project_id": project_id, "results": results, "model_used": model_used,
+        return {"project_id": project_id, "results": results, "model_used": model_used, "relation_discovery": relation_discovery,
+                "automatic_status": automatic, "relation_outcomes": relation_outcomes,
                 "notice": "只分析本次選取的資料表與專案既有 Mapping 結構；這是唯讀預覽，不會修改來源資料。"}
     except HTTPException:
         raise
@@ -1252,6 +1352,7 @@ def _auto_build_public_tables(plans: list[dict[str, Any]], include_samples: bool
     for plan in plans:
         item = dict(plan)
         profile = dict(item.get("profile") or {})
+        profile.pop("preview_rows", None)
         profile["columns"] = [{key: value for key, value in column.items() if key != "sample_values"}
                               for column in profile.get("columns", [])]
         item["profile"] = profile
@@ -1268,6 +1369,78 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
     authenticate_project_api_key(request, project_id, "ingestion:write")
     if state_repository.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
+    attempt_id = request.headers.get("Idempotency-Key")
+    if attempt_id is None:
+        return _external_auto_build(project_id, body, background_tasks)
+    if not re.fullmatch(r"[0-9a-f]{32}", attempt_id):
+        raise HTTPException(status_code=400, detail="Idempotency-Key must contain 32 lowercase hexadecimal characters")
+    digest = hashlib.sha256(body.model_dump_json().encode("utf-8")).hexdigest()
+    if not state_repository.claim_auto_build_attempt(project_id, attempt_id, digest):
+        attempt = state_repository.get_auto_build_attempt(project_id, attempt_id)
+        if attempt is None:
+            raise HTTPException(status_code=404, detail="Auto-build attempt not found")
+        if attempt["request_hash"] != digest:
+            raise HTTPException(status_code=409, detail="Idempotency-Key is already bound to a different request")
+        return JSONResponse(attempt["response"] or {"status": "in_progress"},
+                            status_code=attempt["http_status"] or 202)
+    try:
+        result = _external_auto_build(project_id, body, background_tasks, attempt_id=attempt_id)
+    except Exception as error:
+        recorded = state_repository.get_auto_build_attempt(project_id, attempt_id)
+        if recorded and recorded["response"] and recorded["response"].get("status") == "published":
+            logger.exception("Auto-build follow-up failed after publication for attempt %s", attempt_id)
+            return recorded["response"]
+        status = error.status_code if isinstance(error, HTTPException) else 500
+        detail = error.detail if isinstance(error, HTTPException) and isinstance(error.detail, dict) else {}
+        saved_detail = {"code": detail.get("code") or "AUTO_BUILD_FAILED", "error_id": detail.get("error_id")}
+        if status == 404 and detail.get("code") == "AUTO_BUILD_SOURCE_NOT_FOUND":
+            saved_detail.update(message=detail["message"], missing_sources=detail["missing_sources"])
+        state_repository.finish_auto_build_attempt(project_id, attempt_id, status, {
+            "detail": saved_detail,
+        })
+        raise
+    receipt = {key: value for key, value in result.items() if key not in {"tables", "required_changes", "relations_for_review"}}
+    if "required_changes" in result:
+        receipt["required_changes"] = [
+            {
+                "table": change["table"], "primary_key": {
+                    key: value for key, value in change["primary_key"].items() if key in {"column", "suggested_column_name",
+                                                                                         "action", "generate_platform_id"}
+                },
+            } for change in result["required_changes"]
+        ]
+    if "relations_for_review" in result:
+        receipt["relations_for_review"] = [
+            {key: item.get(key) for key in ("table", "candidate_id")} for item in result["relations_for_review"]
+        ]
+    state_repository.finish_auto_build_attempt(project_id, attempt_id, 200, receipt)
+    return result
+
+
+@external_router.get("/projects/{project_id}/auto-build/attempts/{attempt_id}")
+def get_external_auto_build_attempt(project_id: str, attempt_id: str, request: Request):
+    authenticate_project_api_key(request, project_id, "ingestion:write")
+    if not re.fullmatch(r"[0-9a-f]{32}", attempt_id):
+        raise HTTPException(status_code=400, detail="Invalid auto-build attempt ID")
+    attempt = state_repository.get_auto_build_attempt(project_id, attempt_id)
+    if attempt is None:
+        raise HTTPException(status_code=404, detail={"code": "AUTO_BUILD_ATTEMPT_NOT_FOUND"})
+    if attempt["response"] is None:
+        return {"status": "in_progress"}
+    return {"status": "finished", "http_status": attempt["http_status"], "response": attempt["response"]}
+
+
+def _external_auto_build(project_id: str, body: AutoBuildRequest, background_tasks: BackgroundTasks, *, attempt_id: str | None = None):
+    auto_relations = body.build_mode == "auto_relations"
+    if auto_relations and body.confirmed_relation_ids:
+        raise HTTPException(status_code=400, detail="auto_relations 模式由系統驗證關係，請省略 confirmed_relation_ids。")
+
+    existing_mappings = get_mapping_service(project_id).list_mappings()
+    if unknown := set(body.additional_relation_entities) - {mapping["entity"] for mapping in existing_mappings}:
+        raise HTTPException(status_code=400, detail={
+            "code": "RELATION_ENTITY_UNKNOWN", "message": "指定的候選 Entity 不在這個專案。",
+            "entities": sorted(unknown),
+        })
 
     table_items: list[DataPreflightBatchItem] = []
     source_results: list[dict[str, Any]] = []
@@ -1275,6 +1448,8 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
     total_upload_bytes = 0
     selected_table_count = 0
     total_upload_encoded_chars = 0
+    saved_sources = {}
+    missing_sources = []
     for source_input in body.sources:
         if source_input.ref in seen_refs:
             raise HTTPException(status_code=400, detail=f"來源 ref 重複：{source_input.ref}")
@@ -1286,10 +1461,24 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
             raise HTTPException(status_code=400, detail="一次自動建置最多選取 20 張資料表")
         if source_input.source_id:
             source = state_repository.get_source(source_input.source_id)
-            if not source or source.get("project_id") != project_id:
+            if not source:
+                missing_sources.append({"ref": source_input.ref, "source_id": source_input.source_id})
+                continue
+            if source.get("project_id") != project_id:
                 raise HTTPException(status_code=404, detail=f"來源「{source_input.ref}」不存在於此專案")
             if not source.get("active"):
                 raise HTTPException(status_code=400, detail=f"來源「{source.get('name')}」尚未啟用")
+            saved_sources[source_input.ref] = source
+    if missing_sources:
+        raise HTTPException(status_code=404, detail={
+            "code": "AUTO_BUILD_SOURCE_NOT_FOUND",
+            "message": "此批次部分已保存的來源不存在，請重新提供這些來源。",
+            "missing_sources": missing_sources,
+        })
+
+    for source_input in body.sources:
+        if source_input.source_id:
+            source = saved_sources[source_input.ref]
             source_ids = {table: source["id"] for table in source_input.tables}
         elif source_input.source_type == "uploaded_file":
             if not source_input.filename or not source_input.file_base64:
@@ -1338,24 +1527,58 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
         if source_input.source_id:
             source_results.append({"ref": source_input.ref, "source_id": source_input.source_id, "name": source.get("name"), "source_type": source.get("source_type"), "tables": source_input.tables})
 
-    preflight = data_import_batch_preflight(project_id, DataPreflightBatchRequest(tables=table_items, include_samples=body.include_samples))
+    preflight_request = DataPreflightBatchRequest(
+        tables=table_items, include_samples=body.include_samples, relation_table_limit=body.relation_table_limit,
+        additional_relation_entities=body.additional_relation_entities,
+    )
+    preflight = (_data_import_batch_preflight(project_id, preflight_request, auto_relations=True)
+                 if auto_relations else data_import_batch_preflight(project_id, preflight_request))
+    discovery = {"build_mode": body.build_mode, "relation_discovery": preflight["relation_discovery"]}
     plans = preflight["results"]
     public_plans = _auto_build_public_tables(plans, body.include_samples)
-    if not preflight.get("model_used"):
-        return {"status": "ai_unavailable", "project_id": project_id, "sources": source_results, "tables": public_plans,
+    if not auto_relations and not preflight.get("model_used"):
+        return {**discovery, "status": "ai_unavailable", "project_id": project_id, "sources": source_results, "tables": public_plans,
                 "notice": "AI 建議服務目前不可用。為避免只依規則推測就自動發布 Mapping，這次沒有建立或發布 Mapping；請確認模型設定後重試。"}
-    missing_keys = [item for item in plans if item["suggestions"].get("primary_key", {}).get("generate_platform_id")]
+    missing_keys = [
+        item for item in plans if item["suggestions"]["primary_key"].get("generate_platform_id")
+        or (auto_relations and item["suggestions"]["primary_key"]["action"] != "keep_existing")
+    ]
     if missing_keys:
-        return {"status": "changes_required", "project_id": project_id, "sources": source_results,
+        return {**discovery, "status": "changes_required", "project_id": project_id, "sources": source_results,
                 "tables": public_plans, "required_changes": [{"table": item["profile"]["table"], "source": item["source"],
                     "primary_key": item["suggestions"]["primary_key"], "instructions": item["suggestions"].get("user_instructions", [])} for item in missing_keys],
                 "notice": "來源資料缺少可確認的穩定主鍵。請依建議修改來源後，使用回傳的 source_id 或重新上傳檔案再呼叫。來源已安全登錄；Mapping 尚未發布。"}
+    if auto_relations:
+        discovery["relation_analysis_status"] = preflight["automatic_status"]
+        discovery["snapshot_identities"] = [
+            {"table": item["profile"]["table"], **item["profile"]["snapshot_identity"]}
+            for item in plans if item["profile"].get("snapshot_identity")
+        ]
 
     all_candidates = {candidate["candidate_id"] for item in plans for candidate in item.get("relation_candidates", [])}
     unknown_confirmations = set(body.confirmed_relation_ids) - all_candidates
     if unknown_confirmations:
         raise HTTPException(status_code=400, detail={"message": "confirmed_relation_ids 包含本次分析不存在的候選關係", "unknown_ids": sorted(unknown_confirmations)})
     confirmed_relation_ids = set(body.confirmed_relation_ids)
+    if auto_relations:
+        confirmed_relation_ids.update(
+            outcome["candidate_id"] for outcome in preflight["relation_outcomes"] if outcome["status"] == "verified"
+        )
+    project_sources = {source["id"]: source for source in state_repository.list_sources(project_id) if source.get("active")}
+
+    def database_reference(source_id):
+        source = project_sources.get(source_id) or {}
+        config = source.get("config") or {}
+        if source.get("source_type") == "sqlite" and config.get("path"):
+            return ("sqlite", config["path"])
+        if source.get("source_type") == "postgresql" and config.get("host") and config.get("database"):
+            return ("postgresql", config["host"].casefold(), str(config.get("port") or 5432), config["database"])
+        return None
+
+    def declared_target_source(source_id, target_source_id):
+        database = database_reference(source_id)
+        return source_id == target_source_id or (database is not None and database == database_reference(target_source_id))
+
     declared_relation_candidate_ids: set[str] = set()
     unconfirmed = []
     invalid_confirmations = []
@@ -1366,7 +1589,8 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
             candidate_id = relation.get("candidate_id")
             candidate = candidate_by_id.get(candidate_id, {})
             is_declared = any(
-                foreign_key.get("column") == candidate.get("source_column")
+                declared_target_source(item["source"]["id"], candidate.get("target_source_id"))
+                and foreign_key.get("column") == candidate.get("source_column")
                 and foreign_key.get("target_table") == candidate.get("target_table")
                 and foreign_key.get("target_column") == candidate.get("target_column")
                 for foreign_key in declared_foreign_keys
@@ -1392,12 +1616,11 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
             "message": "部分 confirmed_relation_ids 指向非唯一目標欄位，不能建立關係",
             "invalid_relations": invalid_confirmations,
         })
-    if unconfirmed:
-        return {"status": "review_required", "project_id": project_id, "sources": source_results, "tables": public_plans,
+    if unconfirmed and not auto_relations:
+        return {**discovery, "status": "review_required", "project_id": project_id, "sources": source_results, "tables": public_plans,
                 "relations_for_review": unconfirmed,
                 "notice": "AI 推測到可能且目標欄位為唯一鍵的跨表關係。請確認後，將選定的 candidate_id 放入 confirmed_relation_ids 再呼叫；資料庫已宣告的外鍵會自動建立，非唯一目標欄位的候選只供參考。尚未寫入 Mapping。"}
 
-    existing_mappings = get_mapping_service(project_id).list_mappings()
     entity_for_ref: dict[str, str] = {}
     used_entities = {item.get("entity") for item in existing_mappings}
     for item in plans:
@@ -1414,6 +1637,9 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
     source_table_entity: dict[tuple[str, str], str] = {}
     for item in plans:
         source_table_entity[(item["source"]["id"], item["profile"]["table"])] = entity_for_ref[item["ref"]]
+        snapshot = item["profile"].get("snapshot_identity")
+        if snapshot:
+            source_table_entity[(snapshot["original_source_id"], item["profile"]["table"])] = entity_for_ref[item["ref"]]
     for mapping in existing_mappings:
         ingestion = mapping.get("ingestion") or {}
         if ingestion.get("source_id") and ingestion.get("source_table"):
@@ -1424,7 +1650,8 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
     pending_mappings: list[dict[str, Any]] = []
     schemas_by_source: dict[str, dict[str, Any]] = {}
     plan_refs = {item["ref"] for item in plans}
-    unknown_vocabulary_refs = set(request.vocabulary_fields) - plan_refs
+    linked_automatic_ids = set()
+    unknown_vocabulary_refs = set(body.vocabulary_fields) - plan_refs
     if unknown_vocabulary_refs:
         raise HTTPException(status_code=400, detail={
             "message": "vocabulary_fields 包含本次分析不存在的資料表 ref",
@@ -1434,7 +1661,7 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
         source = item["source"]
         suggestion = item["suggestions"]
         fields = suggestion.get("mapping", {}).get("field_mappings", [])
-        requested_vocabulary = request.vocabulary_fields.get(item["ref"])
+        requested_vocabulary = body.vocabulary_fields.get(item["ref"])
         available_vocabulary_columns = {field["source_column"] for field in fields}
         if requested_vocabulary is not None and set(requested_vocabulary) - available_vocabulary_columns:
             raise HTTPException(status_code=400, detail={
@@ -1462,24 +1689,22 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
                 schema = adapter.inspect_schema()
                 schemas_by_source[source["id"]] = schema
         table_schema = next((value for value in schema.get("tables", []) if value.get("name") == item["profile"]["table"]), {})
-        for foreign_key in table_schema.get("foreign_keys", []):
-            target_entity = source_table_entity.get((source["id"], foreign_key.get("target_table")))
+        snapshot = item["profile"].get("snapshot_identity")
+        foreign_keys = item["profile"]["declared_foreign_keys"] if snapshot else table_schema.get("foreign_keys", [])
+        declaring_source = snapshot["original_source_id"] if snapshot else source["id"]
+        for foreign_key in foreign_keys:
+            target_entity = source_table_entity.get((declaring_source, foreign_key.get("target_table")))
             if not target_entity:
-                # A caller may register the same physical database again under
-                # a new source profile ID. In that case its declared FK still
-                # targets a table that is already mapped under the old source
-                # ID. Resolve the exact FK candidate discovered against the
-                # existing project Mapping instead of requiring profile IDs
-                # to be identical.
-                mapped_candidate = next((candidate for candidate in item.get("relation_candidates", [])
-                    if candidate.get("source_column") == foreign_key.get("column")
-                    and candidate.get("target_table") == foreign_key.get("target_table")
-                    and candidate.get("target_column") == foreign_key.get("target_column")
-                    and candidate.get("target_mapping_exists")
-                    and candidate.get("target_entity")
-                    and candidate.get("target_column_is_primary_key")), None)
-                if mapped_candidate:
-                    target_entity = mapped_candidate["target_entity"]
+                # A second profile can point to the same database. Resolve
+                # its declared target by Mapping metadata, even for empty tables.
+                matching_targets = {
+                    mapping["entity"] for mapping in existing_mappings
+                    if (ingestion := mapping.get("ingestion") or {}).get("source_table") == foreign_key.get("target_table")
+                    and declared_target_source(declaring_source, ingestion.get("source_id"))
+                    and ingestion.get("primary_key") == foreign_key.get("target_column")
+                }
+                if len(matching_targets) == 1:
+                    target_entity = matching_targets.pop()
             if not target_entity or not foreign_key.get("column") or not foreign_key.get("target_column"):
                 continue
             relation_name = f"{foreign_key['column']}_to_{target_entity}".replace(" ", "_")
@@ -1500,6 +1725,7 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
                 "relationship_type": f"RELATED_TO_{target_entity.upper()}",
                 "ingestion": {"foreign_key": candidate["source_column"], "target_key": candidate["target_column"]},
                 "target": {"entity": target_entity}, "display": {"property": ""}}
+            linked_automatic_ids.add(candidate["candidate_id"])
         mapping = {"entity": entity_for_ref[item["ref"]], "label": suggestion["entity"]["label"],
             "description": suggestion["entity"].get("description", ""),
             "source": {"node_label": entity_for_ref[item["ref"]]},
@@ -1514,11 +1740,12 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
     pending_by_entity = {item["entity"]: item for item in pending_mappings}
     updated_existing: dict[str, dict[str, Any]] = {}
     new_entities = set(entity_for_ref.values())
+    new_source_ids = {item["source"]["id"] for item in plans}
     for existing in existing_mappings:
         existing_entity = existing.get("entity")
         ingestion = existing.get("ingestion") or {}
         source_id, table = ingestion.get("source_id"), ingestion.get("source_table")
-        if not source_id or not table or existing_entity in pending_by_entity:
+        if source_id not in new_source_ids or not table or existing_entity in pending_by_entity:
             continue
         source_profile = state_repository.get_source(source_id)
         if not source_profile or source_profile.get("source_type") not in {"sqlite", "postgresql"}:
@@ -1552,12 +1779,31 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
             pending_mappings.append(updated)
             updated_existing[existing_entity] = existing
 
+    if auto_relations:
+        discovery["automatic_relations"] = [
+            ({**outcome, "status": "created"} if outcome["candidate_id"] in linked_automatic_ids else
+             {**outcome, "status": "skipped", "reason": "無法將候選對應到本次發布的 Mapping"}
+             if outcome["status"] == "verified" else outcome)
+            for outcome in preflight["relation_outcomes"]
+        ]
+    publication = {**discovery, "status": "published", "project_id": project_id,
+                   "sources": source_results, "entities": created_entities}
     try:
         for mapping in pending_mappings:
             mapping_service_for_project.save_mapping(mapping)
-        result = start_build(BuildRequest(project_id=project_id, source_id=plans[0]["source"]["id"],
-            validation_scope="affected", entity_names=created_entities), background_tasks=background_tasks)
+        build = BuildRequest(project_id=project_id, source_id=plans[0]["source"]["id"],
+                             validation_scope="affected", entity_names=created_entities)
+        if attempt_id:
+            result = _publish_build(build, background_tasks, auto_build_receipt=(attempt_id, publication))
+        else:
+            result = start_build(build, background_tasks=background_tasks)
     except Exception:
+        if attempt_id:
+            recorded = state_repository.get_auto_build_attempt(project_id, attempt_id)
+            if recorded and recorded["http_status"] == 200:
+                # The version and receipt are committed together. A failure
+                # scheduling a follow-up must not roll back published files.
+                raise
         for entity in created_entities:
             mapping_service_for_project.delete_mapping(entity)
         for mapping in updated_existing.values():
@@ -1572,11 +1818,125 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
         notice += " Embedding 尚未設定，AI 查詢目前會使用關鍵字排序。"
     if vocabulary_index.get("status") == "scheduled":
         notice += " 詞彙表正在背景建立。"
-    return {"status": "published", "project_id": project_id, "sources": source_results,
-            "entities": created_entities, "mapping_version": result.get("mapping_version"),
+    return {**publication, "mapping_version": result.get("mapping_version"),
             "job_id": result.get("job_id"), "schema_index": result.get("schema_index"),
             "vocabulary_index": vocabulary_index, "tables": public_plans,
             "notice": notice}
+
+
+@external_router.post("/projects/{project_id}/auto-build/relations")
+def backfill_published_relations(project_id: str, body: RelationBackfillRequest, request: Request,
+                                 background_tasks: BackgroundTasks):
+    authenticate_project_api_key(request, project_id, "ingestion:write")
+    latest = state_repository.latest_mapping_version(project_id)
+    if not latest:
+        raise HTTPException(status_code=409, detail="專案還沒有已發布的 Mapping。")
+    version = state_repository.get_mapping_version(project_id, latest["version"])
+    if version is None:
+        raise HTTPException(status_code=409, detail="找不到目前的 Mapping 發布版本。")
+    service = get_mapping_service(project_id)
+    originals = {item["entity"]: item for item in version["mappings"]}
+    alignments = state_repository.list_entity_alignments(project_id)
+    if {item["entity"]: item for item in service.list_mappings()} != originals or alignments != version["entity_alignments"]:
+        raise HTTPException(status_code=409, detail="專案有未發布的 Mapping 或關係變更，請先處理草稿。")
+
+    supported = {"sqlite", "postgresql", "google_sheets", "uploaded_file", "prepared_dataset"}
+    sources = {source["id"]: source for source in state_repository.list_sources(project_id)
+               if source.get("active") and source["source_type"] in supported}
+    mappings = [item for item in _project_mapping_context(project_id)
+                if item["source_id"] in sources and item["table"]]
+    for item in mappings:
+        source = sources[item["source_id"]]
+        if source["source_type"] == "prepared_dataset":
+            try:
+                path = prepared_dataset_directory(PROJECT_IMPORT_ROOT, project_id, source["config"]["dataset_id"])
+                metadata = json.loads((path / "metadata.json").read_text(encoding="utf-8"))
+                item["source_name"] = metadata.get("source", {}).get("name") or item["source_name"]
+            except (OSError, KeyError, ValueError):
+                pass
+    remaining = sorted((item for item in mappings if body.after is None or item["entity"] > body.after),
+                       key=lambda item: item["entity"])
+    selected = remaining[:body.limit]
+    next_after = selected[-1]["entity"] if len(remaining) > len(selected) else None
+    candidates, skipped = find_published_relation_candidates(mappings, selected)
+
+    @lru_cache(maxsize=4)
+    def adapter_for(source_id):
+        source = sources[source_id]
+        return create_source_adapter(source["source_type"], source_config_with_runtime_password(source))
+
+    outcomes, analysis_status = plan_published_relations(mappings, selected, adapter_for, candidates, skipped)
+    response = {
+        "status": "ai_unavailable" if analysis_status == "unavailable" else "completed",
+        "project_id": project_id, "next_after": next_after, "analyzed_entities": [item["entity"] for item in selected],
+        "automatic_relations": outcomes, "mapping_version": latest,
+    }
+    pending: dict[str, dict[str, Any]] = {}
+    links = {
+        (entity, relation.get("ingestion", {}).get("foreign_key"), relation.get("target", {}).get("entity"),
+         relation.get("ingestion", {}).get("target_key") or originals.get(relation.get("target", {}).get("entity"), {}).get("ingestion", {}).get("primary_key"))
+        for entity, mapping in originals.items() for relation in (mapping.get("relations") or {}).values()
+    }
+    labels = {item["entity"]: item.get("label") or item["entity"] for item in mappings}
+    for outcome in outcomes:
+        if outcome["status"] != "verified":
+            continue
+        signature = (outcome["source_entity"], outcome["source_column"], outcome["target_entity"], outcome["target_column"])
+        entity, column, target, target_column = signature
+        if signature in links or (target, target_column, entity, column) in links:
+            outcome.update(status="skipped", reason="這兩個欄位已經存在關係")
+            continue
+        mapping = pending.setdefault(entity, {**originals[entity], "relations": dict(originals[entity].get("relations") or {})})
+        name = f"{column}_to_{target}".replace(" ", "_")
+        if name in mapping["relations"]:
+            name += "_" + outcome["candidate_id"][:8]
+        if name in mapping["relations"]:
+            outcome.update(status="skipped", reason="關係名稱已存在")
+            continue
+        mapping["relations"][name] = {
+            "label": labels[target], "relationship_type": f"RELATED_TO_{target.upper()}",
+            "ingestion": {"foreign_key": column, "target_key": target_column},
+            "target": {"entity": target}, "display": {"property": ""},
+        }
+        links.add(signature)
+        outcome["status"] = "created"
+    pending = {entity: item for entity, item in pending.items() if item != originals[entity]}
+    if not pending:
+        return response
+
+    if ({item["entity"]: item for item in service.list_mappings()} != originals
+            or state_repository.list_entity_alignments(project_id) != alignments
+            or state_repository.latest_mapping_version(project_id) != latest):
+        raise HTTPException(status_code=409, detail="分析期間 Mapping 有變更，請重新執行關聯探索。")
+    changed = []
+    try:
+        for entity, item in pending.items():
+            changed.append(entity)
+            service.save_mapping(item)
+        validation = validate_mappings(project_id, BuildRequest(
+            project_id=project_id, source_id=next(iter(pending.values()))["ingestion"]["source_id"],
+            validation_scope="affected", entity_names=list(pending),
+        ))
+        if not validation["valid"]:
+            raise HTTPException(status_code=400, detail={"message": "關聯驗證失敗。", "errors": validation["errors"]})
+        response["mapping_version"] = state_repository.create_mapping_version(
+            project_id, list({**originals, **pending}.values()), alignments, [], expected_version=latest["version"],
+        )
+    except Exception:
+        current = state_repository.latest_mapping_version(project_id)
+        current_snapshot = (
+            state_repository.get_mapping_version(project_id, current["version"])
+            if current and current != latest else None
+        )
+        published_mappings = {item["entity"]: item for item in current_snapshot["mappings"]} if current_snapshot else {}
+        for entity in changed:
+            if service.get_mapping(entity) == pending[entity]:
+                published = published_mappings.get(entity, originals[entity])
+                if published != pending[entity]:
+                    service.save_mapping(published)
+        raise
+    response["schema_index"] = schedule_schema_navigation_refresh(project_id, background_tasks)
+    return response
 
 
 @router.post("/projects/{project_id}/data-preflight/preview")
@@ -1624,7 +1984,8 @@ def confirm_source_preflight(project_id: str, body: ConfirmSourcePreflightReques
 
 def _create_prepared_source(project_id: str, table: str, adapter, entity: str, key_strategy: str,
                             identity_columns: list[str], transformations: list[dict[str, Any]], origin: dict[str, Any],
-                            relation_intents: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                            relation_intents: list[dict[str, Any]] | None = None, *,
+                            automatic_snapshot_columns: list[str] | None = None) -> dict[str, Any]:
     entity = entity.strip()
     if not entity:
         raise ValueError("資料類型名稱不可空白")
@@ -1641,9 +2002,17 @@ def _create_prepared_source(project_id: str, table: str, adapter, entity: str, k
     rules = validate_saved_transformations({table: transformations})[table]
     rows = adapter.read_rows(table)
     dataset_id = str(uuid.uuid4())
+    generated_key = "platform_id"
+    if automatic_snapshot_columns is not None:
+        reserved = {column.casefold() for column in automatic_snapshot_columns}
+        suffix = 2
+        while generated_key in reserved:
+            generated_key = f"platform_id_{suffix}"
+            suffix += 1
     dataset = create_prepared_dataset(PROJECT_IMPORT_ROOT, project_id, dataset_id,
         entity=entity, table=table, rows=rows, source=origin, transformations=rules,
-        key_strategy=strategy, identity_columns=identity_columns)
+        key_strategy=strategy, identity_columns=identity_columns,
+        source_columns=automatic_snapshot_columns, generated_key=generated_key)
     source_id = str(uuid.uuid4())
     try:
         source = state_repository.save_source({
@@ -2209,6 +2578,11 @@ def start_build(
     request: BuildRequest,
     background_tasks: BackgroundTasks = None,
 ):
+    return _publish_build(request, background_tasks)
+
+
+def _publish_build(request: BuildRequest, background_tasks: BackgroundTasks | None,
+                   *, auto_build_receipt: tuple[str, dict[str, Any]] | None = None):
     """Publish a validated Mapping for direct, read-only graph projection.
 
     This endpoint deliberately replaces the former Neo4j ingestion job. Source
@@ -2244,7 +2618,9 @@ def start_build(
                 "config": {"path": str(db_path)},
             })
     mapper = get_mapper(request.project_id)
-    version = state_repository.create_mapping_version(request.project_id, list(mapper.mappings.values()), state_repository.list_entity_alignments(request.project_id), [])
+    version_options = {"auto_build_receipt": auto_build_receipt} if auto_build_receipt else {}
+    version = state_repository.create_mapping_version(request.project_id, list(mapper.mappings.values()),
+        state_repository.list_entity_alignments(request.project_id), [], **version_options)
     # Internal publishing flows are followed by lazy query-time sync, so an
     # external embedding provider cannot delay their API response.
     schema_index = schedule_schema_navigation_refresh(request.project_id, background_tasks)

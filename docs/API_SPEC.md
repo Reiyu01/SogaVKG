@@ -82,7 +82,7 @@
 | `GET /auth/projects/{project_id}/api-keys` | 網站登入 Cookie | 列出目前使用者在此專案建立的 Key metadata，不回傳 Key 原文或雜湊。前端入口位於左側「API 整合」，由使用者選擇有權限的專案。 |
 | `DELETE /auth/projects/{project_id}/api-keys/{key_id}` | 網站登入 Cookie | 撤銷目前使用者建立的 Key。 |
 | `POST /api/v1/projects/{project_id}/query` | `Authorization: Bearer <API_KEY>`；`{question, expand_identity_mappings?}` | 以指定專案的 Mapping 執行 AI 自適應查詢，回應格式與 `/query/ask` 相同，並寫入查詢稽核紀錄。問題長度限制 1–2,000 字元。 |
-| `POST /api/v1/projects/{project_id}/auto-build` | `Authorization: Bearer <API_KEY>`，需 `ingestion:write`；`{sources, include_samples?, confirmed_relation_ids?}` | 以相同資料導入 AI 分析所選資料表，產生欄位 Mapping 建議；若缺主鍵或有尚未確認且目標為唯一鍵的推測關係，回 `changes_required`／`review_required` 且不發布。資料庫明確宣告的外鍵會自動建立；目標非唯一的樣本候選只供參考、不阻擋發布。符合條件時建立 Mapping 並發布版本，回 `published`。支援多來源、多表、SQLite、PostgreSQL、Google 試算表及 CSV／TSV／XLSX Base64 檔案；檔案單一上限 20 MB。 |
+| `POST /api/v1/projects/{project_id}/auto-build` | `Authorization: Bearer <API_KEY>`，需 `ingestion:write`；`{sources, build_mode?, include_samples?, confirmed_relation_ids?}` | 以相同資料導入 AI 分析所選資料表，產生欄位 Mapping 建議；若缺主鍵或有尚未確認且目標為唯一鍵的推測關係，回 `changes_required`／`review_required` 且不發布。資料庫明確宣告的外鍵會自動建立；目標非唯一的樣本候選只供參考、不阻擋發布。符合條件時建立 Mapping 並發布版本，回 `published`。支援多來源、多表、SQLite、PostgreSQL、Google 試算表及 CSV／TSV／XLSX Base64 檔案；檔案單一上限 20 MB。`build_mode: auto_relations` 略過 AI 整理建議，只發布通過完整驗證的推測關係並回傳 `automatic_relations`，不等待手動確認。 |
 
 外部 API Key 限制為每分鐘 30 次呼叫；超過時回 HTTP 429，並附 `Retry-After`。`ingestion:write` 權限可以建立專案來源設定及 Mapping，請與單純查詢用途使用不同 Key。資料庫密碼與 Google Service Account JSON 會經既有憑證儲存流程加密，不會回傳在來源 Profile、工作紀錄或 API 回應中。
 

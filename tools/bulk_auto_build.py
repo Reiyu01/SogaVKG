@@ -425,6 +425,12 @@ def describe_blockers(payload: dict[str, Any]) -> None:
     print("  " + str(payload.get("notice") or payload.get("detail") or status or "API 未回傳可識別狀態。"))
 
 
+def print_automatic_relation_summary(outcomes: list[dict[str, Any]]) -> None:
+    created = sum(item.get("status") == "created" for item in outcomes)
+    skipped = sum(item.get("status") == "skipped" for item in outcomes)
+    print(f"  自動關聯：建立 {created} 組，略過 {skipped} 組。詳細理由已保存至執行紀錄。")
+
+
 def format_error(status_code: int, payload: dict[str, Any]) -> None:
     detail = payload.get("detail", payload)
     if isinstance(detail, dict):
@@ -485,6 +491,9 @@ def process_run(state: dict[str, Any], state_path: Path, timeout: int) -> int:
             return 2
         include_samples = bool(entry.get("include_samples", False))
         body: dict[str, Any] = {"sources": sources, "include_samples": include_samples, "confirmed_relation_ids": []}
+        auto_relations = state.get("build_mode") == "auto_relations"
+        if auto_relations:
+            body["build_mode"] = "auto_relations"
         entry["status"] = "running"
         save_state(state, state_path)
         print(f"\n[{index + 1}/{len(batches)}] 專案 {project_id}｜主題 {entry['topic']}｜{sum(len(g['tables']) for g in groups)} 張表")
@@ -515,7 +524,20 @@ def process_run(state: dict[str, Any], state_path: Path, timeout: int) -> int:
             return 1
 
         response_status = payload.get("status")
+        if auto_relations and payload.get("build_mode") != "auto_relations":
+            print("  後端未回報 auto_relations 模式。請確認後端已更新；已發布的結果會保留。")
+            if response_status == "review_required":
+                entry["status"] = "needs_relation_decision"
+                save_state(state, state_path)
+                print_resume(run_id)
+                return 2
         if response_status == "review_required":
+            if auto_relations:
+                entry["status"] = "needs_relation_decision"
+                save_state(state, state_path)
+                print("  自動關聯模式收到非預期的確認要求，已保存供檢查。")
+                print_resume(run_id)
+                return 2
             describe_blockers(payload)
             approvals: list[str] = []
             for relation in _as_list(payload.get("relations_for_review")):
@@ -565,6 +587,9 @@ def process_run(state: dict[str, Any], state_path: Path, timeout: int) -> int:
             "job_id": payload.get("job_id"),
             "notice": payload.get("notice"),
         }
+        if payload.get("build_mode") == "auto_relations":
+            entry["result"]["automatic_relations"] = _as_list(payload.get("automatic_relations"))
+            print_automatic_relation_summary(entry["result"]["automatic_relations"])
         state["next_batch"] = index + 1
         save_state(state, state_path)
         entities = payload.get("entities", [])
@@ -629,6 +654,7 @@ def main() -> int:
     parser.add_argument("--manifest", dest="updated_manifest", help="續跑時可提供修正後的清單；已完成批次不會重跑")
     parser.add_argument("--resume", metavar="RUN_ID", help="接續上次暫停的執行；直接帶入保存的來源 ID")
     parser.add_argument("--include-samples", action="store_true", help="明確允許把少量樣本值提供給 AI 分析")
+    parser.add_argument("--auto-relations", action="store_true", help="略過 AI 整理建議，只自動建立通過驗證的關聯")
     parser.add_argument("--batch-size", type=int, default=5, help="每次處理的工作表數，預設 5，上限 20")
     parser.add_argument("--timeout", type=int, default=600, help="每次 API 呼叫的逾時秒數，預設 600 秒")
     parser.add_argument("--credentials-dir", help="Google Service Account JSON 資料夾；也可由 SOGAVKG_GOOGLE_CREDENTIALS_DIR 設定")
@@ -726,6 +752,10 @@ def main() -> int:
         save_state(state, state_path)
         print(f"已建立執行紀錄：{state['run_id']}")
         print(f"本次共 {len(state['batches'])} 個批次；清單秘密資料不會寫入執行紀錄。")
+
+    if args.auto_relations:
+        state["build_mode"] = "auto_relations"
+        save_state(state, state_path)
 
     try:
         api_base_url()

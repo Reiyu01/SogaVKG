@@ -222,19 +222,36 @@ class SchemaNavigationService:
 
     def search(self, query: str, limit: int = DEFAULT_SCHEMA_RESULTS) -> dict[str, Any]:
         limit = max(1, min(int(limit), MAX_SCHEMA_RESULTS))
-        vectors = None
-        self.repository.delete_stale_schema_vectors(self.project_id, list(self.mapper.mappings))
+        rankings, retrieval = self.rank_batch([query])
+        ranked = rankings[0]
+        selected = [entity for entity, _ in ranked[:limit]]
+        return self._search_result(query, selected, retrieval)
+
+    def rank_batch(self, queries: list[str]) -> tuple[list[list[tuple[str, float]]], str]:
+        """Rank project schemas for several metadata queries using one index sync."""
+        if not queries:
+            return [], "lexical_fallback"
         settings = self._embedding_settings()
-        if settings:
+        if settings and self.mapper.mappings:
             try:
                 indexed = self._sync_index(settings)
-                response = self._client(settings).embeddings.create(model=settings[1], input=[query[:8000]])
-                vectors = dict(indexed)
-                vectors["__query__"] = array("f", response.data[0].embedding)
+                if indexed:
+                    response = self._client(settings).embeddings.create(
+                        model=settings[1], input=[query[:8000] for query in queries],
+                    )
+                    ordered = sorted(response.data, key=lambda item: item.index)
+                    if [item.index for item in ordered] != list(range(len(queries))):
+                        raise ValueError("Embedding service returned incomplete query vectors")
+                    rankings = [
+                        self._rank(query, {**indexed, "__query__": array("f", item.embedding)})
+                        for query, item in zip(queries, ordered)
+                    ]
+                    return rankings, "vector"
             except Exception:
                 logger.exception("Schema embedding retrieval failed for project %s; using lexical ranking", self.project_id)
-        ranked = self._rank(query, vectors)
-        selected = [entity for entity, _ in ranked[:limit]]
+        return [self._rank(query) for query in queries], "lexical_fallback"
+
+    def _search_result(self, query: str, selected: list[str], retrieval: str) -> dict[str, Any]:
         # Include direct Mapping neighbours so the model can plan the next
         # record query without pulling every project's schema into context.
         for entity in list(selected):
@@ -268,7 +285,7 @@ class SchemaNavigationService:
         return {
             "project_id": self.project_id,
             "query": query,
-            "retrieval": "vector" if vectors else "lexical_fallback",
+            "retrieval": retrieval,
             "count": len(schemas),
             "schemas": schemas,
         }

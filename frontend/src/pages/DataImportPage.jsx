@@ -49,6 +49,15 @@ export default function DataImportPage() {
   const sources = useResource(sourceCollectionProjectId ? `/builder/sources?project_id=${encodeURIComponent(sourceCollectionProjectId)}` : '/resource-library/sources');
   const personalSources = useResource('/resource-library/sources');
   const reusableResources = useResource('/resource-library');
+  const relationMappings = useResource(!workspaceMode && projectId ? `/builder/mappings?project_id=${encodeURIComponent(projectId)}` : '');
+  const [relationSelection, setRelationSelection] = useState({ projectId: '', entities: [] });
+  const additionalRelationEntities = relationSelection.projectId === projectId ? relationSelection.entities : [];
+  const [relationTableFilter, setRelationTableFilter] = useState('');
+  const relationTables = (relationMappings.data?.mappings || []).filter((item) => item.ingestion?.source_id);
+  const visibleRelationTables = relationTables.filter((item) => [
+    item.label, item.entity, item.ingestion?.source_table || item.source?.table,
+  ].some((value) => value?.toLowerCase().includes(relationTableFilter.trim().toLowerCase())));
+  const [relationDiscovery, setRelationDiscovery] = useState(null);
   const [uploadId, setUploadId] = useState(params.get('upload_id') || '');
   const [sourceMode, setSourceMode] = useState('upload');
   const [sourceId, setSourceId] = useState('');
@@ -106,6 +115,7 @@ export default function DataImportPage() {
   };
 
   function setImportTarget(value) {
+    setRelationSelection({ projectId: '', entities: [] }); setRelationTableFilter(''); setRelationDiscovery(null);
     setUploadId(''); setSourceId(''); setResourceId(''); setSourceSchema(null); setAnalysis(null); setBatchResults([]); setBatchSelections([]); setConsent(false);
     if (value === 'workspace') setSourceForm((current) => ({ ...current, source_type: current.source_type === 'sqlite' ? 'postgresql' : current.source_type }));
     setParams(value === 'workspace' ? { workspace: '1' } : { project_id: value }, { replace: true });
@@ -284,10 +294,11 @@ export default function DataImportPage() {
 
   async function analyze() {
     if ((!workspaceMode && !projectId) || !batchSelections.length || !consent || busy) return;
-    setBusy(true); setError(''); setAnalysis(null); setSourceVerified(false); setVerificationMessage('');
+    setBusy(true); setError(''); setAnalysis(null); setRelationDiscovery(null); setSourceVerified(false); setVerificationMessage('');
     try {
       const payload = {
         include_samples: true,
+        ...(!workspaceMode ? { additional_relation_entities: additionalRelationEntities } : {}),
         tables: batchSelections.map(({ kind, id, projectId: selectedProjectId, sourceScope, table }) => workspaceMode ? { kind, table, ...(kind === 'upload' ? { upload_id: id } : { source_id: id, source_scope: sourceScope, ...(sourceScope === 'project' ? { project_id: selectedProjectId } : {}) }) } : { kind, table, ...(kind === 'upload' ? { upload_id: id } : { source_id: id }) }),
       };
       const batch = await request(workspaceMode ? '/resource-library/data-preflight/batch' : `/builder/projects/${encodeURIComponent(projectId)}/data-preflight/batch`, { method: 'POST', body: JSON.stringify(payload) });
@@ -317,6 +328,7 @@ export default function DataImportPage() {
       setVerifiedBatchRefs(results.filter((item) => item.suggestions?.primary_key?.action === 'keep_existing').map((item) => item.ref));
       if (results[0]) selectBatchResult(results[0]);
       setBatchUsedAi(Boolean(batch.model_used));
+      setRelationDiscovery(batch.relation_discovery || null);
     } catch (e) { setError(e.message); }
     finally { setBusy(false); }
   }
@@ -367,7 +379,9 @@ export default function DataImportPage() {
           ? { kind: 'upload', upload_id: uploadId, table: analysisTable }
           : { kind: 'source', source_id: analysis.source_snapshot?.sourceId, ...(workspaceMode ? { source_scope: analysis.source_snapshot?.sourceScope, ...(analysis.source_snapshot?.sourceScope === 'project' ? { project_id: analysis.source_snapshot?.projectId } : {}) } : {}), table: analysisTable };
         const refreshed = await request(workspaceMode ? '/resource-library/data-preflight/batch' : `/builder/projects/${encodeURIComponent(projectId)}/data-preflight/batch`, {
-          method: 'POST', body: JSON.stringify({ include_samples: true, tables: [tableRequest] }),
+          method: 'POST', body: JSON.stringify({ include_samples: true, tables: [tableRequest],
+            ...(!workspaceMode ? { additional_relation_entities: additionalRelationEntities } : {}),
+          }),
         });
         const freshResult = refreshed.results?.[0];
         if (!freshResult) throw new Error('重新預覽沒有回傳資料表結果。');
@@ -718,6 +732,17 @@ export default function DataImportPage() {
       <div className="data-import-step-heading"><span className="data-import-step-number">02</span><div><h2>{sourceMode === 'resource' ? '套用已整理資源' : 'AI 分析與預覽'}</h2><p>{sourceMode === 'resource' ? '已整理資源保留原有 Mapping，可直接套用至目標專案。' : 'AI 會依據本次選取的資料表提出整理建議，並提供修改前後預覽。'}</p></div></div>
       {sourceMode === 'resource' ? <div className="data-import-resource-apply"><p className="data-import-step-hint">此資源已完成 Mapping，可以直接套用到目標專案。</p><button className="primary" disabled={!selectedResource || !projectId || registering || busy} onClick={applySavedResource}>{registering ? '套用中…' : projectId ? '套用資源 Mapping 至目標專案' : '請先選擇專案'}</button>{!projectId && <p className="muted">選擇專案作為匯入目標後，即可套用已整理資源。</p>}</div> : <>
         <div className="data-import-consent"><label><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} />同意將欄位名稱、資料統計及最多 10 筆樣本資料送至 AI 分析</label></div>
+        {!workspaceMode && relationTables.length > 0 && <details>
+          <summary>指定要比對的既有表{additionalRelationEntities.length > 0 && `（已選 ${additionalRelationEntities.length} 張）`}</summary>
+          <label>篩選既有表<input type="search" value={relationTableFilter} onChange={(event) => setRelationTableFilter(event.target.value)} /></label>
+          <div className="data-import-consent">{visibleRelationTables.map((item) => {
+            const checked = additionalRelationEntities.includes(item.entity);
+            const table = item.ingestion?.source_table || item.source?.table;
+            return <label key={item.entity}><input type="checkbox" checked={checked} disabled={busy || (!checked && additionalRelationEntities.length >= 30)}
+              onChange={() => setRelationSelection({ projectId, entities: checked ? additionalRelationEntities.filter((entity) => entity !== item.entity) : [...additionalRelationEntities, item.entity] })} />
+              {item.label || item.entity}{table && table !== item.label && ` · ${table}`}</label>;
+          })}{!visibleRelationTables.length && <p>沒有符合的資料表。</p>}</div>
+        </details>}
         <div className="data-import-ai-action"><span>{batchSelections.length ? `準備分析 ${batchSelections.length} 張資料表` : '請先完成步驟 1，選取要分析的資料表'}</span><button className="primary" disabled={!batchSelections.length || !consent || busy} onClick={analyze}>{busy ? '分析中…' : `開始 AI 分析${batchSelections.length ? ` · ${batchSelections.length} 張表` : ''}`}</button></div>
       </>}
     </section>
@@ -751,7 +776,15 @@ export default function DataImportPage() {
           </label>;
         })}</div>
       </section>}
+      {relationDiscovery?.existing_table_count > 0 && <p role="status">
+        已比對 {relationDiscovery.sampled_table_count} 張候選表（專案有 {relationDiscovery.existing_table_count} 張可供比對的既有表）。
+        {relationDiscovery.unavailable_tables?.length > 0 && ` 無法讀取：${relationDiscovery.unavailable_tables.map((item) => item.table).join('、')}。`}
+      </p>}
+      {relationDiscovery?.unavailable_requested_entities?.length > 0 && <p role="status">
+        指定的 Entity 中，有些來源未啟用或其資料表已在本次匯入範圍內：{relationDiscovery.unavailable_requested_entities.join('、')}。
+      </p>}
       {batchResults.length > 1 && <nav className="data-import-result-tabs" aria-label="分析結果資料表">{batchResults.map((result) => <button type="button" key={result.ref} className={analysis.ref === result.ref ? 'active' : ''} aria-current={analysis.ref === result.ref ? 'page' : undefined} onClick={() => selectBatchResult(result)}>{result.profile.table}<small>{result.source.name}</small></button>)}</nav>}
+      {analysis.relation_discovery?.candidate_tables?.some((table) => table.sampled) && !analysis.relation_discovery.overlap_found && <p>這張表的樣本未找到足以提出關係建議的鍵值交集。</p>}
       <div className="data-import-chat">
         <div className="data-import-avatar" aria-hidden="true">AI</div>
         <div className="data-import-message">

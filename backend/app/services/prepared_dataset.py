@@ -94,6 +94,8 @@ def create_prepared_dataset(
     transformations: list[dict[str, Any]],
     key_strategy: str,
     identity_columns: list[str] | None = None,
+    source_columns: list[str] | None = None,
+    generated_key: str = "platform_id",
 ) -> dict[str, Any]:
     if key_strategy not in {"source", "composite", "snapshot"}:
         raise ValueError("Unsupported primary-key strategy")
@@ -101,9 +103,9 @@ def create_prepared_dataset(
     transformed = apply_transformations(rows, transformations)
     if key_strategy in {"source", "composite"}:
         validate_identity(transformed, identity_columns)
-    columns = list(dict.fromkeys(column for row in transformed for column in row))
-    if "platform_id" in columns:
-        raise ValueError("The source already contains reserved column 'platform_id'")
+    columns = list(source_columns) if source_columns is not None else list(dict.fromkeys(column for row in transformed for column in row))
+    if generated_key in columns:
+        raise ValueError(f"The source already contains reserved column {generated_key!r}")
     prefix = _prefix(entity)
     scope = source.get("source_id") or source.get("name") or source.get("upload_id") or table
     ids = []
@@ -121,10 +123,10 @@ def create_prepared_dataset(
     directory.mkdir(parents=True, exist_ok=False)
     db_path = directory / "dataset.sqlite"
     with sqlite3.connect(db_path) as connection:
-        definitions = [f"{quote_identifier('platform_id')} TEXT PRIMARY KEY"]
+        definitions = [f"{quote_identifier(generated_key)} TEXT PRIMARY KEY"]
         definitions.extend(f"{quote_identifier(column)} {_field_type([row.get(column) for row in transformed])}" for column in columns)
         connection.execute(f"CREATE TABLE {quote_identifier(table)} ({', '.join(definitions)})")
-        insert_columns = ["platform_id", *columns]
+        insert_columns = [generated_key, *columns]
         placeholders = ", ".join("?" for _ in insert_columns)
         sql = f"INSERT INTO {quote_identifier(table)} ({', '.join(quote_identifier(column) for column in insert_columns)}) VALUES ({placeholders})"
         for platform_id, row in zip(ids, transformed):
@@ -133,8 +135,8 @@ def create_prepared_dataset(
     mode = "manual_sync" if key_strategy in {"source", "composite"} else "snapshot"
     metadata = {
         "id": dataset_id, "project_id": project_id, "entity": entity, "table": table,
-        "source": source, "row_count": len(transformed), "columns": ["platform_id", *columns],
-        "primary_key": "platform_id", "key_strategy": key_strategy,
+        "source": source, "row_count": len(transformed), "columns": [generated_key, *columns],
+        "primary_key": generated_key, "key_strategy": key_strategy,
         "identity_columns": identity_columns, "transformations": transformations,
         "sync_policy": mode, "created_at": datetime.now(timezone.utc).isoformat(),
         "database": db_path.name, "platform_id_samples": ids[:5],

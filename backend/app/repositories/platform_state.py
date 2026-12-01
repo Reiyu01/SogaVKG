@@ -96,6 +96,14 @@ class PlatformStateRepository:
                     , result_json TEXT
                     , mapping_version_id TEXT
                 );
+                CREATE TABLE IF NOT EXISTS auto_build_attempts (
+                    project_id TEXT NOT NULL,
+                    attempt_id TEXT NOT NULL,
+                    request_hash TEXT NOT NULL,
+                    response_json TEXT,
+                    http_status INTEGER,
+                    PRIMARY KEY (project_id, attempt_id)
+                );
                 CREATE TABLE IF NOT EXISTS projects (
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
@@ -1046,13 +1054,52 @@ class PlatformStateRepository:
             connection.execute("DELETE FROM projects WHERE id=?", (project_id,))
         return True
 
-    def create_mapping_version(self, project_id: str, mappings: list[dict[str, Any]], entity_alignments: list[dict[str, Any]] | None = None, relation_rules: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    def claim_auto_build_attempt(self, project_id: str, attempt_id: str, request_hash: str) -> bool:
+        with self._connection() as connection:
+            cursor = connection.execute(
+                "INSERT INTO auto_build_attempts (project_id, attempt_id, request_hash) VALUES (?, ?, ?) "
+                "ON CONFLICT(project_id, attempt_id) DO NOTHING", (project_id, attempt_id, request_hash),
+            )
+            return cursor.rowcount == 1
+
+    def get_auto_build_attempt(self, project_id: str, attempt_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT request_hash, http_status, response_json FROM auto_build_attempts WHERE project_id=? AND attempt_id=?",
+                (project_id, attempt_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return {"request_hash": row["request_hash"], "http_status": row["http_status"],
+                "response": json.loads(row["response_json"]) if row["response_json"] else None}
+
+    def finish_auto_build_attempt(self, project_id: str, attempt_id: str, http_status: int, response: dict[str, Any]) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                "UPDATE auto_build_attempts SET http_status=?, response_json=? WHERE project_id=? AND attempt_id=?",
+                (http_status, _json_dumps(response), project_id, attempt_id),
+            )
+
+    def create_mapping_version(self, project_id: str, mappings: list[dict[str, Any]], entity_alignments: list[dict[str, Any]] | None = None, relation_rules: list[dict[str, Any]] | None = None, *, auto_build_receipt: tuple[str, dict[str, Any]] | None = None, expected_version: int | None = None) -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
         with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             version = connection.execute("SELECT COALESCE(MAX(version), 0) + 1 FROM mapping_versions WHERE project_id = ?", (project_id,)).fetchone()[0]
+            if expected_version is not None and version != expected_version + 1:
+                raise ValueError("Mapping version changed during publication")
             version_id = f"{project_id}:v{version}"
+            result = {"id": version_id, "version": version, "created_at": now}
             connection.execute("INSERT INTO mapping_versions (id, project_id, version, mappings_json, entity_alignments_json, relation_rules_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (version_id, project_id, version, _json_dumps(mappings), _json_dumps(entity_alignments or []), _json_dumps(relation_rules or []), now))
-        return {"id": version_id, "version": version, "created_at": now}
+            if auto_build_receipt:
+                attempt_id, receipt = auto_build_receipt
+                cursor = connection.execute(
+                    "UPDATE auto_build_attempts SET http_status=200, response_json=? "
+                    "WHERE project_id=? AND attempt_id=? AND http_status IS NULL",
+                    (_json_dumps({**receipt, "mapping_version": result}), project_id, attempt_id),
+                )
+                if cursor.rowcount != 1:
+                    raise RuntimeError("Auto-build attempt no longer owns publication")
+        return result
 
     def latest_mapping_version(self, project_id: str) -> dict[str, Any] | None:
         with self._connection() as connection:

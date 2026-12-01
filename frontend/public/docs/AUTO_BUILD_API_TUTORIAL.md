@@ -66,6 +66,7 @@ Content-Type: application/json
 | `sources[].filename` | 上傳檔必填 | 原始檔名，支援 CSV、TSV、XLSX。 |
 | `sources[].file_base64` | 上傳檔必填 | 檔案 bytes 的標準 Base64 字串。單檔最多 20 MB，單次上傳合計最多 50 MB。 |
 | `include_samples` | 選填，預設 `false` | `false` 時樣本值不送給 LLM，回應也不含樣本預覽；`true` 時少量樣本值會送給 LLM，回應也可能包含樣本值。即使為 `false`，後端仍會用有限樣本計算關聯候選。 |
+| `build_mode` | 選填，預設 `full` | `auto_relations` 略過 AI 整理建議，由系統建立基本 Mapping，AI 只判斷關聯。通過完整鍵值驗證的關聯會自動發布，無須填 `confirmed_relation_ids`。 |
 | `confirmed_relation_ids` | 選填，預設 `[]` | 放入先前 `review_required` 回應中，經使用者確認的 `candidate_id`。資料庫已宣告的外鍵會自動建立，不需放入。最多 100 個。 |
 
 ### 來源連線設定
@@ -133,6 +134,32 @@ curl -sS -X POST "$BASE_URL/api/v1/projects/$PROJECT_ID/auto-build" \
 ```
 
 LLM 會參考本次選取資料表的欄位與剖析結果、專案既有 Mapping 摘要，以及後端算出的關聯候選。LLM 不會直接連線查詢或讀取整張圖譜。關聯候選會比較資料庫宣告的外鍵及有限樣本；探索時可能讀取既有 Mapping 對應來源的投影資料，每張目標表最多取 20 筆樣本。這只用於判斷候選，不會重新產生或發布所有既有表的 Mapping。
+
+### 略過整理建議並自動建立關聯
+
+在原本的 Auto-build JSON 最外層加入 `"build_mode": "auto_relations"`。例如：
+
+```json
+{
+  "build_mode": "auto_relations",
+  "sources": [
+    {"ref": "inspections", "source_id": "SOURCE_ID", "tables": ["demo_inspections"]}
+  ]
+}
+```
+
+系統先驗證來源的單欄主鍵。CSV、XLSX、SQLite、PostgreSQL 或 Google 試算表若缺少可用的主鍵，系統會保存唯讀快照並產生 `platform_id`（如有同名欄位，會使用其他名稱）。原始檔案及資料庫內容保持原樣。接著依表名和欄名產生基本 Mapping，再由 AI 判斷候選關聯。目標必須是已確認的主鍵，而且來源有填寫的鍵值必須能完整對應到唯一候選目標。共同使用流水號（例如兩表都有 `id=1`）不足以建立關係。超過完整比對範圍的候選會略過。資料庫已宣告的外鍵依原流程建立。
+
+此模式不回 `review_required`。無法安全建立的候選會列在成功回應的 `automatic_relations`，各項標示 `created` 或 `skipped` 並提供理由。成功回應的 `snapshot_identities` 列出使用固定快照的表。若模型服務無法使用，基本 Mapping 仍會發布，回應會標示 `relation_analysis_status: unavailable`。成功回應中的 `build_mode` 可確認後端有執行指定模式。
+
+無人值守的呼叫端可加上 `Idempotency-Key` Header，值為 32 個小寫十六進位字元，例如 UUID 去除連字號。每次嘗試使用一個固定 ID，若原請求逾時，可用同一個 API Key 呼叫 `GET /api/v1/projects/{project_id}/auto-build/attempts/{attempt_id}`。進行中回 `in_progress`，已完成回 `finished`、原 HTTP 狀態和精簡結果。相同 ID 只能重送原本的請求內容。發布版本和批次回執會一起保存。
+
+
+### 補建已發布表格的關聯
+
+使用具有 `ingestion:write` 的 API Key 呼叫 `POST /api/v1/projects/{project_id}/auto-build/relations`。Body 可送 `{"limit": 8}`；如果回應的 `next_after` 有值，下次將該值放進 `after`，直到沒有下一頁。這支 API 以已發布的 Mapping 為範圍，會將驗證通過的關係發布為新的 Mapping 版本。同專案若有草稿，會先回 409，避免一併發布草稿。
+
+候選由欄名、標籤及資料表名稱取得，再檢查完整欄位值和目標唯一性。目標可使用驗證通過的業務唯一鍵。回應 `automatic_relations` 列出建立或略過的理由。補建關係不需要重新匯入來源。
 
 ## 範例三：確認推測關係後重試
 
