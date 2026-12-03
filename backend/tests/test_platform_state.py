@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+import json
+import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
@@ -50,6 +52,35 @@ class PlatformStateRepositoryTests(unittest.TestCase):
             snapshot = repository.get_mapping_version("project-1", version["version"])
             self.assertEqual(snapshot["entity_alignments"], [alignment])
             self.assertEqual([event["action"] for event in repository.list_entity_alignment_audit_events("project-1")], ["deleted", "created"])
+
+    def test_mapping_versions_restore_deltas_and_previous_checkpoints(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "platform.db"
+            repository = PlatformStateRepository(path)
+            original = [{"entity": "Asset", "description": "unchanged"}, {"entity": "Old"}]
+            repository.create_mapping_version("project", original)
+            mapping = [{"entity": "New"}, original[0]]
+            repository.create_mapping_version("project", mapping, expected_version=1)
+            for number in range(3, 35):
+                updated = [{"entity": "New", "label": str(number)}, original[0]]
+                repository.create_mapping_version("project", updated)
+
+            with sqlite3.connect(path) as connection:
+                delta, is_delta = connection.execute(
+                    "SELECT mappings_json, is_delta FROM mapping_versions WHERE version=2",
+                ).fetchone()
+                self.assertEqual(is_delta, 1)
+                self.assertEqual(json.loads(delta), {
+                    "upserts": [{"entity": "New"}], "removed": ["Old"], "order": ["New", "Asset"],
+                })
+                self.assertEqual(connection.execute(
+                    "SELECT is_delta FROM mapping_versions WHERE version=33",
+                ).fetchone()[0], 0)
+            self.assertEqual(repository.get_mapping_version("project", 1)["mappings"], original)
+            self.assertEqual(repository.get_mapping_version("project", 2)["mappings"], mapping)
+            self.assertEqual(repository.get_mapping_version("project", 34)["mappings"], updated)
+            with self.assertRaisesRegex(ValueError, "changed during publication"):
+                repository.create_mapping_version("project", [], expected_version=33)
 
     def test_query_audit_preserves_plan_and_not_credentials(self):
         with tempfile.TemporaryDirectory() as directory:

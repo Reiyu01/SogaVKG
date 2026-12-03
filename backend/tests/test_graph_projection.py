@@ -5,9 +5,41 @@ from pathlib import Path
 
 from app.semantic.mapper import SemanticMapper
 from app.services.graph_projection import GraphProjectionService
+from app.repositories.platform_state import PlatformStateRepository
+from app.services.mapping_service import MappingService
+from app.services.project_graph_schema import project_graph_schema
 
 
 class GraphProjectionTests(unittest.TestCase):
+    def test_graph_reuses_schema_and_refreshes_on_source_or_mapping_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repository = PlatformStateRepository(root / "state.db")
+            source = {"id": "used", "project_id": "p", "source_type": "sqlite", "config": {"path": "db"}, "name": "Original"}
+            repository.save_source(source)
+            service = MappingService(root / "mappings")
+            mapping = {"entity": "Asset", "label": "Asset", "ingestion": {"source_id": "used"}}
+            service.save_mapping(mapping)
+            loads = []
+
+            def load():
+                loads.append(True)
+                return SemanticMapper(service.mapping_dir, allow_empty=True)
+
+            def graph():
+                return project_graph_schema(repository, "p", service.mapping_dir, load)
+
+            original = graph()
+            repository.save_source({**source, "id": "unused"})
+            self.assertIs(graph(), original)
+            self.assertEqual(len(loads), 1)
+            repository.save_source({**source, "name": "Renamed"})
+            self.assertEqual(graph()["nodes"][0]["source_name"], "Renamed")
+            service.save_mapping({**mapping, "label": "New label"})
+            self.assertEqual(graph()["nodes"][0]["label"], "New label")
+            service.delete_mapping("Asset")
+            self.assertEqual(graph()["nodes"], [])
+
     def test_search_finds_searchable_instances_not_in_initial_projection(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory); database = root / "source.db"; mappings = root / "mappings"; mappings.mkdir()

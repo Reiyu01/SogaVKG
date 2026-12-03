@@ -1,8 +1,75 @@
+from contextlib import contextmanager
+from copy import deepcopy
+from functools import lru_cache, wraps
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import local
 from datetime import datetime, timezone
 from typing import Any
+import os
 
 import yaml
+
+
+def mapping_manifest(directory: Path) -> tuple:
+    files = []
+    for path in sorted(directory.glob("*.yaml")):
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            continue
+        files.append((path, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+    return tuple(files)
+
+
+@lru_cache(maxsize=4096)
+def _parsed_mapping(path, inode, size, modified, changed):
+    with path.open("r", encoding="utf-8") as source:
+        return yaml.load(source, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+
+
+def load_mapping_file(revision):
+    return deepcopy(_parsed_mapping(*revision))
+
+
+_mapping_locks = local()
+
+
+@contextmanager
+def mapping_write_lock(directory: Path):
+    """Serialize project file updates across threads and processes."""
+    path = directory.resolve() / ".mapping.lock"
+    held = getattr(_mapping_locks, "paths", None)
+    if held is None:
+        held = _mapping_locks.paths = set()
+    if path in held:
+        yield
+        return
+    directory.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        held.add(path)
+        try:
+            yield
+        finally:
+            held.remove(path)
+            if os.name == "nt":
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def _mapping_write(method):
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with mapping_write_lock(self.mapping_dir):
+            return method(self, *args, **kwargs)
+    return locked
 
 
 class MappingService:
@@ -16,16 +83,11 @@ class MappingService:
     def list_mappings(self) -> list[dict[str, Any]]:
         result = []
 
-        for file_path in sorted(
-            self.mapping_dir.glob("*.yaml")
-        ):
-            with open(
-                file_path,
-                "r",
-                encoding="utf-8",
-            ) as f:
-                data = yaml.safe_load(f)
-
+        for revision in mapping_manifest(self.mapping_dir):
+            try:
+                data = load_mapping_file(revision)
+            except FileNotFoundError:
+                continue
             if data:
                 result.append(data)
 
@@ -48,11 +110,13 @@ class MappingService:
         ) as f:
             return yaml.safe_load(f)
 
+    @_mapping_write
     def save_mapping(
         self,
         mapping: dict[str, Any],
         *,
         assign_created_at: bool = True,
+        saved: dict[str, Any] | None = None,
     ) -> Path:
 
         entity = mapping.get("entity")
@@ -92,20 +156,21 @@ class MappingService:
         else:
             saved_mapping.pop("metadata", None)
 
-        with open(
-            file_path,
-            "w",
-            encoding="utf-8",
-        ) as f:
-            yaml.safe_dump(
-                saved_mapping,
-                f,
-                allow_unicode=True,
-                sort_keys=False,
-            )
+        temporary_path = None
+        try:
+            with NamedTemporaryFile("w", encoding="utf-8", dir=file_path.parent, delete=False) as output:
+                temporary_path = Path(output.name)
+                yaml.safe_dump(saved_mapping, output, allow_unicode=True, sort_keys=False)
+            temporary_path.replace(file_path)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
+        if saved is not None:
+            saved.update(saved_mapping)
 
         return file_path
 
+    @_mapping_write
     def delete_mapping(
         self,
         entity: str,
@@ -120,6 +185,7 @@ class MappingService:
 
         return True
 
+    @_mapping_write
     def replace_all(self, mappings: list[dict[str, Any]]) -> None:
         """Replace the editable draft with an immutable version's contents."""
         existing = {mapping.get("entity"): mapping for mapping in self.list_mappings()}
@@ -149,7 +215,11 @@ class MappingService:
             else:
                 item.pop("metadata", None)
             prepared.append((item, entity not in existing or bool(metadata.get("created_at"))))
-        for file_path in self.mapping_dir.glob("*.yaml"):
-            file_path.unlink()
+        desired_files = {f"{mapping['entity'].lower()}.yaml" for mapping, _ in prepared}
         for mapping, assign_created_at in prepared:
-            self.save_mapping(mapping, assign_created_at=assign_created_at)
+            file_path = self.mapping_dir / f"{mapping['entity'].lower()}.yaml"
+            if existing.get(mapping["entity"]) != mapping or not file_path.exists():
+                self.save_mapping(mapping, assign_created_at=assign_created_at)
+        for file_path in self.mapping_dir.glob("*.yaml"):
+            if file_path.name not in desired_files:
+                file_path.unlink()

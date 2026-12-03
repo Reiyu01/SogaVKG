@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Any
 import logging
 
-import yaml
+from app.services.mapping_service import load_mapping_file, mapping_manifest
 
 logger = logging.getLogger(__name__)
 
@@ -48,11 +48,9 @@ class SemanticMapper:
 
     def _load(self) -> None:
 
-        yaml_files = list(
-            self.mapping_dir.glob("*.yaml")
-        )
+        revisions = mapping_manifest(self.mapping_dir)
 
-        if not yaml_files:
+        if not revisions:
             if self.allow_empty:
                 return
             raise FileNotFoundError(
@@ -60,15 +58,13 @@ class SemanticMapper:
                 f"{self.mapping_dir}"
             )
 
-        for file_path in yaml_files:
+        for revision in revisions:
+            file_path = revision[0]
             logger.debug("Loading semantic mapping %s", file_path.name)
-            with open(
-                file_path,
-                "r",
-                encoding="utf-8",
-            ) as f:
-
-                data = yaml.safe_load(f)
+            try:
+                data = load_mapping_file(revision)
+            except FileNotFoundError:
+                continue
 
             if not data:
                 continue

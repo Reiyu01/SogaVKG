@@ -4,12 +4,72 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from fastapi import BackgroundTasks, HTTPException
 from app.api import builder
+from app.api import query
 from app.repositories.platform_state import PlatformStateRepository
 from app.services import ingestion_job
 
 
 class BatchBuildTests(unittest.TestCase):
+    def test_auto_build_reuses_model_and_does_not_overwrite_a_concurrent_edit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = PlatformStateRepository(root / "state.db")
+            state.create_project({"id": "p", "name": "Project"})
+            path = root / "source.db"
+            with sqlite3.connect(path) as database:
+                database.executescript("""
+                    CREATE TABLE assets (id INTEGER PRIMARY KEY, name TEXT);
+                    INSERT INTO assets VALUES (1, 'Camera');
+                    CREATE TABLE tickets (id INTEGER PRIMARY KEY, asset_id INTEGER REFERENCES assets(id));
+                    INSERT INTO tickets VALUES (2, 1);
+                """)
+            state.save_source({"id": "shared", "project_id": "p", "name": "Source",
+                               "source_type": "sqlite", "config": {"path": str(path)}})
+            with (
+                patch.object(builder, "state_repository", state),
+                patch.object(builder, "PROJECT_MAPPING_ROOT", root),
+                patch.object(query, "state_repository", state),
+                patch.object(query, "PROJECT_MAPPING_ROOT", root),
+                patch.object(ingestion_job, "repository", state),
+                patch.object(builder, "get_mapper", wraps=builder.get_mapper) as load_mapper,
+                patch.dict("os.environ", {"MY_EMBEDDING_BASE_URL": "", "MY_EMBEDDING_MODEL": ""}),
+            ):
+                def request(table):
+                    return builder.AutoBuildRequest(build_mode="auto_relations", sources=[
+                        {"ref": "source", "source_id": "shared", "tables": [table]},
+                    ])
+
+                initial = builder._external_auto_build("p", request("assets"), BackgroundTasks())
+                self.assertEqual(initial["status"], "published")
+                self.assertEqual(load_mapper.call_count, 1)
+                with patch.object(query, "get_mapper", side_effect=AssertionError("published graph should be warm")):
+                    self.assertEqual(len(query.get_graph("p")["nodes"]), 1)
+
+                validate = builder._validate_mappings
+
+                def edit_after_validation(project_id, build, mapper):
+                    result = validate(project_id, build, mapper)
+                    service = builder.get_mapping_service(project_id)
+                    entity = initial["entities"][0]
+                    service.save_mapping({**service.get_mapping(entity), "label": "Edited in Builder"})
+                    return result
+
+                with patch.object(builder, "_validate_mappings", side_effect=edit_after_validation):
+                    with self.assertRaises(HTTPException) as conflict:
+                        builder._external_auto_build("p", request("tickets"), BackgroundTasks())
+                self.assertEqual(conflict.exception.status_code, 409)
+                self.assertEqual(query.get_graph("p")["nodes"][0]["label"], "Edited in Builder")
+                self.assertEqual(len(state.list_mapping_versions("p")), 1)
+
+                second = builder._external_auto_build("p", request("tickets"), BackgroundTasks())
+                self.assertEqual(second["status"], "published")
+                graph = query.get_graph("p")
+                self.assertEqual(len(graph["nodes"]), 2)
+                self.assertEqual(len(graph["edges"]), 1)
+                self.assertEqual(len(state.get_mapping_version("p", 2)["mappings"]), 2)
+
     def test_one_source_can_publish_multiple_tables(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

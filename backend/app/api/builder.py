@@ -10,6 +10,7 @@ import os
 import uuid
 import json
 import logging
+from copy import copy
 from datetime import datetime, timezone
 from functools import lru_cache
 from urllib.parse import unquote
@@ -30,7 +31,8 @@ from app.services.ingestion_job import (
     get_job,
 )
 from typing import Any, Literal
-from app.services.mapping_service import MappingService
+from app.services.mapping_service import MappingService, mapping_manifest, mapping_write_lock
+from app.services.project_graph_schema import project_graph_schema
 from app.services.data_quality import preview_mappings_by_source
 from app.services.source_resolution import resolve_entity_source_adapters
 from app.services.runtime_credentials import (
@@ -260,14 +262,14 @@ def get_mapper(project_id: str | None = None) -> SemanticMapper:
     return mapper
 
 
-def schedule_schema_navigation_refresh(project_id: str, background_tasks: BackgroundTasks | None) -> dict[str, Any]:
+def schedule_schema_navigation_refresh(project_id: str, background_tasks: BackgroundTasks | None, *, mapper: SemanticMapper | None = None) -> dict[str, Any]:
     """Schedule an incremental Schema embedding refresh after Mapping changes."""
     if not os.getenv("MY_EMBEDDING_BASE_URL") or not os.getenv("MY_EMBEDDING_MODEL"):
         return {"status": "lexical_fallback", "indexed": 0, "reason": "embedding_not_configured"}
     if background_tasks is None:
         return {"status": "pending", "indexed": 0, "reason": "query_time_sync"}
 
-    mapper = get_mapper(project_id)
+    mapper = mapper if mapper is not None else get_mapper(project_id)
     navigation = SchemaNavigationService(
         state_repository,
         project_id,
@@ -281,9 +283,10 @@ def schedule_schema_navigation_refresh(project_id: str, background_tasks: Backgr
 
 def schedule_project_vocabulary_refresh(
     project_id: str, background_tasks: BackgroundTasks | None, entity_names: list[str] | None = None,
+    *, mapper: SemanticMapper | None = None,
 ) -> dict[str, Any]:
     """Refresh the selected project term table after a Mapping is published."""
-    mapper = get_mapper(project_id)
+    mapper = mapper if mapper is not None else get_mapper(project_id)
     selected = set(entity_names) if entity_names else set(mapper.mappings)
     selected &= set(mapper.mappings)
     if background_tasks is None:
@@ -344,7 +347,8 @@ def validate_saved_transformations(value: Any) -> dict[str, list[dict[str, str]]
     return validated
 
 
-def _project_mapping_context(project_id: str) -> list[dict[str, Any]]:
+def _project_mapping_context(project_id: str, mapper: SemanticMapper | None = None) -> list[dict[str, Any]]:
+    mappings = mapper.mappings.values() if mapper is not None else get_mapping_service(project_id).list_mappings()
     sources = {item["id"]: item for item in state_repository.list_sources(project_id)}
     return [{"entity": item.get("entity"), "label": item.get("label"),
              "description": item.get("description"),
@@ -362,7 +366,7 @@ def _project_mapping_context(project_id: str) -> list[dict[str, Any]]:
                             "foreign_key": relation.get("ingestion", {}).get("foreign_key"),
                             "target_key": relation.get("ingestion", {}).get("target_key")}
                            for name, relation in item.get("relations", {}).items()]}
-            for item in get_mapping_service(project_id).list_mappings()]
+            for item in mappings]
 
 
 def get_mapping_service(project_id: str) -> MappingService:
@@ -374,25 +378,26 @@ def remove_project_entities(project_id: str, entities: set[str]) -> int:
     if not entities:
         return 0
     service = get_mapping_service(project_id)
-    remaining = []
-    for mapping in service.list_mappings():
-        if mapping.get("entity") in entities:
-            continue
-        mapping = dict(mapping)
-        mapping["relations"] = {
-            name: relation for name, relation in mapping.get("relations", {}).items()
-            if relation.get("target", {}).get("entity") not in entities
-        }
-        remaining.append(mapping)
-    service.replace_all(remaining)
-    state_repository.delete_stale_schema_vectors(project_id, [item.get("entity") for item in remaining if item.get("entity")])
-    state_repository.delete_project_vocabulary_entities(project_id, [item.get("entity") for item in remaining if item.get("entity")])
-    for rule in state_repository.list_relation_rules(project_id):
-        if rule.get("source_entity") in entities or rule.get("target_entity") in entities:
-            state_repository.delete_relation_rule(project_id, rule["id"])
-    for alignment in state_repository.list_entity_alignments(project_id):
-        if alignment.get("source_entity") in entities or alignment.get("target_entity") in entities:
-            state_repository.delete_entity_alignment(project_id, alignment["id"])
+    with mapping_write_lock(service.mapping_dir):
+        remaining = []
+        for mapping in service.list_mappings():
+            if mapping.get("entity") in entities:
+                continue
+            mapping = dict(mapping)
+            mapping["relations"] = {
+                name: relation for name, relation in mapping.get("relations", {}).items()
+                if relation.get("target", {}).get("entity") not in entities
+            }
+            remaining.append(mapping)
+        service.replace_all(remaining)
+        state_repository.delete_stale_schema_vectors(project_id, [item.get("entity") for item in remaining if item.get("entity")])
+        state_repository.delete_project_vocabulary_entities(project_id, [item.get("entity") for item in remaining if item.get("entity")])
+        for rule in state_repository.list_relation_rules(project_id):
+            if rule.get("source_entity") in entities or rule.get("target_entity") in entities:
+                state_repository.delete_relation_rule(project_id, rule["id"])
+        for alignment in state_repository.list_entity_alignments(project_id):
+            if alignment.get("source_entity") in entities or alignment.get("target_entity") in entities:
+                state_repository.delete_entity_alignment(project_id, alignment["id"])
     return len(entities)
 
 
@@ -666,10 +671,14 @@ def _validation_entity_scope(project_id: str, mapper: SemanticMapper, request: B
 
 @router.post("/projects/{project_id}/validate-mappings")
 def validate_mappings(project_id: str, request: BuildRequest):
+    return _validate_mappings(project_id, request)
+
+
+def _validate_mappings(project_id: str, request: BuildRequest, mapper: SemanticMapper | None = None):
     if request.project_id and request.project_id != project_id:
         raise HTTPException(status_code=400, detail="Body project_id must match the URL project")
     request = request.model_copy(update={"project_id": project_id})
-    mapper = get_mapper(project_id)
+    mapper = mapper if mapper is not None else get_mapper(project_id)
     checked_entities, alignments = _validation_entity_scope(project_id, mapper, request)
     errors: list[str] = []
     warnings: list[str] = []
@@ -805,13 +814,14 @@ def restore_mapping_version(project_id: str, version: int):
     if snapshot is None:
         raise HTTPException(status_code=404, detail="Mapping version not found")
     service = get_mapping_service(project_id)
-    previous = service.list_mappings()
-    service.replace_all(snapshot["mappings"])
-    try:
-        state_repository.replace_entity_alignments(project_id, snapshot["entity_alignments"])
-    except Exception:
-        service.replace_all(previous)
-        raise
+    with mapping_write_lock(service.mapping_dir):
+        previous = service.list_mappings()
+        service.replace_all(snapshot["mappings"])
+        try:
+            state_repository.replace_entity_alignments(project_id, snapshot["entity_alignments"])
+        except Exception:
+            service.replace_all(previous)
+            raise
     return {"status": "restored_to_draft", "project_id": project_id, "version": version, "mapping_count": len(snapshot["mappings"])}
 
 @router.get("/sources")
@@ -1111,7 +1121,7 @@ def data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest
     return _data_import_batch_preflight(project_id, body)
 
 
-def _data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest, *, auto_relations: bool = False):
+def _data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest, *, auto_relations: bool = False, mapper: SemanticMapper | None = None):
     seen: set[tuple[str, str, str]] = set()
     profiles: list[dict[str, Any]] = []
     result_sources: dict[str, dict[str, Any]] = {}
@@ -1192,7 +1202,7 @@ def _data_import_batch_preflight(project_id: str, body: DataPreflightBatchReques
             "rows": profile["_sample_rows"], "total_rows": profile["total_rows"],
             "primary_key": profile.get("primary_key_assessment", {}).get("column"),
         } for profile in profiles]
-        mappings = _project_mapping_context(project_id)
+        mappings = _project_mapping_context(project_id, mapper)
         all_sources = {item["id"]: item for item in state_repository.list_sources(project_id) if item.get("active")}
         imported_tables = {(profile["source_id"], profile["table"]) for profile in profiles}
         eligible = [
@@ -1209,7 +1219,7 @@ def _data_import_batch_preflight(project_id: str, body: DataPreflightBatchReques
             })
         rankings, retrieval = ([[] for _ in profiles], "not_needed")
         if eligible and keys_ready:
-            mapper = get_mapper(project_id)
+            mapper = mapper if mapper is not None else get_mapper(project_id)
             navigation = SchemaNavigationService(state_repository, project_id, mapper, mapping_relations(mapper),
                                                  state_repository.list_entity_alignments(project_id))
             rankings, retrieval = navigation.rank_batch([relation_schema_query(profile) for profile in profiles])
@@ -1395,6 +1405,8 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
         saved_detail = {"code": detail.get("code") or "AUTO_BUILD_FAILED", "error_id": detail.get("error_id")}
         if status == 404 and detail.get("code") == "AUTO_BUILD_SOURCE_NOT_FOUND":
             saved_detail.update(message=detail["message"], missing_sources=detail["missing_sources"])
+        if status == 409 and detail.get("code") == "MAPPING_CHANGED_DURING_BUILD":
+            saved_detail.update(message=detail["message"], retryable=True)
         state_repository.finish_auto_build_attempt(project_id, attempt_id, status, {
             "detail": saved_detail,
         })
@@ -1435,7 +1447,13 @@ def _external_auto_build(project_id: str, body: AutoBuildRequest, background_tas
     if auto_relations and body.confirmed_relation_ids:
         raise HTTPException(status_code=400, detail="auto_relations 模式由系統驗證關係，請省略 confirmed_relation_ids。")
 
-    existing_mappings = get_mapping_service(project_id).list_mappings()
+    service = get_mapping_service(project_id)
+    with mapping_write_lock(service.mapping_dir):
+        base_mapper = get_mapper(project_id)
+        base_manifest = mapping_manifest(service.mapping_dir)
+        base_version = state_repository.latest_mapping_version(project_id)
+        base_alignments = state_repository.list_entity_alignments(project_id)
+    existing_mappings = list(base_mapper.mappings.values())
     if unknown := set(body.additional_relation_entities) - {mapping["entity"] for mapping in existing_mappings}:
         raise HTTPException(status_code=400, detail={
             "code": "RELATION_ENTITY_UNKNOWN", "message": "指定的候選 Entity 不在這個專案。",
@@ -1531,8 +1549,7 @@ def _external_auto_build(project_id: str, body: AutoBuildRequest, background_tas
         tables=table_items, include_samples=body.include_samples, relation_table_limit=body.relation_table_limit,
         additional_relation_entities=body.additional_relation_entities,
     )
-    preflight = (_data_import_batch_preflight(project_id, preflight_request, auto_relations=True)
-                 if auto_relations else data_import_batch_preflight(project_id, preflight_request))
+    preflight = _data_import_batch_preflight(project_id, preflight_request, auto_relations=auto_relations, mapper=base_mapper)
     discovery = {"build_mode": body.build_mode, "relation_discovery": preflight["relation_discovery"]}
     plans = preflight["results"]
     public_plans = _auto_build_public_tables(plans, body.include_samples)
@@ -1788,27 +1805,42 @@ def _external_auto_build(project_id: str, body: AutoBuildRequest, background_tas
         ]
     publication = {**discovery, "status": "published", "project_id": project_id,
                    "sources": source_results, "entities": created_entities}
-    try:
-        for mapping in pending_mappings:
-            mapping_service_for_project.save_mapping(mapping)
-        build = BuildRequest(project_id=project_id, source_id=plans[0]["source"]["id"],
-                             validation_scope="affected", entity_names=created_entities)
-        if attempt_id:
-            result = _publish_build(build, background_tasks, auto_build_receipt=(attempt_id, publication))
-        else:
-            result = start_build(build, background_tasks=background_tasks)
-    except Exception:
-        if attempt_id:
-            recorded = state_repository.get_auto_build_attempt(project_id, attempt_id)
-            if recorded and recorded["http_status"] == 200:
-                # The version and receipt are committed together. A failure
-                # scheduling a follow-up must not roll back published files.
-                raise
-        for entity in created_entities:
-            mapping_service_for_project.delete_mapping(entity)
-        for mapping in updated_existing.values():
-            mapping_service_for_project.save_mapping(mapping)
-        raise
+    mapper = copy(base_mapper)
+    mapper.mappings = {**base_mapper.mappings, **{item["entity"]: item for item in pending_mappings}}
+    build = BuildRequest(project_id=project_id, source_id=plans[0]["source"]["id"],
+                         validation_scope="affected", entity_names=[item["entity"] for item in pending_mappings])
+    validation = _validate_mappings(project_id, build, mapper)
+    if not validation["valid"]:
+        raise HTTPException(status_code=400, detail={"message": "模型驗證失敗：" + "；".join(validation["errors"]), **validation})
+
+    with mapping_write_lock(service.mapping_dir):
+        if (mapping_manifest(service.mapping_dir) != base_manifest
+                or state_repository.latest_mapping_version(project_id) != base_version
+                or state_repository.list_entity_alignments(project_id) != base_alignments):
+            raise HTTPException(status_code=409, detail={
+                "code": "MAPPING_CHANGED_DURING_BUILD", "retryable": True,
+                "message": "專案模型在建置期間有變更，請重新執行這批建置。",
+            })
+        saved_entities = []
+        try:
+            for mapping in pending_mappings:
+                saved = {}
+                mapping_service_for_project.save_mapping(mapping, saved=saved)
+                mapper.mappings[saved["entity"]] = saved
+                saved_entities.append(saved["entity"])
+            version = _save_build_version(
+                build, mapper, auto_build_receipt=(attempt_id, publication) if attempt_id else None,
+                expected_version=base_version["version"] if base_version else 0,
+            )
+        except Exception:
+            for entity in saved_entities:
+                if entity in updated_existing:
+                    mapping_service_for_project.save_mapping(updated_existing[entity])
+                else:
+                    mapping_service_for_project.delete_mapping(entity)
+            raise
+        _refresh_graph_schema(project_id, mapper)
+    result = _finish_published_build(build, background_tasks, mapper, version)
     schema_index = result.get("schema_index") or {}
     vocabulary_index = result.get("vocabulary_index") or {}
     notice = "資料來源已完成分析，Mapping 已驗證並發布；圖譜會依既有來源讀取流程呈現資料。"
@@ -1836,14 +1868,18 @@ def backfill_published_relations(project_id: str, body: RelationBackfillRequest,
         raise HTTPException(status_code=409, detail="找不到目前的 Mapping 發布版本。")
     service = get_mapping_service(project_id)
     originals = {item["entity"]: item for item in version["mappings"]}
-    alignments = state_repository.list_entity_alignments(project_id)
-    if {item["entity"]: item for item in service.list_mappings()} != originals or alignments != version["entity_alignments"]:
-        raise HTTPException(status_code=409, detail="專案有未發布的 Mapping 或關係變更，請先處理草稿。")
+    with mapping_write_lock(service.mapping_dir):
+        alignments = state_repository.list_entity_alignments(project_id)
+        base_mapper = get_mapper(project_id)
+        base_manifest = mapping_manifest(service.mapping_dir)
+        if (base_mapper.mappings != originals or alignments != version["entity_alignments"]
+                or state_repository.latest_mapping_version(project_id) != latest):
+            raise HTTPException(status_code=409, detail="專案有未發布的 Mapping 或關係變更，請先處理草稿。")
 
     supported = {"sqlite", "postgresql", "google_sheets", "uploaded_file", "prepared_dataset"}
     sources = {source["id"]: source for source in state_repository.list_sources(project_id)
                if source.get("active") and source["source_type"] in supported}
-    mappings = [item for item in _project_mapping_context(project_id)
+    mappings = [item for item in _project_mapping_context(project_id, base_mapper)
                 if item["source_id"] in sources and item["table"]]
     for item in mappings:
         source = sources[item["source_id"]]
@@ -1904,38 +1940,35 @@ def backfill_published_relations(project_id: str, body: RelationBackfillRequest,
     if not pending:
         return response
 
-    if ({item["entity"]: item for item in service.list_mappings()} != originals
-            or state_repository.list_entity_alignments(project_id) != alignments
-            or state_repository.latest_mapping_version(project_id) != latest):
-        raise HTTPException(status_code=409, detail="分析期間 Mapping 有變更，請重新執行關聯探索。")
-    changed = []
-    try:
-        for entity, item in pending.items():
-            changed.append(entity)
-            service.save_mapping(item)
-        validation = validate_mappings(project_id, BuildRequest(
-            project_id=project_id, source_id=next(iter(pending.values()))["ingestion"]["source_id"],
-            validation_scope="affected", entity_names=list(pending),
-        ))
-        if not validation["valid"]:
-            raise HTTPException(status_code=400, detail={"message": "關聯驗證失敗。", "errors": validation["errors"]})
-        response["mapping_version"] = state_repository.create_mapping_version(
-            project_id, list({**originals, **pending}.values()), alignments, [], expected_version=latest["version"],
-        )
-    except Exception:
-        current = state_repository.latest_mapping_version(project_id)
-        current_snapshot = (
-            state_repository.get_mapping_version(project_id, current["version"])
-            if current and current != latest else None
-        )
-        published_mappings = {item["entity"]: item for item in current_snapshot["mappings"]} if current_snapshot else {}
-        for entity in changed:
-            if service.get_mapping(entity) == pending[entity]:
-                published = published_mappings.get(entity, originals[entity])
-                if published != pending[entity]:
-                    service.save_mapping(published)
-        raise
-    response["schema_index"] = schedule_schema_navigation_refresh(project_id, background_tasks)
+    mapper = copy(base_mapper)
+    mapper.mappings = {**originals, **pending}
+    build = BuildRequest(
+        project_id=project_id, source_id=next(iter(pending.values()))["ingestion"]["source_id"],
+        validation_scope="affected", entity_names=list(pending),
+    )
+    validation = _validate_mappings(project_id, build, mapper)
+    if not validation["valid"]:
+        raise HTTPException(status_code=400, detail={"message": "關聯驗證失敗。", "errors": validation["errors"]})
+
+    with mapping_write_lock(service.mapping_dir):
+        if (mapping_manifest(service.mapping_dir) != base_manifest
+                or state_repository.list_entity_alignments(project_id) != alignments
+                or state_repository.latest_mapping_version(project_id) != latest):
+            raise HTTPException(status_code=409, detail="分析期間 Mapping 有變更，請重新執行關聯探索。")
+        changed = []
+        try:
+            for entity, item in pending.items():
+                saved = {}
+                service.save_mapping(item, saved=saved)
+                mapper.mappings[entity] = saved
+                changed.append(entity)
+            response["mapping_version"] = _save_build_version(build, mapper, expected_version=latest["version"])
+        except Exception:
+            for entity in changed:
+                service.save_mapping(originals[entity])
+            raise
+        _refresh_graph_schema(project_id, mapper)
+    response["schema_index"] = schedule_schema_navigation_refresh(project_id, background_tasks, mapper=mapper)
     return response
 
 
@@ -2399,31 +2432,33 @@ def generate_schema_description(project_id: str, request: SchemaDescriptionReque
         raise HTTPException(status_code=502, detail="AI 暫時無法產生語意描述，請稍後重試或自行輸入。") from error
 
 @router.put("/mappings")
-def replace_mappings(request: MappingReplaceRequest, background_tasks: BackgroundTasks):
+def replace_mappings(request: MappingReplaceRequest, background_tasks: BackgroundTasks = None):
     if state_repository.get_project(request.project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
     if any(mapping.project_id != request.project_id for mapping in request.mappings):
         raise HTTPException(status_code=400, detail="Every mapping must belong to project_id")
 
     mappings = [mapping.model_dump() for mapping in request.mappings]
-    existing = {item["entity"]: item for item in get_mapping_service(request.project_id).list_mappings()}
-    names = [item["entity"] for item in mappings]
-    if len(names) != len(set(names)):
-        raise HTTPException(status_code=400, detail="資料類型代號重複，請為每個資料表指定不同代號。")
-    for item in mappings:
-        old = existing.get(item["entity"])
-        if old and (old.get("ingestion", {}).get("source_id"), old.get("ingestion", {}).get("source_table")) != (item.get("ingestion", {}).get("source_id"), item.get("ingestion", {}).get("source_table")):
-            raise HTTPException(status_code=409, detail=f"資料類型代號「{item['entity']}」已用於其他來源或資料表，請使用其他代號。")
-    if request.replace_source_id:
-        # A Builder save replaces the selected entities for this source, while
-        # retaining mappings owned by other source profiles in the project.
-        existing = {
-            entity: item for entity, item in existing.items()
-            if item.get("ingestion", {}).get("source_id") != request.replace_source_id
-        }
-    existing.update({item["entity"]: item for item in mappings})
-    get_mapping_service(request.project_id).replace_all(list(existing.values()))
-    state_repository.delete_stale_schema_vectors(request.project_id, list(existing))
+    service = get_mapping_service(request.project_id)
+    with mapping_write_lock(service.mapping_dir):
+        existing = {item["entity"]: item for item in service.list_mappings()}
+        names = [item["entity"] for item in mappings]
+        if len(names) != len(set(names)):
+            raise HTTPException(status_code=400, detail="資料類型代號重複，請為每個資料表指定不同代號。")
+        for item in mappings:
+            old = existing.get(item["entity"])
+            if old and (old.get("ingestion", {}).get("source_id"), old.get("ingestion", {}).get("source_table")) != (item.get("ingestion", {}).get("source_id"), item.get("ingestion", {}).get("source_table")):
+                raise HTTPException(status_code=409, detail=f"資料類型代號「{item['entity']}」已用於其他來源或資料表，請使用其他代號。")
+        if request.replace_source_id:
+            # A Builder save replaces the selected entities for this source, while
+            # retaining mappings owned by other source profiles in the project.
+            existing = {
+                entity: item for entity, item in existing.items()
+                if item.get("ingestion", {}).get("source_id") != request.replace_source_id
+            }
+        existing.update({item["entity"]: item for item in mappings})
+        service.replace_all(list(existing.values()))
+        state_repository.delete_stale_schema_vectors(request.project_id, list(existing))
     schema_index = schedule_schema_navigation_refresh(request.project_id, background_tasks)
     return {"status": "saved", "project_id": request.project_id, "count": len(mappings),
             "project_entity_count": len(existing), "schema_index": schema_index,
@@ -2581,8 +2616,7 @@ def start_build(
     return _publish_build(request, background_tasks)
 
 
-def _publish_build(request: BuildRequest, background_tasks: BackgroundTasks | None,
-                   *, auto_build_receipt: tuple[str, dict[str, Any]] | None = None):
+def _publish_build(request: BuildRequest, background_tasks: BackgroundTasks | None):
     """Publish a validated Mapping for direct, read-only graph projection.
 
     This endpoint deliberately replaces the former Neo4j ingestion job. Source
@@ -2591,7 +2625,13 @@ def _publish_build(request: BuildRequest, background_tasks: BackgroundTasks | No
     """
     if not request.project_id:
         raise HTTPException(status_code=400, detail="project_id is required")
-    validation = validate_mappings(request.project_id, request)
+    directory = project_mapping_dir(request.project_id)
+    with mapping_write_lock(directory):
+        baseline = state_repository.latest_mapping_version(request.project_id)
+        mapper = get_mapper(request.project_id)
+        # Legacy migration can update Mapping files during this first load.
+        manifest = mapping_manifest(directory)
+    validation = _validate_mappings(request.project_id, request, mapper)
     if not validation["valid"]:
         raise HTTPException(status_code=400, detail={"message": "模型驗證失敗：" + "；".join(validation["errors"]), **validation})
     # A Mapping can be validated with an ad-hoc path in the builder. Persist that
@@ -2617,15 +2657,38 @@ def _publish_build(request: BuildRequest, background_tasks: BackgroundTasks | No
                 "source_type": "sqlite",
                 "config": {"path": str(db_path)},
             })
-    mapper = get_mapper(request.project_id)
-    version_options = {"auto_build_receipt": auto_build_receipt} if auto_build_receipt else {}
-    version = state_repository.create_mapping_version(request.project_id, list(mapper.mappings.values()),
-        state_repository.list_entity_alignments(request.project_id), [], **version_options)
-    # Internal publishing flows are followed by lazy query-time sync, so an
-    # external embedding provider cannot delay their API response.
-    schema_index = schedule_schema_navigation_refresh(request.project_id, background_tasks)
+    request = request.model_copy(update={"source_id": source_id})
+    with mapping_write_lock(directory):
+        if (mapping_manifest(directory) != manifest
+                or state_repository.latest_mapping_version(request.project_id) != baseline):
+            raise HTTPException(status_code=409, detail="專案模型在驗證期間有變更，請重新發布。")
+        version = _save_build_version(request, mapper, expected_version=baseline["version"] if baseline else 0)
+        _refresh_graph_schema(request.project_id, mapper)
+    return _finish_published_build(request, background_tasks, mapper, version)
+
+
+def _save_build_version(request: BuildRequest, mapper: SemanticMapper, *, expected_version: int,
+                        auto_build_receipt: tuple[str, dict[str, Any]] | None = None):
+    return state_repository.create_mapping_version(
+        request.project_id, list(mapper.mappings.values()),
+        state_repository.list_entity_alignments(request.project_id), [],
+        auto_build_receipt=auto_build_receipt, expected_version=expected_version,
+    )
+
+
+def _refresh_graph_schema(project_id: str, mapper: SemanticMapper):
+    try:
+        project_graph_schema(state_repository, project_id, mapper.mapping_dir, lambda: mapper)
+    except Exception:
+        logger.exception("Unable to warm graph schema for project %s", project_id)
+
+
+def _finish_published_build(request: BuildRequest, background_tasks: BackgroundTasks | None,
+                            mapper: SemanticMapper, version: dict[str, Any]):
+    source_id = request.source_id
+    schema_index = schedule_schema_navigation_refresh(request.project_id, background_tasks, mapper=mapper)
     vocabulary_index = schedule_project_vocabulary_refresh(
-        request.project_id, background_tasks, request.entity_names or None
+        request.project_id, background_tasks, request.entity_names or None, mapper=mapper,
     )
     job = create_job(source_id=source_id, project_id=request.project_id)
     job.mapping_version_id = version["id"]

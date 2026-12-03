@@ -6,7 +6,6 @@ import os
 import sqlite3
 from time import monotonic
 from typing import Any
-import hashlib
 import json
 import yaml
 
@@ -20,6 +19,7 @@ from app.core.config import (
 from app.semantic.mapper import SemanticMapper
 from app.services.nl_query_graph import NLQueryGraph
 from app.services.graph_projection import GraphProjectionService
+from app.services.project_graph_schema import project_graph_schema
 from app.services.sqlite_semantic_query import SQLiteSemanticQueryService
 from app.services.schema_navigation import SchemaNavigationService
 from app.services.project_vocabulary import ProjectVocabularyService
@@ -247,92 +247,8 @@ def get_graph(project_id: str):
 
     if state_repository.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    mapper = get_mapper(project_id)
-    sources = {item["id"]: item for item in state_repository.list_sources(project_id)}
-
-    nodes = []
-    edges = []
-
-    for entity, mapping in mapper.mappings.items():
-
-        nodes.append(
-            {
-                "id": entity,
-                "kind": "entity",
-                "label": mapping.get(
-                    "label",
-                    entity,
-                ),
-                "source_profile_id": mapping.get("ingestion", {}).get("source_id"),
-                "source_name": sources.get(mapping.get("ingestion", {}).get("source_id"), {}).get("name", "自動解析來源"),
-                "created_at": (mapping.get("metadata") or {}).get("created_at"),
-                "properties": list(
-                    mapping.get(
-                        "properties",
-                        {},
-                    ).keys()
-                ),
-                "searchable_properties": [
-                    name
-                    for name, definition in mapping.get("properties", {}).items()
-                    if definition.get("searchable") or definition.get("fulltext")
-                ],
-            }
-        )
-
-        for rel_name, rel in mapping.get(
-            "relations",
-            {},
-        ).items():
-
-            edges.append(
-                {
-                    "source": entity,
-                    "target": rel["target"]["entity"],
-                    "label": rel.get(
-                        "label",
-                        rel_name,
-                    ),
-                }
-            )
-    for alignment in state_repository.list_entity_alignments(project_id):
-        edges.append({
-            "source": alignment["source_entity"],
-            "target": alignment["target_entity"],
-            "label": alignment["label"],
-            "relationship_type": alignment["relation_type"],
-            "identity_mapping": {
-                "source_column": alignment["source_column"],
-                "target_column": alignment["target_column"],
-            },
-        })
-    vocabulary_entities = [
-        (entity, mapping) for entity, mapping in mapper.mappings.items()
-        if any(isinstance(definition, dict) and definition.get("vocabulary_index")
-               for definition in (mapping.get("properties") or {}).values())
-    ]
-    vocabulary_summary = state_repository.project_vocabulary_summary(project_id)
-    if vocabulary_entities:
-        vocabulary_node_id = "__project_vocabulary__"
-        nodes.append({
-            "id": vocabulary_node_id, "kind": "vocabulary", "label": "詞彙表",
-            "source_name": "專案詞彙索引", "term_count": vocabulary_summary["term_count"],
-            "created_at": vocabulary_summary.get("updated_at"),
-            "properties": ["詞彙", "來源資料類型", "來源欄位", "出現次數"],
-            "searchable_properties": ["詞彙"],
-        })
-        edges.extend({"source": vocabulary_node_id, "target": entity, "label": "收錄詞彙"}
-                     for entity, _ in vocabulary_entities)
-    return {
-        "nodes": nodes,
-        "edges": edges,
-        "model_revision": hashlib.sha256(json.dumps(
-            {"mappings": mapper.mappings, "alignments": state_repository.list_entity_alignments(project_id),
-             "vocabulary": vocabulary_summary,
-             "sources": [(item["id"], item["updated_at"]) for item in sources.values()]},
-            sort_keys=True, default=str,
-        ).encode()).hexdigest(),
-    }
+    mapping_dir = PROJECT_MAPPING_ROOT / project_id / "mappings"
+    return project_graph_schema(state_repository, project_id, mapping_dir, lambda: get_mapper(project_id))
 
 
 @router.get("/graph/vocabulary")

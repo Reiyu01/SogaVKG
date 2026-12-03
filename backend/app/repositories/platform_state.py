@@ -11,6 +11,9 @@ from pathlib import Path
 from typing import Any
 
 
+MAPPING_CHECKPOINT_INTERVAL = 32
+
+
 def _json_default(value: Any) -> str:
     """Preserve non-JSON database scalars safely in platform metadata."""
     if isinstance(value, Decimal):
@@ -446,6 +449,7 @@ class PlatformStateRepository:
             self._add_column_if_missing(connection, "ingestion_jobs", "mapping_version_id", "TEXT")
             self._add_column_if_missing(connection, "mapping_versions", "entity_alignments_json", "TEXT NOT NULL DEFAULT '[]'")
             self._add_column_if_missing(connection, "mapping_versions", "relation_rules_json", "TEXT NOT NULL DEFAULT '[]'")
+            self._add_column_if_missing(connection, "mapping_versions", "is_delta", "INTEGER NOT NULL DEFAULT 0")
             self._add_column_if_missing(connection, "project_vocabulary_terms", "property_label", "TEXT NOT NULL DEFAULT ''")
             self._add_column_if_missing(connection, "entity_alignments", "normalization_rule", "TEXT NOT NULL DEFAULT 'exact'")
             self._add_column_if_missing(connection, "projects", "owner_user_id", "TEXT")
@@ -1080,16 +1084,67 @@ class PlatformStateRepository:
                 (http_status, _json_dumps(response), project_id, attempt_id),
             )
 
+    @staticmethod
+    def _restore_mappings(connection, project_id: str, version: int) -> list[dict[str, Any]]:
+        checkpoint = connection.execute(
+            "SELECT version, mappings_json FROM mapping_versions "
+            "WHERE project_id=? AND version<=? AND is_delta=0 ORDER BY version DESC LIMIT 1",
+            (project_id, version),
+        ).fetchone()
+        mappings = {item["entity"]: item for item in json.loads(checkpoint["mappings_json"])}
+        rows = connection.execute(
+            "SELECT mappings_json FROM mapping_versions "
+            "WHERE project_id=? AND version>? AND version<=? ORDER BY version",
+            (project_id, checkpoint["version"], version),
+        )
+        for row in rows:
+            delta = json.loads(row["mappings_json"])
+            for entity in delta["removed"]:
+                mappings.pop(entity, None)
+            mappings.update((item["entity"], item) for item in delta["upserts"])
+            if "order" in delta:
+                mappings = {entity: mappings[entity] for entity in delta["order"]}
+        return list(mappings.values())
+
+    def _mapping_version_payload(self, connection, project_id: str, version: int, mappings: list[dict[str, Any]]) -> tuple[str, bool]:
+        if (version - 1) % MAPPING_CHECKPOINT_INTERVAL == 0:
+            return _json_dumps(mappings), False
+        previous = {item["entity"]: item for item in self._restore_mappings(connection, project_id, version - 1)}
+        current = {item["entity"]: item for item in mappings}
+        delta = {
+            "upserts": [item for entity, item in current.items() if previous.get(entity) != item],
+            "removed": [entity for entity in previous if entity not in current],
+        }
+        natural_order = [entity for entity in previous if entity in current]
+        natural_order.extend(entity for entity in current if entity not in previous)
+        if natural_order != list(current):
+            delta["order"] = list(current)
+        return _json_dumps(delta), True
+
     def create_mapping_version(self, project_id: str, mappings: list[dict[str, Any]], entity_alignments: list[dict[str, Any]] | None = None, relation_rules: list[dict[str, Any]] | None = None, *, auto_build_receipt: tuple[str, dict[str, Any]] | None = None, expected_version: int | None = None) -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
+        next_version = "SELECT COALESCE(MAX(version), 0) + 1 FROM mapping_versions WHERE project_id = ?"
+        alignments_json = _json_dumps(entity_alignments or [])
+        rules_json = _json_dumps(relation_rules or [])
         with self._connection() as connection:
+            prepared_version = connection.execute(next_version, (project_id,)).fetchone()[0]
+            if expected_version is not None and prepared_version != expected_version + 1:
+                raise ValueError("Mapping version changed during publication")
+            # Diff and encode before reserving SQLite's writer lock.
+            mappings_json, is_delta = self._mapping_version_payload(connection, project_id, prepared_version, mappings)
             connection.execute("BEGIN IMMEDIATE")
-            version = connection.execute("SELECT COALESCE(MAX(version), 0) + 1 FROM mapping_versions WHERE project_id = ?", (project_id,)).fetchone()[0]
+            version = connection.execute(next_version, (project_id,)).fetchone()[0]
             if expected_version is not None and version != expected_version + 1:
                 raise ValueError("Mapping version changed during publication")
+            if version != prepared_version:
+                mappings_json, is_delta = self._mapping_version_payload(connection, project_id, version, mappings)
             version_id = f"{project_id}:v{version}"
             result = {"id": version_id, "version": version, "created_at": now}
-            connection.execute("INSERT INTO mapping_versions (id, project_id, version, mappings_json, entity_alignments_json, relation_rules_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (version_id, project_id, version, _json_dumps(mappings), _json_dumps(entity_alignments or []), _json_dumps(relation_rules or []), now))
+            connection.execute(
+                "INSERT INTO mapping_versions (id, project_id, version, mappings_json, entity_alignments_json, "
+                "relation_rules_json, created_at, is_delta) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (version_id, project_id, version, mappings_json, alignments_json, rules_json, now, is_delta),
+            )
             if auto_build_receipt:
                 attempt_id, receipt = auto_build_receipt
                 cursor = connection.execute(
@@ -1114,9 +1169,10 @@ class PlatformStateRepository:
     def get_mapping_version(self, project_id: str, version: int) -> dict[str, Any] | None:
         with self._connection() as connection:
             row = connection.execute("SELECT * FROM mapping_versions WHERE project_id = ? AND version = ?", (project_id, version)).fetchone()
-        if not row:
-            return None
-        return {"id": row["id"], "version": row["version"], "created_at": row["created_at"], "mappings": json.loads(row["mappings_json"]), "entity_alignments": json.loads(row["entity_alignments_json"] or "[]"), "relation_rules": json.loads(row["relation_rules_json"] or "[]")}
+            if not row:
+                return None
+            mappings = self._restore_mappings(connection, project_id, version) if row["is_delta"] else json.loads(row["mappings_json"])
+        return {"id": row["id"], "version": row["version"], "created_at": row["created_at"], "mappings": mappings, "entity_alignments": json.loads(row["entity_alignments_json"] or "[]"), "relation_rules": json.loads(row["relation_rules_json"] or "[]")}
 
     def list_relation_rules(self, project_id: str) -> list[dict[str, Any]]:
         with self._connection() as connection:
@@ -1585,6 +1641,14 @@ class PlatformStateRepository:
             else:
                 rows = connection.execute("SELECT * FROM source_profiles ORDER BY updated_at DESC").fetchall()
         return [self._source_from_row(row) for row in rows]
+
+    def list_graph_sources(self, project_id: str) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT id, name, updated_at, active FROM source_profiles WHERE project_id=? ORDER BY id",
+                (project_id,),
+            )
+            return [dict(row) for row in rows]
 
     def get_source(self, source_id: str) -> dict[str, Any] | None:
         with self._connection() as connection:
