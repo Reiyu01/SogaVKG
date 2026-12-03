@@ -688,11 +688,27 @@ def run_relation_backfill(state, path, key, *, repeat=False):
             return 0
 
 
+def iter_batches_to_run(batches):
+    # XLSX preparation can insert more batches immediately after the current
+    # one. Walk the original list so its indexes remain valid for those inserts.
+    visited = set()
+    for pending_only in (True, False):
+        for index, batch in enumerate(batches, 1):
+            if id(batch) in visited or batch["status"] in {"published", "verified_published"}:
+                continue
+            if pending_only and batch["status"] != "pending":
+                continue
+            visited.add(id(batch))
+            yield index, batch, pending_only
+
+
 def run_batches(state, path, session, key):
     unattended = state.get("unattended", False)
-    for index, batch in enumerate(state["batches"], 1):
-        if batch["status"] in {"published", "verified_published"}:
-            continue
+    retry_phase = False
+    for index, batch, is_pending in iter_batches_to_run(state["batches"]):
+        if not is_pending and not retry_phase:
+            print("\n尚未執行的批次已處理，開始重試先前失敗或待核對的批次。")
+            retry_phase = True
         print(f"\n第 {index}/{len(state['batches'])} 批")
         for item in batch["files"]:
             print(f"  {display('/'.join(item['path']))}")
