@@ -1,5 +1,6 @@
 """Authentication endpoints and project-scope authorization middleware."""
 
+from asyncio import to_thread
 import hashlib
 import hmac
 import os
@@ -292,7 +293,9 @@ async def auth_scope_middleware(request: Request, call_next):
     )
     if request.method == "OPTIONS" or path in {"/health", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc", "/integrations/google/callback"} or path.startswith("/automation/webhooks/") or path.startswith("/auth/") or path == "/teams" or path.startswith("/teams/") or path.startswith("/collaboration/") or path == "/notifications" or path.startswith("/notifications/") or external_query_route or external_ingestion_route:
         return await call_next(request)
-    user = current_user(request)
+    if not request.cookies.get(COOKIE_NAME):
+        return JSONResponse({"detail": "請先登入"}, status_code=401)
+    user = await to_thread(current_user, request)
     if not user:
         return JSONResponse({"detail": "請先登入"}, status_code=401)
     if user["role"] == "admin":
@@ -320,14 +323,14 @@ async def auth_scope_middleware(request: Request, call_next):
             project_id = None
     source_match = re.search(r"/sources/([^/]+)", path)
     if not project_id and source_match:
-        source = state.get_source(source_match.group(1))
+        source = await to_thread(state.get_source, source_match.group(1))
         project_id = source.get("project_id") if source else None
     if project_id:
-        project_role = state.project_role(project_id, user["id"])
+        project_role = await to_thread(state.project_role, project_id, user["id"])
         required_role = "viewer"
         if path == f"/builder/projects/{project_id}" and request.method == "DELETE":
             required_role = "owner"
-        elif path == f"/builder/projects/{project_id}/overview" and request.method == "GET":
+        elif path in {f"/builder/projects/{project_id}/overview", f"/builder/projects/{project_id}/context"} and request.method == "GET":
             required_role = "viewer"
         elif path in {"/query/ask", "/query/ask/stream"} and request.method == "POST":
             required_role = "viewer"
@@ -343,8 +346,9 @@ async def auth_scope_middleware(request: Request, call_next):
             required_role = "editor"
         elif request.method in {"POST", "PUT", "PATCH", "DELETE"}:
             required_role = "editor"
-        if not state.project_role_allows(project_id, user["id"], required_role):
+        if not project_role or state._role_rank(project_role) < state._role_rank(required_role):
             return JSONResponse({"detail": "無權存取此專案"}, status_code=403)
+        request.state.project_role = project_role
     elif path not in {"/builder/templates", "/builder/health", "/builder/source/http-json/openapi-preview"}:
         return JSONResponse({"detail": "此操作需要指定可存取的專案；舊版全域操作僅限管理者"}, status_code=403)
     request.state.user = user

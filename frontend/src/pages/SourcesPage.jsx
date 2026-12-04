@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Badge, Empty, Loading, Notice, PageHeader } from '../ui';
-import { invalidateProjectView, request, useResource, useUnsavedChanges } from '../api';
+import { invalidateProjectView, request, useProjectList, useResource, useUnsavedChanges } from '../api';
+import { ProjectListPagination, ProjectListSearch } from './ProjectListPagination';
 
 const fields = {
   sqlite: [['path', '資料庫檔案路徑', 'text']],
@@ -11,28 +12,33 @@ const fields = {
 };
 export default function SourcesPage() {
   const { projectId } = useParams();
-  const sources = useResource(`/builder/sources?project_id=${projectId}`);
-  const mappings = useResource(`/builder/mappings?project_id=${projectId}`);
+  const project = encodeURIComponent(projectId);
+  const sources = useProjectList(`/builder/sources?project_id=${project}`, { timeoutMs: 20000 });
+  const items = sources.data?.sources || [];
+  const usageParams = new URLSearchParams();
+  for (const source of items) usageParams.append('source_ids', source.id);
+  const usage = useResource(items.length ? `/builder/projects/${project}/source-usage?${usageParams}` : null,
+    { keepData: true, timeoutMs: 45000 });
   const [editing, setEditing] = useState(null);
   const [busy, setBusy] = useState('');
   const lock = useRef(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [checks, setChecks] = useState({});
-  const original = sources.data?.sources?.find((item) => item.id === editing?.id);
+  const original = items.find((item) => item.id === editing?.id);
   useUnsavedChanges(!!editing && !!original && (editing.name !== original.name || Object.entries(editing.config).some(([key, value]) => {
     if (['password', 'service_account_json', 'api_token', 'api_username', 'api_password'].includes(key)) return !!value;
     if (key === 'resources_json') return value !== JSON.stringify(original.config.resources || [], null, 2);
     return value !== original.config[key];
   })));
-  const usedBy = (id) => (mappings.data?.mappings || []).filter((item) => item.ingestion?.source_id === id);
+  const usedBy = (id) => usage.data?.bindings?.[id] || [];
   async function action(id, operation) {
     if (lock.current) return;
     lock.current = true; setBusy(id); setError(''); setNotice('');
     try { await operation(); } catch (e) { setError(e.message); } finally { lock.current = false; setBusy(''); }
   }
   const mutate = async (path, options, message) => {
-    await request(path, options); sources.reload(); invalidateProjectView(projectId); setNotice(message);
+    await request(path, options); sources.reload(); usage.reload(); invalidateProjectView(projectId); setNotice(message);
   };
   async function test(source) {
     const result = await request(`/builder/sources/${source.id}/schema?project_id=${projectId}`, { method: 'POST' });
@@ -57,27 +63,29 @@ export default function SourcesPage() {
     });
   }
   return <div className="page"><PageHeader eyebrow="Data sources" title="資料來源" description="管理專案可用的資料來源。系統上傳檔保存在平台暫存區，外部來源則由平台唯讀連線。" actions={<Link className="button primary" to={`/projects/${projectId}/build?tab=configure`}>新增來源與模型</Link>} />
-    <Notice error={error || sources.error || mappings.error} onRetry={sources.error || mappings.error ? () => { sources.reload(); mappings.reload(); } : undefined} /><Notice>{notice}</Notice>
-    {sources.loading ? <Loading /> : sources.data?.sources?.length ? <div className="card-grid">{sources.data.sources.map((source) => <article className="card source-profile-card" key={source.id}>
+    <Notice error={error || sources.error || usage.error} onRetry={sources.error ? sources.reload : usage.error ? usage.reload : undefined} /><Notice>{notice}</Notice>
+    <ProjectListSearch list={sources} label="搜尋資料來源名稱" />
+    {sources.loading && !sources.data ? <Loading /> : items.length ? <div className="card-grid">{items.map((source) => <article className="card source-profile-card" key={source.id}>
       <div className="row-between"><Badge>{source.source_type === 'uploaded_file' ? '系統上傳檔' : source.source_type === 'prepared_dataset' ? '整理資料集' : source.source_type === 'http_json' ? 'HTTP JSON API' : source.source_type === 'google_sheets' ? 'Google 試算表' : source.source_type === 'postgresql' ? 'PostgreSQL 資料庫' : source.source_type === 'sqlite' ? 'SQLite 資料庫' : source.source_type}</Badge><Badge tone={source.active ? 'good' : ''}>{source.active ? '已啟用' : '已停用'}</Badge></div><h3 style={{ marginTop: 16 }}>{source.name}</h3>
       <p className="muted" style={{ overflowWrap: 'anywhere' }}>{source.source_type === 'uploaded_file' ? `專案暫存檔 · ${source.config.upload_id}` : source.source_type === 'prepared_dataset' ? `專案保存 · Dataset ${source.config.dataset_id}` : source.source_type === 'http_json' ? `${source.config.base_url} · ${(source.config.resources || []).length} 個 API 資源` : source.config.path || (source.source_type === 'postgresql' ? `${source.config.host}:${source.config.port || 5432} / ${source.config.database}` : source.config.spreadsheet_id)}</p>
       {source.source_type === 'uploaded_file' && <p><Link to={`/data-import?project_id=${encodeURIComponent(projectId)}&upload_id=${encodeURIComponent(source.config.upload_id)}`}>查看上傳檔與整理預覽</Link></p>}
-      <div className="source-profile-usage"><span>使用此來源</span>{usedBy(source.id).length ? <div className="source-profile-entities">{usedBy(source.id).map((item) => <span key={item.entity}>{item.label || item.entity}</span>)}</div> : <span className="muted">尚無明確綁定的資料類型</span>}</div>
+      <div className="source-profile-usage"><span>使用此來源</span>{!usage.data ? <span className="muted">{usage.error ? '無法讀取綁定' : '載入綁定…'}</span> : usedBy(source.id).length ? <div className="source-profile-entities">{usedBy(source.id).map((item) => <span key={item.entity}>{item.label || item.entity}</span>)}</div> : <span className="muted">尚無明確綁定的資料類型</span>}</div>
       <small aria-live="polite">{checks[source.id] || (source.source_type === 'http_json' && source.config.auth_type === 'none' ? '此 API 不需額外憑證' : source.credential_encryption_required ? '舊版憑證待加密 · 請設定平台加密金鑰後重新保存' : source.credential_configured ? '已設定憑證 · 尚未在本頁檢查連線' : '尚未設定憑證')}</small>
       <div className="actions" style={{ marginTop: 16 }}>
         {source.source_type !== 'uploaded_file' && source.source_type !== 'prepared_dataset' && <button disabled={!!busy} onClick={() => { setError(''); setEditing({ ...source, config: { ...source.config, password: '', resources_json: JSON.stringify(source.config.resources || [], null, 2) } }); }}>編輯</button>}
         <button disabled={!!busy} onClick={() => action(source.id, () => test(source))}>{busy === source.id ? '處理中…' : '檢查連線'}</button>
-        <button disabled={!!busy || mappings.loading || !!mappings.error} onClick={() => {
+        <button disabled={!!busy} onClick={() => {
           if (source.active && !window.confirm(`停用「${source.name}」會使使用此來源的圖譜與查詢無法讀取。確定停用？`)) return;
           action(source.id, () => mutate(`/builder/sources/${source.id}/active?active=${!source.active}`, { method: 'POST' }, source.active ? '來源已停用。' : '來源已啟用。'));
         }}>{source.active ? '停用' : '啟用'}</button>
-        <button className="danger" disabled={!!busy || mappings.loading || !!mappings.error} onClick={() => {
+        <button className="danger" disabled={!!busy || !usage.data} onClick={() => {
           const entities = usedBy(source.id);
           if (!window.confirm(`移除「${source.name}」？將一併移除綁定此來源的 ${entities.length} 個資料類型 Mapping 及其相關關係／概念對齊。原始資料不會刪除。`)) return;
           action(source.id, () => mutate(`/builder/sources/${source.id}`, { method: 'DELETE' }, `來源已移除，並清理 ${entities.length} 個資料類型 Mapping；原始資料未刪除。`));
         }}>移除</button>
       </div>
-    </article>)}</div> : !sources.error && <Empty title="尚未連接資料來源" action={<Link className="button primary" to={`/data-import?project_id=${encodeURIComponent(projectId)}`}>先上傳表格資料</Link>}>可先上傳 CSV、TSV、XLSX，再確認加入此專案；也可到建置頁連接 SQLite、PostgreSQL 或 Google Sheets。</Empty>}
+    </article>)}</div> : !sources.error && (sources.keyword ? <Empty title="找不到符合的資料來源" /> : <Empty title="尚未連接資料來源" action={<Link className="button primary" to={`/data-import?project_id=${encodeURIComponent(projectId)}`}>先上傳表格資料</Link>}>可先上傳 CSV、TSV、XLSX，再確認加入此專案；也可到建置頁連接 SQLite、PostgreSQL 或 Google Sheets。</Empty>)}
+    <ProjectListPagination list={sources} />
     {editing && <section className="card" style={{ marginTop: 24 }}><PageHeader title={`編輯 ${editing.name}`} description={`來源類型：${editing.source_type}。儲存會更新現有連線設定。`} />
       <form onSubmit={save}><div className="form-grid"><label>名稱<input required maxLength={120} value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} /></label>
         {(fields[editing.source_type] || []).map(([key, label, type]) => <label key={key}>{label}<input type={type} required={!['credential_ref'].includes(key)} min={type === 'number' ? 1 : undefined} max={type === 'number' ? 65535 : undefined} value={editing.config[key] ?? ''} onChange={(e) => setEditing({ ...editing, config: { ...editing.config, [key]: e.target.value } })} /></label>)}

@@ -7,9 +7,9 @@ import { modelDiff } from '../modelInsights';
 export default function MappingVersionsPage() {
   const { projectId } = useParams();
   const versions = useResource(`/builder/projects/${projectId}/mapping-versions`);
-  const current = useResource(`/builder/mappings?project_id=${projectId}`);
-  const alignments = useResource(`/builder/entity-alignments?project_id=${projectId}`);
   const [selected, setSelected] = useState(null);
+  const current = useResource(selected ? `/builder/mappings?project_id=${projectId}` : null, { timeoutMs: 45000 });
+  const alignments = useResource(selected ? `/builder/entity-alignments?project_id=${projectId}` : null, { timeoutMs: 20000 });
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -20,7 +20,7 @@ export default function MappingVersionsPage() {
     catch (e) { if (number === requestNumber.current) setError(e.message); }
     finally { if (number === requestNumber.current) setBusy(false); }
   }
-  const differences = selected ? modelDiff(current.data?.mappings, selected.mappings) : [];
+  const differences = selected && current.data ? modelDiff(current.data.mappings, selected.mappings) : [];
   async function restore() {
     if (!window.confirm(`還原 v${selected.version} 的資料模型與概念對齊？目前已儲存設定與本機建置草稿將被取代，且會影響後續查詢。原始資料不會變更。`)) return;
     setBusy(true); setError(''); setNotice('');

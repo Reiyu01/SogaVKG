@@ -89,7 +89,7 @@ export default function AskPage({ projectId }) {
   const [busy, setBusy] = useState(false);
   const controller = useRef(null);
   const history = useRef(null);
-  const mappings = useResource(`/builder/mappings?project_id=${projectId}`);
+  const mappings = useResource(`/builder/mappings?project_id=${encodeURIComponent(projectId)}&limit=8`, { timeoutMs: 20000 });
   useEffect(() => setMessages(turnsToMessages(readTurns(projectId))), [projectId]);
   useEffect(() => () => controller.current?.abort(), []);
   useEffect(() => { if (history.current) history.current.scrollTop = history.current.scrollHeight; }, [messages]);
@@ -161,7 +161,7 @@ export default function AskPage({ projectId }) {
     <div className="chat-history" ref={history}>
       {!messages.length && <><Empty title="從你的資料開始提問">可描述要查詢的資料類型、條件與希望取得的欄位；跨來源問題需要已設定的資料關係。</Empty>
         {!!suggestedQuestions(mappings.data?.mappings).length && <div className="chat-suggestions" aria-label="建議問題">{suggestedQuestions(mappings.data?.mappings).map((text) => <button key={text} onClick={() => setQuestion(text)}>{text}<span aria-hidden="true">↗</span></button>)}</div>}
-        {!mappings.loading && !mappings.data?.mappings?.length && <Link to={`/projects/${projectId}/build`}>先設定資料模型 →</Link>}
+        {mappings.data && !mappings.data.mappings?.length && <Link to={`/projects/${projectId}/build`}>先設定資料模型 →</Link>}
       </>}
       {messages.map((item) => <article className={`chat-message ${item.user ? 'chat-user' : ''}`} key={item.id}>{item.user ? <div style={{ whiteSpace: 'pre-wrap' }}>{item.user}</div> : <Answer item={item} />}</article>)}
     </div>

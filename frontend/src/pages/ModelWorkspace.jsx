@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom';
 import BuildPage from './BuildPage';
 import IdentityMappingsPage from './IdentityMappingsPage';
 import MappingVersionsPage from './MappingVersionsPage';
 import { Badge, Empty, Loading, Notice, PageHeader } from '../ui';
-import { invalidateProjectView, request, useResource, useUnsavedChanges } from '../api';
+import { invalidateProjectView, request, useProjectList, useResource, useUnsavedChanges } from '../api';
+import { ProjectListPagination, ProjectListSearch } from './ProjectListPagination';
 
 export function ModelRedirect({ tab }) {
   const { projectId } = useParams();
@@ -18,27 +19,41 @@ export default function ModelWorkspace() {
   const { projectId } = useParams();
   const [params] = useSearchParams();
   const tab = params.get('tab') || 'entities';
-  const resource = useResource(`/builder/mappings?project_id=${projectId}`);
-  const sources = useResource(`/builder/sources?project_id=${projectId}`);
+  const project = encodeURIComponent(projectId);
+  const mappingPath = `/builder/mappings?project_id=${project}&source_names=true`;
+  const entityPage = useProjectList(tab === 'entities' ? mappingPath : null);
+  const relationModel = useProjectList(tab === 'relations' ? `${mappingPath}&has_relations=true` : null);
+  const publishModel = useResource(tab === 'publish' ? `${mappingPath}&limit=1` : null, { timeoutMs: 45000 });
+  const resource = tab === 'entities' ? entityPage : tab === 'relations' ? relationModel : publishModel;
+  const sources = useResource(tab === 'publish' ? `/builder/sources?project_id=${project}&limit=1&active_only=true` : null,
+    { timeoutMs: 20000 });
   const mappings = resource.data?.mappings || [];
   const [editing, setEditing] = useState(null);
+  const [editingBaseline, setEditingBaseline] = useState(null);
   const [relation, setRelation] = useState(null);
-  const relationBaseline = useRef(null);
+  const relationOptions = useResource(tab === 'relations'
+    ? `/builder/projects/${project}/mapping-options` : null, { keepData: true, timeoutMs: 45000 });
+  const options = relationOptions.data?.mappings || [];
+  const mappingDetail = (entity) => entity
+    ? `/builder/mapping/${encodeURIComponent(entity)}?project_id=${project}` : null;
+  const sourceDetail = useResource(tab === 'relations' ? mappingDetail(relation?.source) : null, { timeoutMs: 20000 });
+  const targetDetail = useResource(tab === 'relations' ? mappingDetail(relation?.target) : null, { timeoutMs: 20000 });
+  const [relationBaseline, setRelationBaseline] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [validation, setValidation] = useState(null);
   const [changedEntities, setChangedEntities] = useState(() => new Set());
-  const reloadModel = resource.reload, reloadSources = sources.reload;
-  useUnsavedChanges((tab === 'entities' && !!editing && JSON.stringify(editing) !== JSON.stringify(mappings.find((item) => item.entity === editing.entity))) || (tab === 'relations' && !!relation && JSON.stringify(relation) !== relationBaseline.current));
-  function editRelation(value) { relationBaseline.current = JSON.stringify(value); setRelation(value); }
+  const reloadModel = resource.reload, reloadSources = sources.reload, reloadOptions = relationOptions.reload;
+  useUnsavedChanges((tab === 'entities' && !!editing && JSON.stringify(editing) !== editingBaseline) || (tab === 'relations' && !!relation && JSON.stringify(relation) !== relationBaseline));
+  function editRelation(value) { setRelationBaseline(JSON.stringify(value)); setRelation(value); }
   useEffect(() => {
-    const refresh = () => { reloadModel(); reloadSources(); setValidation(null); };
+    const refresh = () => { reloadModel(); reloadSources(); reloadOptions(); setValidation(null); };
     window.addEventListener('project-updated', refresh);
     return () => window.removeEventListener('project-updated', refresh);
-  }, [reloadModel, reloadSources]);
+  }, [reloadModel, reloadSources, reloadOptions]);
   const sourceName = (mapping) => mapping?.ingestion?.source_id
-    ? sources.data?.sources?.find((source) => source.id === mapping.ingestion.source_id)?.name || '來源已移除'
+    ? (resource.data?.source_names?.[mapping.ingestion.source_id] || relationOptions.data?.source_names?.[mapping.ingestion.source_id] || '來源已移除')
     : '自動解析來源';
   async function saveMapping(mapping) {
     const result = await request('/builder/mapping', { method: 'POST', body: JSON.stringify({ ...mapping, project_id: projectId }) });
@@ -67,22 +82,26 @@ export default function ModelWorkspace() {
     };
   };
   const relations = mappings.flatMap((mapping) => Object.entries(mapping.relations || {}).map(([name, definition]) => ({ mapping, name, definition })));
-  const relationSource = mappings.find((item) => item.entity === relation?.source);
-  const relationTarget = mappings.find((item) => item.entity === relation?.target);
+  const relationSource = mappings.find((item) => item.entity === relation?.source) || sourceDetail.data;
+  const relationTarget = mappings.find((item) => item.entity === relation?.target) || targetDetail.data;
+  const relationError = tab === 'relations' ? relationOptions.error || sourceDetail.error || targetDetail.error : '';
+  const relationState = relationModel.keyword ? '找不到符合的資料關聯' : '尚未設定資料關聯';
 
   return <div className="page">
     <PageHeader eyebrow="Data model" title="資料模型" description="以共用模型管理資料類型、關聯與概念對齊，適用於你的任何資料領域。" actions={<Link className="button primary" to="?tab=configure">新增／連接資料</Link>} />
     <nav className="sub-tabs" aria-label="資料模型功能">{tabs.map(([value, label]) => <Link key={value} className={tab === value ? 'active' : ''} to={`?tab=${value}`}>{label}</Link>)}{tab === 'configure' && <Link className="active" to="?tab=configure">來源與欄位設定</Link>}</nav>
-    <Notice error={error || resource.error || sources.error} onRetry={resource.error || sources.error ? () => { resource.reload(); sources.reload(); } : undefined} /><Notice>{notice}</Notice>
-    {tab === 'configure' ? <BuildPage key={projectId} projectId={projectId} initialSourceId={params.get('source_id')} /> : tab === 'identity' ? <IdentityMappingsPage /> : tab === 'versions' ? <MappingVersionsPage /> : resource.loading || sources.loading ? <Loading /> : <>
+    <Notice error={error || resource.error || sources.error || relationError} onRetry={resource.error || sources.error || relationError ? () => { resource.reload(); sources.reload(); relationOptions.reload(); sourceDetail.reload(); targetDetail.reload(); } : undefined} /><Notice>{notice}</Notice>
+    {tab === 'entities' && <ProjectListSearch list={entityPage} label="搜尋資料類型或資料表" />}
+    {tab === 'relations' && <ProjectListSearch list={relationModel} label="搜尋關係來源資料類型" />}
+    {tab === 'configure' ? <BuildPage key={projectId} projectId={projectId} initialSourceId={params.get('source_id')} /> : tab === 'identity' ? <IdentityMappingsPage /> : tab === 'versions' ? <MappingVersionsPage /> : (resource.loading && !resource.data) || (sources.loading && !sources.data) ? <Loading /> : <>
       {tab === 'entities' && <>
-        {!mappings.length ? <Empty title="從來源建立第一個資料類型" action={<Link className="button primary" to="?tab=configure">開始設定</Link>}>資料類型與欄位由你的來源決定，也能選擇適合的範本協助命名。</Empty> : <div className="card-grid">{mappings.map((mapping) => <article className="card data-model-entity-card" key={mapping.entity}>
+        {!mappings.length ? entityPage.keyword ? <Empty title="找不到符合的資料類型" /> : <Empty title="從來源建立第一個資料類型" action={<Link className="button primary" to="?tab=configure">開始設定</Link>}>資料類型與欄位由你的來源決定，也能選擇適合的範本協助命名。</Empty> : <div className="card-grid">{mappings.map((mapping) => <article className="card data-model-entity-card" key={mapping.entity}>
           <div className="row-between"><Badge>{sourceName(mapping)}</Badge><small>{Object.keys(mapping.properties || {}).length} 個欄位</small></div>
           <h3 style={{ marginTop: 14 }}>{mapping.label || mapping.entity}</h3><p className="muted">{mapping.entity} · {mapping.ingestion?.source_table}</p>
           {mapping.description && <p className="muted">{mapping.description}</p>}
           <p className="muted">圖譜實例名稱：{mapping.display_property || (mapping.properties?.name ? 'name（自動）' : mapping.properties?.title ? 'title（自動）' : mapping.properties?.label ? 'label（自動）' : '主鍵（預設）')}</p>
           <div className="actions">{Object.keys(mapping.properties || {}).slice(0, 6).map((field) => <Badge key={field}>{field}</Badge>)}</div>
-          <div className="actions data-model-entity-actions" style={{ marginTop: 20 }}><button disabled={busy} onClick={() => setEditing(structuredClone(mapping))}>編輯欄位設定</button><Link to="?tab=relations">管理關係</Link><button className="danger" disabled={busy} onClick={() => {
+          <div className="actions data-model-entity-actions" style={{ marginTop: 20 }}><button disabled={busy} onClick={() => { setEditingBaseline(JSON.stringify(mapping)); setEditing(structuredClone(mapping)); }}>編輯欄位設定</button><Link to="?tab=relations">管理關係</Link><button className="danger" disabled={busy} onClick={() => {
             if (!window.confirm(`移除資料類型「${mapping.label || mapping.entity}」？系統會移除其 Mapping、相關關係與概念對齊；原始來源資料不會刪除。`)) return;
             perform(async () => {
               await request(`/builder/mapping/${encodeURIComponent(mapping.entity)}?project_id=${encodeURIComponent(projectId)}`, { method: 'DELETE' });
@@ -91,6 +110,7 @@ export default function ModelWorkspace() {
             });
           }}>移除資料類型</button></div>
         </article>)}</div>}
+        <ProjectListPagination list={entityPage} />
         {editing && <section className="card"><h3>編輯 {editing.entity}</h3><form onSubmit={(event) => { event.preventDefault(); perform(async () => { await saveMapping(editing); setEditing(null); }); }}>
           <div className="form-grid"><label>資料類型顯示名稱<input required value={editing.label || editing.entity} onChange={(event) => setEditing({ ...editing, label: event.target.value })} /></label></div>
           <div className="mapping-description-field" style={{ marginTop: 14 }}><label htmlFor="mapping-description">資料類型語意描述</label><textarea id="mapping-description" rows={3} maxLength={1200} value={editing.description || ''} onChange={(event) => setEditing({ ...editing, description: event.target.value })} placeholder="說明此資料類型代表的領域概念與記錄內容。" /><span className="row-between"><small>AI 查詢會先依這段描述尋找相關 Schema；不會傳送資料列。</small><button type="button" disabled={busy} onClick={() => perform(async () => { const result = await request(`/builder/projects/${encodeURIComponent(projectId)}/schema-description`, { method: 'POST', body: JSON.stringify({ entity: editing.entity, label: editing.label || editing.entity, description: editing.description || '', properties: editing.properties, relations: editing.relations }) }); setEditing({ ...editing, description: result.description || '' }); })}>{busy ? 'AI 撰寫中…' : '由 AI 生成'}</button></span></div>
@@ -103,27 +123,29 @@ export default function ModelWorkspace() {
         </form></section>}
       </>}
       {tab === 'relations' && <>
-        <div className="card row-between"><div><h3>資料關聯</h3><p className="muted">透過連結欄位建立資料間的關係，提供圖譜展開與 AI 跨來源查詢。</p><Link to="?tab=identity">兩個來源描述同一概念？改用概念對齊 →</Link></div><button className="primary" disabled={mappings.length < 1 || busy} onClick={() => editRelation({ source: mappings[0]?.entity || '', name: '', label: '', target: '', foreignKey: '', targetKey: '', display: '' })}>新增資料關聯</button></div>
+        <div className="card row-between"><div><h3>資料關聯</h3><p className="muted">透過連結欄位建立資料間的關係，提供圖譜展開與 AI 跨來源查詢。</p><Link to="?tab=identity">兩個來源描述同一概念？改用概念對齊 →</Link></div><button className="primary" disabled={options.length < 1 || busy} onClick={() => editRelation({ source: options[0]?.entity || '', name: '', label: '', target: '', foreignKey: '', targetKey: '', display: '' })}>新增資料關聯</button></div>
         {relations.length ? <div className="card table-scroll" style={{ marginTop: 18 }}><table><thead><tr><th>來源</th><th>關係</th><th>目標</th><th>連結欄位</th><th>操作</th></tr></thead><tbody>{relations.map(({ mapping, name, definition }) => <tr key={`${mapping.entity}:${name}`}>
           <td>{mapping.label || mapping.entity}<div><small>{sourceName(mapping)}</small></div></td><td>{definition.label || name}</td><td>{definition.target?.entity}</td><td>{definition.ingestion?.foreign_key} → {definition.ingestion?.target_key || '目標主鍵'}</td>
-          <td><div className="actions"><button disabled={busy} onClick={() => editRelation({ originalName: name, source: mapping.entity, name, label: definition.label || name, target: definition.target?.entity, foreignKey: definition.ingestion?.foreign_key, targetKey: definition.ingestion?.target_key || mappings.find((m) => m.entity === definition.target?.entity)?.ingestion?.primary_key, display: definition.display?.property || '' })}>編輯</button><button className="danger" disabled={busy} onClick={() => { if (window.confirm(`移除 ${mapping.entity} 的「${definition.label || name}」關係？原始資料不會刪除。`)) perform(async () => { const next = structuredClone(mapping); delete next.relations[name]; await saveMapping(next); }); }}>移除</button></div></td>
-        </tr>)}</tbody></table></div> : <Empty title="尚未設定資料關聯">選擇來源與目標資料類型，指定對應的連結欄位。</Empty>}
+          <td><div className="actions"><button disabled={busy} onClick={() => editRelation({ originalName: name, source: mapping.entity, name, label: definition.label || name, target: definition.target?.entity, foreignKey: definition.ingestion?.foreign_key, targetKey: definition.ingestion?.target_key || options.find((m) => m.entity === definition.target?.entity)?.ingestion?.primary_key, display: definition.display?.property || '' })}>編輯</button><button className="danger" disabled={busy} onClick={() => { if (window.confirm(`移除 ${mapping.entity} 的「${definition.label || name}」關係？原始資料不會刪除。`)) perform(async () => { const next = structuredClone(mapping); delete next.relations[name]; await saveMapping(next); }); }}>移除</button></div></td>
+        </tr>)}</tbody></table></div> : <Empty title={relationState}>選擇來源與目標資料類型，指定對應的連結欄位。</Empty>}
+        <ProjectListPagination list={relationModel} />
         {relation && <section className="card" style={{ marginTop: 20 }}><h3>{relation.originalName ? '編輯' : '新增'}資料關聯</h3><form onSubmit={(event) => { event.preventDefault(); perform(async () => {
+          if (!relationSource || !relationTarget) throw new Error('請先選擇來源與目標資料類型。');
           if (!relation.originalName && relationSource.relations?.[relation.name]) throw new Error('此關係識別名稱已存在，請選擇其他名稱。');
           const next = structuredClone(relationSource);
           next.relations = { ...next.relations, [relation.name]: { ...(next.relations?.[relation.name] || {}), label: relation.label || relation.name, target: { entity: relation.target }, ingestion: { foreign_key: relation.foreignKey, target_key: relation.targetKey }, ...(relation.display ? { display: { property: relation.display } } : { display: {} }) } };
-          await saveMapping(next); setRelation(null); relationBaseline.current = null;
+          await saveMapping(next); setRelation(null); setRelationBaseline(null);
         }); }}>
           <div className="form-grid">
-            <label>來源資料類型<select required disabled={!!relation.originalName} value={relation.source} onChange={(e) => setRelation({ ...relation, source: e.target.value, foreignKey: '' })}>{mappings.map((m) => <option key={m.entity} value={m.entity}>{m.label || m.entity} · {sourceName(m)}</option>)}</select></label>
+            <label>來源資料類型<select required disabled={!!relation.originalName} value={relation.source} onChange={(e) => setRelation({ ...relation, source: e.target.value, foreignKey: '' })}>{options.map((m) => <option key={m.entity} value={m.entity}>{m.label || m.entity} · {sourceName(m)}</option>)}</select></label>
             <label>來源連結欄位<select required value={relation.foreignKey} onChange={(e) => setRelation({ ...relation, foreignKey: e.target.value })}><option value="">選擇欄位</option>{columns(relationSource).map((field) => <option key={field}>{field}</option>)}</select></label>
-            <label>目標資料類型<select required value={relation.target} onChange={(e) => setRelation({ ...relation, target: e.target.value, targetKey: '', display: '' })}><option value="">選擇資料類型</option>{mappings.map((m) => <option key={m.entity} value={m.entity}>{m.label || m.entity} · {sourceName(m)}</option>)}</select></label>
+            <label>目標資料類型<select required value={relation.target} onChange={(e) => setRelation({ ...relation, target: e.target.value, targetKey: '', display: '' })}><option value="">選擇資料類型</option>{options.map((m) => <option key={m.entity} value={m.entity}>{m.label || m.entity} · {sourceName(m)}</option>)}</select></label>
             <label>目標唯一欄位<select required value={relation.targetKey} onChange={(e) => setRelation({ ...relation, targetKey: e.target.value })}><option value="">選擇欄位</option>{columns(relationTarget).map((field) => <option key={field}>{field}</option>)}</select></label>
             <label>關係識別名稱<input required pattern="[A-Za-z_][A-Za-z0-9_]*" title="使用英文字母、數字或底線，開頭不能是數字" disabled={!!relation.originalName} value={relation.name} onChange={(e) => setRelation({ ...relation, name: e.target.value })} placeholder="例如 related_to" /></label>
             <label>關係顯示名稱<input value={relation.label} onChange={(e) => setRelation({ ...relation, label: e.target.value })} placeholder="依你的領域命名" /></label>
             <label>目標顯示欄位（選填）<select value={relation.display} onChange={(e) => setRelation({ ...relation, display: e.target.value })}><option value="">預設</option>{Object.keys(relationTarget?.properties || {}).map((field) => <option key={field}>{field}</option>)}</select></label>
           </div><Notice>儲存後會更新共用 Mapping；「檢查與發布」會確認本次異動與直接關聯來源的欄位存在，不會重新掃描所有資料列。</Notice>
-          <div className="actions"><button className="primary" disabled={busy}>儲存關係</button><button type="button" disabled={busy} onClick={() => { setRelation(null); relationBaseline.current = null; }}>取消</button></div>
+          <div className="actions"><button className="primary" disabled={busy || !relationSource || !relationTarget}>儲存關係</button><button type="button" disabled={busy} onClick={() => { setRelation(null); setRelationBaseline(null); }}>取消</button></div>
         </form></section>}
       </>}
       {tab === 'publish' && <section className="card"><h3>驗證模型與關係</h3><p className="muted">{changedEntities.size ? `檢查本次異動（${[...changedEntities].join('、')}）及其直接關聯來源的欄位；不掃描無關來源或全表資料。` : '檢查專案內 Entity、欄位 Mapping、關聯與概念對齊設定；不重新掃描來源資料。'}發布會保存設定版本。</p>

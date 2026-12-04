@@ -3,12 +3,14 @@ import { Badge, Empty, Loading, Notice, PageHeader } from '../ui';
 
 export default function ProjectOverviewPage() {
   const { projectId } = useParams();
-  const { data, loading, error, reload } = useOutletContext();
+  const { data, error, reload, project } = useOutletContext();
   const base = `/projects/${projectId}`;
   const canEdit = Boolean(data?.project?.can_edit);
   const canManageSharing = Boolean(data?.project?.can_manage_sharing);
-  if (loading) return <Loading />;
-  if (error) return <Notice error={error} onRetry={reload} />;
+  if (!data) return <div className="page">
+    {project && <PageHeader title={project.name} description={project.description} />}
+    {error ? <Notice error={error} onRetry={reload} /> : <Loading text="正在載入專案概覽…" />}
+  </div>;
   const tasks = [
     { title: '連接資料來源', detail: '加入資料庫或試算表，確認連線設定。', done: data.source_count > 0, path: '/sources' },
     { title: '定義資料模型', detail: '命名資料類型、欄位與跨來源關係。', done: data.entity_count > 0, path: '/build' },

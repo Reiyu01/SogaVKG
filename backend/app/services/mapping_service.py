@@ -5,10 +5,11 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import local
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, NamedTuple
 import os
 
 import yaml
+from app.semantic.model_revision import definitions_fingerprint
 
 
 def mapping_manifest(directory: Path) -> tuple:
@@ -30,6 +31,42 @@ def _parsed_mapping(path, inode, size, modified, changed):
 
 def load_mapping_file(revision):
     return deepcopy(_parsed_mapping(*revision))
+
+
+class MappingCatalogEntry(NamedTuple):
+    entity: str
+    label: str
+    table: str
+    source_id: str | None
+    primary_key: str | None
+    relation_count: int
+    revision: tuple
+
+
+@lru_cache(maxsize=16)
+def mapping_catalog(manifest):
+    """Index project definitions while retaining file revisions for page details."""
+    entries = []
+    definitions = []
+    for revision in manifest:
+        try:
+            mapping = _parsed_mapping(*revision)
+        except FileNotFoundError:
+            continue
+        if not mapping:
+            continue
+        entity = mapping.get("entity")
+        if not entity:
+            raise ValueError(f"Mapping file '{revision[0]}' does not define 'entity'")
+        ingestion = mapping.get("ingestion") or {}
+        label = mapping.get("label") or entity
+        table = ingestion.get("source_table") or (mapping.get("source") or {}).get("table") or ""
+        entries.append(MappingCatalogEntry(
+            entity, label, table, ingestion.get("source_id"), ingestion.get("primary_key"),
+            len(mapping.get("relations") or {}), revision,
+        ))
+        definitions.append(mapping)
+    return tuple(entries), definitions_fingerprint(definitions)
 
 
 _mapping_locks = local()

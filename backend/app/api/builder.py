@@ -1,4 +1,4 @@
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 import base64
 import hashlib
@@ -30,8 +30,11 @@ from app.services.ingestion_job import (
     create_job,
     get_job,
 )
-from typing import Any, Literal
-from app.services.mapping_service import MappingService, mapping_manifest, mapping_write_lock
+from typing import Annotated, Any, Literal
+from app.semantic.model_revision import model_fingerprint, model_fingerprint_from_mappings
+from app.services.mapping_service import (
+    MappingService, load_mapping_file, mapping_catalog, mapping_manifest, mapping_write_lock,
+)
 from app.services.project_graph_schema import project_graph_schema
 from app.services.data_quality import preview_mappings_by_source
 from app.services.source_resolution import resolve_entity_source_adapters
@@ -582,43 +585,66 @@ def mapping_templates():
     except (OSError, ValueError) as error:
         raise HTTPException(status_code=500, detail=f"Could not load Mapping templates: {error}") from error
 
-@router.get("/projects/{project_id}/overview")
-def project_overview(project_id: str, request: Request):
+def _project_context(project_id: str, request: Request | None) -> dict[str, Any]:
     project = state_repository.get_project(project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    try:
-        entities = get_mapper(project_id).mappings
-        entity_count = len(entities)
-        relation_count = sum(len(item.get("relations", {})) for item in entities.values())
-    except FileNotFoundError:
-        entities = {}
-        entity_count = relation_count = 0
-    latest_version = state_repository.latest_mapping_version(project_id)
-    latest_snapshot = state_repository.get_mapping_version(project_id, latest_version["version"]) if latest_version else None
-    draft_mappings = list(entities.values()) if entity_count else []
-    def definitions(items, key):
-        return json.dumps(sorted(
-            [{name: value for name, value in item.items() if name not in {"id", "project_id", "created_at", "updated_at"}} for item in items],
-            key=lambda item: (str(item.get(key, "")), json.dumps(item, sort_keys=True)),
-        ), sort_keys=True)
-    synced = latest_snapshot and (
-        definitions(draft_mappings, "entity") == definitions(latest_snapshot["mappings"], "entity")
-        and definitions(state_repository.list_entity_alignments(project_id), "source_entity")
-        == definitions(latest_snapshot["entity_alignments"], "source_entity")
-    )
-    draft_status = "no_draft" if not draft_mappings else "published" if synced else "unpublished"
-    user = getattr(request.state, "user", None)
-    project["access_role"] = ("owner" if project.get("owner_user_id") == user["id"] else "manager") if user and user.get("role") == "admin" else state_repository.project_role(project_id, user["id"]) if user else None
-    project["can_manage_sharing"] = bool(user and (user.get("role") == "admin" or state_repository.project_role_allows(project_id, user["id"], "manager")))
-    project["can_edit"] = bool(user and (user.get("role") == "admin" or state_repository.project_role_allows(project_id, user["id"], "editor")))
+    user = getattr(request.state, "user", None) if request else None
+    admin = bool(user and user.get("role") == "admin")
+    role = None
+    if user:
+        if admin:
+            role = "owner" if project.get("owner_user_id") == user["id"] else "manager"
+        else:
+            role = getattr(request.state, "project_role", None) or state_repository.project_role(project_id, user["id"])
+    project["access_role"] = role
+    project["can_manage_sharing"] = admin or role in {"manager", "owner"}
+    project["can_edit"] = admin or role in {"member", "editor", "manager", "owner"}
     project.pop("owner_user_id", None)
-    build_history = []
-    latest_job = None
-    if project["can_edit"]:
-        build_history = state_repository.list_jobs(project_id)
-        latest_job = state_repository.latest_job(project_id)
-    return {"project": project, "source_count": len(state_repository.list_sources(project_id)), "entity_count": entity_count, "relation_count": relation_count, "latest_mapping_version": {"version": latest_version["version"], "created_at": latest_version.get("created_at")} if latest_version else None, "draft_status": draft_status, "latest_job": latest_job, "builds": build_history}
+    version = state_repository.latest_mapping_version(project_id)
+    return {
+        "project": project,
+        "latest_mapping_version": {"version": version["version"], "created_at": version["created_at"]} if version else None,
+    }
+
+
+@router.get("/projects/{project_id}/context")
+def project_context(project_id: str, request: Request):
+    return _project_context(project_id, request)
+
+
+@lru_cache(maxsize=32)
+def _legacy_version_fingerprint(repository, project_id: str, version: int, created_at: str) -> str | None:
+    snapshot = repository.get_mapping_version(project_id, version)
+    return model_fingerprint(snapshot["mappings"], snapshot["entity_alignments"]) if snapshot else None
+
+
+def _project_mapping_catalog(project_id: str):
+    directory = project_mapping_dir(project_id)
+    if state_repository.list_relation_rules(project_id):
+        get_mapper(project_id)
+    return mapping_catalog(mapping_manifest(directory))
+
+
+@router.get("/projects/{project_id}/overview")
+def project_overview(project_id: str, request: Request = None):
+    context = _project_context(project_id, request)
+    entries, fingerprint = _project_mapping_catalog(project_id)
+    latest = context["latest_mapping_version"]
+    draft_status = "no_draft" if not entries else "unpublished"
+    if entries and latest:
+        published = state_repository.mapping_version_fingerprint(project_id, latest["version"])
+        if published is None:
+            published = _legacy_version_fingerprint(state_repository, project_id, latest["version"], latest["created_at"])
+        draft = model_fingerprint_from_mappings(fingerprint, state_repository.list_entity_alignments(project_id))
+        if published == draft:
+            draft_status = "published"
+    jobs = state_repository.list_jobs(project_id) if context["project"]["can_edit"] else []
+    return {
+        **context, "source_count": state_repository.count_sources(project_id), "entity_count": len(entries),
+        "relation_count": sum(entry.relation_count for entry in entries), "draft_status": draft_status,
+        "latest_job": jobs[0] if jobs else None, "builds": jobs,
+    }
 
 @router.get("/projects/{project_id}/mapping-versions")
 def mapping_versions(project_id: str):
@@ -825,8 +851,32 @@ def restore_mapping_version(project_id: str, version: int):
     return {"status": "restored_to_draft", "project_id": project_id, "version": version, "mapping_count": len(snapshot["mappings"])}
 
 @router.get("/sources")
-def list_sources(project_id: str | None = None):
-    return {"sources": [redact_legacy_source_secrets(source) for source in state_repository.list_sources(project_id)]}
+def list_sources(
+    project_id: str | None = None,
+    limit: Annotated[int | None, Query(ge=1, le=100)] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    keyword: Annotated[str, Query(max_length=200)] = "",
+    active_only: bool = False,
+):
+    if limit is None:
+        return {"sources": [redact_legacy_source_secrets(source) for source in state_repository.list_sources(project_id)]}
+    if not project_id:
+        raise HTTPException(status_code=400, detail="分頁查詢需要指定專案。")
+    sources, total = state_repository.list_source_page(
+        project_id, limit=limit, offset=offset, keyword=keyword.strip(), active_only=active_only,
+    )
+    return {"sources": [redact_legacy_source_secrets(source) for source in sources],
+            "total": total, "limit": limit, "offset": offset}
+
+
+@router.get("/projects/{project_id}/source-usage")
+def source_usage(project_id: str, source_ids: Annotated[list[str], Query(min_length=1, max_length=100)]):
+    entries, _ = _project_mapping_catalog(project_id)
+    bindings = {source_id: [] for source_id in source_ids}
+    for entry in entries:
+        if entry.source_id in bindings:
+            bindings[entry.source_id].append({"entity": entry.entity, "label": entry.label})
+    return {"bindings": bindings}
 
 
 @router.post("/sources")
@@ -2331,47 +2381,63 @@ def set_source_active(source_id: str, active: bool):
     return redact_legacy_source_secrets(source)
 
 @router.get("/mappings")
-def get_mappings(project_id: str):
+def get_mappings(
+    project_id: str,
+    limit: Annotated[int | None, Query(ge=1, le=100)] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    keyword: Annotated[str, Query(max_length=200)] = "",
+    source_names: bool = False,
+    has_relations: bool = False,
+):
+    if limit is None:
+        mappings = list(get_mapper(project_id).mappings.values())
+        total = len(mappings)
+    else:
+        entries, _ = _project_mapping_catalog(project_id)
+        search = keyword.strip().casefold()
+        if search:
+            entries = tuple(entry for entry in entries if any(
+                search in str(value).casefold() for value in (entry.entity, entry.label, entry.table)
+            ))
+        if has_relations:
+            entries = tuple(entry for entry in entries if entry.relation_count)
+        total = len(entries)
+        mappings = []
+        for entry in entries[offset:offset + limit]:
+            try:
+                mappings.append(load_mapping_file(entry.revision))
+            except FileNotFoundError:
+                continue
+    names = {}
+    if source_names:
+        if limit is None:
+            names = {source["id"]: source["name"] for source in state_repository.list_graph_sources(project_id)}
+        else:
+            ids = {mapping.get("ingestion", {}).get("source_id") for mapping in mappings} - {None}
+            names = state_repository.source_names(project_id, ids)
+    result = [{
+        "entity": mapping["entity"], "label": mapping.get("label", mapping["entity"]),
+        "description": mapping.get("description", ""), "source": mapping.get("source", {}),
+        "ingestion": mapping.get("ingestion", {}), "properties": mapping.get("properties", {}),
+        "display_property": mapping.get("display_property"), "metadata": mapping.get("metadata", {}),
+        "relations": mapping.get("relations", {}),
+    } for mapping in mappings]
+    response = {"count": len(result), "mappings": result}
+    if limit is not None:
+        response.update(total=total, limit=limit, offset=offset)
+    if source_names:
+        response["source_names"] = names
+    return response
 
-    mapper = get_mapper(project_id)
 
-    result = []
-
-    for entity, mapping in mapper.mappings.items():
-
-        result.append(
-            {
-                "entity": entity,
-                "label": mapping.get(
-                    "label",
-                    entity,
-                ),
-                "description": mapping.get("description", ""),
-                "source": mapping.get(
-                    "source",
-                    {},
-                ),
-                "ingestion": mapping.get(
-                    "ingestion",
-                    {},
-                ),
-                "properties": mapping.get(
-                    "properties",
-                    {},
-                ),
-                "display_property": mapping.get("display_property"),
-                "metadata": mapping.get("metadata", {}),
-                "relations": mapping.get(
-                    "relations",
-                    {},
-                ),
-            }
-        )
-
-    return {
-        "count": len(result),
-        "mappings": result,
-    }
+@router.get("/projects/{project_id}/mapping-options")
+def mapping_options(project_id: str):
+    entries, _ = _project_mapping_catalog(project_id)
+    names = {source["id"]: source["name"] for source in state_repository.list_graph_sources(project_id)}
+    return {"mappings": [{
+        "entity": entry.entity, "label": entry.label,
+        "ingestion": {"source_id": entry.source_id, "primary_key": entry.primary_key},
+    } for entry in entries], "source_names": names}
 
 
 @router.post("/projects/{project_id}/schema-description")

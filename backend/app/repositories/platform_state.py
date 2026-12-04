@@ -9,6 +9,7 @@ from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from app.semantic.model_revision import model_fingerprint
 
 
 MAPPING_CHECKPOINT_INTERVAL = 32
@@ -39,13 +40,16 @@ class PlatformStateRepository:
         return connection
 
     @staticmethod
-    def _sync_legacy_automation_notifications(connection):
-        connection.execute("""INSERT OR IGNORE INTO notifications
+    def _sync_legacy_automation_notifications(connection, notification_id: str | None = None):
+        condition = "id=?" if notification_id is not None else "1=1"
+        params = (notification_id,) if notification_id is not None else ()
+        connection.execute("""INSERT INTO notifications
             (id, project_id, source_module, event_type, flow_id, run_id, dedupe_key, title, message,
              source_entity, source_record_id, link, severity, legacy_status, created_at)
             SELECT id, project_id, 'automation', 'flow_reminder', flow_id, run_id, dedupe_key, title, message,
                    source_entity, source_record_id, '/automation?project_id=' || project_id,
-                   'info', status, created_at FROM automation_notifications""")
+                   'info', status, created_at FROM automation_notifications WHERE """ + condition +
+                   " ON CONFLICT DO NOTHING", params)
 
     def _initialize(self):
         with self._connection() as connection:
@@ -450,6 +454,9 @@ class PlatformStateRepository:
             self._add_column_if_missing(connection, "mapping_versions", "entity_alignments_json", "TEXT NOT NULL DEFAULT '[]'")
             self._add_column_if_missing(connection, "mapping_versions", "relation_rules_json", "TEXT NOT NULL DEFAULT '[]'")
             self._add_column_if_missing(connection, "mapping_versions", "is_delta", "INTEGER NOT NULL DEFAULT 0")
+            self._add_column_if_missing(connection, "mapping_versions", "model_fingerprint", "TEXT")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_source_profiles_project_updated ON source_profiles (project_id, updated_at DESC, id)")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_project_started ON ingestion_jobs (project_id, started_at DESC)")
             self._add_column_if_missing(connection, "project_vocabulary_terms", "property_label", "TEXT NOT NULL DEFAULT ''")
             self._add_column_if_missing(connection, "entity_alignments", "normalization_rule", "TEXT NOT NULL DEFAULT 'exact'")
             self._add_column_if_missing(connection, "projects", "owner_user_id", "TEXT")
@@ -1126,6 +1133,7 @@ class PlatformStateRepository:
         next_version = "SELECT COALESCE(MAX(version), 0) + 1 FROM mapping_versions WHERE project_id = ?"
         alignments_json = _json_dumps(entity_alignments or [])
         rules_json = _json_dumps(relation_rules or [])
+        fingerprint = model_fingerprint(mappings, entity_alignments or [])
         with self._connection() as connection:
             prepared_version = connection.execute(next_version, (project_id,)).fetchone()[0]
             if expected_version is not None and prepared_version != expected_version + 1:
@@ -1142,8 +1150,8 @@ class PlatformStateRepository:
             result = {"id": version_id, "version": version, "created_at": now}
             connection.execute(
                 "INSERT INTO mapping_versions (id, project_id, version, mappings_json, entity_alignments_json, "
-                "relation_rules_json, created_at, is_delta) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (version_id, project_id, version, mappings_json, alignments_json, rules_json, now, is_delta),
+                "relation_rules_json, created_at, is_delta, model_fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (version_id, project_id, version, mappings_json, alignments_json, rules_json, now, is_delta, fingerprint),
             )
             if auto_build_receipt:
                 attempt_id, receipt = auto_build_receipt
@@ -1165,6 +1173,14 @@ class PlatformStateRepository:
         with self._connection() as connection:
             rows = connection.execute("SELECT id, version, created_at FROM mapping_versions WHERE project_id = ? ORDER BY version DESC", (project_id,)).fetchall()
         return [dict(row) for row in rows]
+
+    def mapping_version_fingerprint(self, project_id: str, version: int) -> str | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT model_fingerprint FROM mapping_versions WHERE project_id=? AND version=?",
+                (project_id, version),
+            ).fetchone()
+        return row["model_fingerprint"] if row else None
 
     def get_mapping_version(self, project_id: str, version: int) -> dict[str, Any] | None:
         with self._connection() as connection:
@@ -1406,6 +1422,7 @@ class PlatformStateRepository:
                 ))
             except sqlite3.IntegrityError:
                 return None
+            self._sync_legacy_automation_notifications(connection, item["id"])
         return item
 
     def create_notification(self, item: dict[str, Any]) -> dict[str, Any] | None:
@@ -1447,7 +1464,6 @@ class PlatformStateRepository:
                  LEFT JOIN projects p ON p.id = n.project_id
                  LEFT JOIN notification_reads nr ON nr.notification_id = n.id AND nr.user_id = ?""" + where + " ORDER BY n.created_at DESC LIMIT ?"
         with self._connection() as connection:
-            self._sync_legacy_automation_notifications(connection)
             rows = connection.execute(sql, params).fetchall()
         return [dict(row) for row in rows]
 
@@ -1465,7 +1481,6 @@ class PlatformStateRepository:
         if source_module:
             clauses.append("n.source_module = ?"); params.append(source_module)
         with self._connection() as connection:
-            self._sync_legacy_automation_notifications(connection)
             row = connection.execute("SELECT COUNT(*) FROM notifications n LEFT JOIN notification_reads nr ON nr.notification_id=n.id AND nr.user_id=? WHERE " + " AND ".join(clauses), params).fetchone()
         return int(row[0])
 
@@ -1627,12 +1642,35 @@ class PlatformStateRepository:
     def latest_job(self, project_id: str) -> dict[str, Any] | None:
         with self._connection() as connection:
             row = connection.execute("SELECT * FROM ingestion_jobs WHERE project_id = ? ORDER BY started_at DESC LIMIT 1", (project_id,)).fetchone()
-        return self.get_job(row["id"]) if row else None
+        return self._job_from_row(row) if row else None
 
     def list_jobs(self, project_id: str, limit: int = 10) -> list[dict[str, Any]]:
         with self._connection() as connection:
-            rows = connection.execute("SELECT id FROM ingestion_jobs WHERE project_id = ? ORDER BY started_at DESC LIMIT ?", (project_id, limit)).fetchall()
-        return [self.get_job(row["id"]) for row in rows]
+            rows = connection.execute("SELECT * FROM ingestion_jobs WHERE project_id = ? ORDER BY started_at DESC LIMIT ?", (project_id, limit)).fetchall()
+        return [self._job_from_row(row) for row in rows]
+
+    def count_sources(self, project_id: str) -> int:
+        with self._connection() as connection:
+            return connection.execute("SELECT COUNT(*) FROM source_profiles WHERE project_id=?", (project_id,)).fetchone()[0]
+
+    def list_source_page(self, project_id: str, *, limit: int, offset: int,
+                         keyword: str = "", active_only: bool = False) -> tuple[list[dict[str, Any]], int]:
+        conditions = ["project_id=?"]
+        params = [project_id]
+        if keyword:
+            escaped = keyword.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            conditions.append("LOWER(name) LIKE LOWER(?) ESCAPE '!'")
+            params.append(f"%{escaped}%")
+        if active_only:
+            conditions.append("active=1")
+        where = " AND ".join(conditions)
+        with self._connection() as connection:
+            total = connection.execute("SELECT COUNT(*) FROM source_profiles WHERE " + where, params).fetchone()[0]
+            rows = connection.execute(
+                "SELECT * FROM source_profiles WHERE " + where + " ORDER BY updated_at DESC, id LIMIT ? OFFSET ?",
+                (*params, limit, offset),
+            ).fetchall()
+        return [self._source_from_row(row) for row in rows], total
 
     def list_sources(self, project_id: str | None = None) -> list[dict[str, Any]]:
         with self._connection() as connection:
@@ -1649,6 +1687,18 @@ class PlatformStateRepository:
                 (project_id,),
             )
             return [dict(row) for row in rows]
+
+    def source_names(self, project_id: str, source_ids: set[str]) -> dict[str, str]:
+        if not source_ids:
+            return {}
+        # The paginated caller passes at most its page size of source IDs.
+        placeholders = ",".join("?" for _ in source_ids)
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"SELECT id, name FROM source_profiles WHERE project_id=? AND id IN ({placeholders})",
+                (project_id, *source_ids),
+            )
+            return {row["id"]: row["name"] for row in rows}
 
     def get_source(self, source_id: str) -> dict[str, Any] | None:
         with self._connection() as connection:
@@ -1804,8 +1854,10 @@ class PlatformStateRepository:
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         with self._connection() as connection:
             row = connection.execute("SELECT * FROM ingestion_jobs WHERE id = ?", (job_id,)).fetchone()
-        if not row:
-            return None
+        return self._job_from_row(row) if row else None
+
+    @staticmethod
+    def _job_from_row(row):
         return {
             "id": row["id"], "status": row["status"], "logs": json.loads(row["logs_json"]),
             "error": row["error"], "source_id": row["source_id"], "project_id": row["project_id"],

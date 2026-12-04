@@ -9,6 +9,21 @@ from app.repositories.platform_state import PlatformStateRepository
 
 
 class PlatformStateRepositoryTests(unittest.TestCase):
+    def test_notification_reads_do_not_compete_for_the_write_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "platform.db"
+            repository = PlatformStateRepository(path)
+            repository.create_project({"id": "project", "name": "Demo"})
+            repository.create_automation_notification({
+                "id": "legacy", "project_id": "project", "flow_id": "flow", "run_id": "run",
+                "dedupe_key": "dedupe", "title": "Notice", "message": "Created by the legacy writer",
+            })
+            with sqlite3.connect(path) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                notifications = repository.list_notifications("reader", ["project"])
+                self.assertEqual([notice["id"] for notice in notifications], ["legacy"])
+                self.assertEqual(repository.count_unread_notifications("reader", ["project"]), 1)
+
     def test_source_profiles_and_jobs_survive_repository_recreation(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "platform.db"

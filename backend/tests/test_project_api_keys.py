@@ -90,6 +90,27 @@ class ProjectAPIKeyTests(unittest.TestCase):
         denied = asyncio.run(auth.auth_scope_middleware(other_api_path, passed))
         self.assertEqual(denied.status_code, 401)
 
+    def test_project_context_preserves_viewer_permissions(self):
+        self.state.add_project_member("project-2", self.user["id"], "viewer")
+        self.state.create_session(auth._token_hash("probe-session"), self.user["id"],
+                                  "2099-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00")
+
+        async def passed(request):
+            return PlainTextResponse(request.state.project_role)
+
+        def get(path):
+            request = Request({
+                "type": "http", "method": "GET", "path": path, "query_string": b"",
+                "headers": [(b"cookie", f"{auth.COOKIE_NAME}=probe-session".encode())],
+            })
+            async def run_lookup(function, *args):
+                return function(*args)
+            with patch.object(auth, "to_thread", side_effect=run_lookup):
+                return asyncio.run(auth.auth_scope_middleware(request, passed))
+
+        self.assertEqual(get("/builder/projects/project-2/context").body, b"viewer")
+        self.assertEqual(get("/builder/projects/project-2/source-usage").status_code, 403)
+
     def test_external_api_key_is_rate_limited(self):
         token, _ = self.create_key()
         for _ in range(30):

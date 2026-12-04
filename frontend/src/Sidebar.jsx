@@ -45,8 +45,9 @@ export default function Sidebar() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const { user, logout } = useAuth();
   const location = useLocation();
-  const notifications = useResource('/notifications?limit=1');
-  useEffect(() => { notifications.reload(); setMobileOpen(false); }, [location.pathname, notifications.reload]);
+  const { data: notifications, loading: notificationsLoading, reload: reloadNotifications } =
+    useResource('/notifications?limit=1', { keepData: true, timeoutMs: 20000 });
+  useEffect(() => { setMobileOpen(false); }, [location.pathname]);
   useEffect(() => {
     if (!mobileOpen) return undefined;
     const closeOnEscape = (event) => { if (event.key === 'Escape') setMobileOpen(false); };
@@ -54,16 +55,16 @@ export default function Sidebar() {
     return () => window.removeEventListener('keydown', closeOnEscape);
   }, [mobileOpen]);
   useEffect(() => {
-    const refresh = () => notifications.reload();
-    window.addEventListener('sogavkg-notifications-updated', refresh);
-    const timer = window.setInterval(notifications.reload, 30000);
-    return () => { window.clearInterval(timer); window.removeEventListener('sogavkg-notifications-updated', refresh); };
-  }, [notifications.reload]);
+    if (notificationsLoading) return undefined;
+    window.addEventListener('sogavkg-notifications-updated', reloadNotifications);
+    const timer = window.setTimeout(reloadNotifications, 30000);
+    return () => { window.clearTimeout(timer); window.removeEventListener('sogavkg-notifications-updated', reloadNotifications); };
+  }, [notificationsLoading, reloadNotifications]);
   useEffect(() => {
     try { localStorage.setItem('sogavkg:sidebar-collapsed', String(collapsed)); } catch { /* Keep navigation usable without storage. */ }
   }, [collapsed]);
 
-  const unreadCount = notifications.data?.unread_count || 0;
+  const unreadCount = notifications?.unread_count || 0;
   const initials = (user?.display_name || user?.email || 'U').trim().slice(0, 1).toLocaleUpperCase();
   const navLink = ({ to, label, icon }) => <NavLink key={to} to={to} end={to === '/projects'} title={label} aria-label={label} onClick={() => setMobileOpen(false)}>
     <Icon name={icon} /><span className="nav-label">{label}</span>

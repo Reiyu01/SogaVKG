@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -35,6 +36,30 @@ class WorkspaceAPITests(unittest.TestCase):
         self.state.save_source({"id": "s", "project_id": "p", "name": "Local", "source_type": "sqlite", "config": {"path": str(self.db)}})
         self.mapping = {"entity": "Record", "source": {}, "ingestion": {"source_id": "s", "source_table": "records", "primary_key": "id"}, "properties": {"title": {"column": "title"}}, "relations": {}}
         MappingService(self.root / "p" / "mappings").save_mapping(self.mapping)
+
+    def test_lightweight_project_context_and_paginated_lists(self):
+        request = SimpleNamespace(state=SimpleNamespace(user={"id": "admin", "role": "admin"}))
+        with patch.object(builder, "_project_mapping_catalog", side_effect=AssertionError("context must not read Mapping")):
+            context = builder.project_context("p", request)
+        self.assertTrue(context["project"]["can_edit"])
+        self.state.save_source({"id": "extra", "project_id": "p", "name": "Backup_1", "source_type": "sqlite", "config": {}})
+        self.assertEqual(builder.list_sources("p", limit=1)["total"], 2)
+        self.assertEqual(builder.list_sources("p", limit=1, keyword="_")["sources"][0]["id"], "extra")
+        self.assertEqual(builder.list_sources("q", limit=1)["total"], 0)
+        self.assertEqual(builder.get_mappings("p", limit=1, keyword="records", source_names=True)["source_names"], {"s": "Local"})
+        self.assertEqual(builder.get_mappings("p", limit=1, offset=1)["mappings"], [])
+        self.assertEqual(builder.mapping_options("p")["mappings"][0]["ingestion"]["primary_key"], "id")
+        self.assertEqual(builder.source_usage("p", ["s", "extra"])["bindings"],
+                         {"s": [{"entity": "Record", "label": "Record"}], "extra": []})
+
+    def test_overview_detects_draft_edits_without_restoring_new_versions(self):
+        service = MappingService(self.root / "p" / "mappings")
+        version = self.state.create_mapping_version("p", service.list_mappings())
+        self.assertEqual(self.state.latest_mapping_version("p")["version"], version["version"])
+        with patch.object(self.state, "get_mapping_version", side_effect=AssertionError("use the saved fingerprint")):
+            self.assertEqual(builder.project_overview("p")["draft_status"], "published")
+            service.save_mapping({**self.mapping, "display_property": "title"})
+            self.assertEqual(builder.project_overview("p")["draft_status"], "unpublished")
 
     def test_postgres_update_keeps_type_and_never_persists_runtime_password(self):
         self.state.save_source({"id": "pg", "project_id": "p", "name": "Remote", "source_type": "postgresql", "config": {"host": "db", "database": "example", "username": "user"}})
