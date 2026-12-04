@@ -9,6 +9,8 @@ from typing import Any
 import pandas as pd
 from openpyxl import load_workbook
 
+from app.adapters.source_adapter import SourceAdapter
+
 
 class UploadedTableParseError(ValueError):
     """A safe, structured parse failure for an uploaded tabular file."""
@@ -19,7 +21,7 @@ class UploadedTableParseError(ValueError):
         self.sheet_name = sheet_name
 
 
-class UploadedTableAdapter:
+class UploadedTableAdapter(SourceAdapter):
     source_type = "uploaded_file"
 
     def __init__(self, path: Path, transformations: dict[str, list[dict[str, Any]]] | None = None, table_name: str | None = None):
@@ -159,8 +161,11 @@ class UploadedTableAdapter:
     def _transformed_frame(self, table: str) -> pd.DataFrame:
         if table not in self.tables:
             raise ValueError(f"Uploaded table {table!r} does not exist")
+        rules = self.transformations.get(table, [])
+        if not rules:
+            return self.tables[table]
         frame = self.tables[table].copy()
-        for item in self.transformations.get(table, []):
+        for item in rules:
             column, operation = item.get("column"), item.get("operation")
             if column not in frame.columns:
                 raise ValueError(f"Unknown uploaded column: {column!r}")
@@ -206,6 +211,21 @@ class UploadedTableAdapter:
             frame = frame[frame[key_column].isin(keys)]
         return self._records(frame.head(limit))
 
+    def query_rows(
+        self, table: str, *, columns: set[str], filters: list[dict[str, Any]] | None = None,
+        order_by: tuple[str, str] | None = None, limit: int = 100, offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        if filters or order_by:
+            return super().query_rows(table, columns=columns, filters=filters, order_by=order_by, limit=limit, offset=offset)
+        if not columns or limit < 1 or offset < 0:
+            raise ValueError("A query needs projected columns, a positive limit, and a non-negative offset")
+        unknown = columns - self.table_columns(table)
+        if unknown:
+            raise ValueError(f"Unknown source column(s): {sorted(unknown)}")
+        frame = self._transformed_frame(table)
+        selected = [column for column in frame.columns if str(column) in columns]
+        return self._records(frame.iloc[offset:offset + limit][selected])
+
     def read_rows(self, table: str) -> list[dict[str, Any]]:
         return self._records(self._transformed_frame(table))
 
@@ -219,10 +239,21 @@ class UploadedTableAdapter:
             raise ValueError(f"Unknown uploaded column: {column}")
         return self._transformed_frame(table)[column].tolist()
 
-    def find_rows(self, table: str, column: str | None = None, value: Any = None, limit: int = 300) -> list[dict[str, Any]]:
+    def find_rows(self, table: str, column: str | None = None, value: Any = None, limit: int = 300,
+                  *, columns: set[str] | None = None) -> list[dict[str, Any]]:
         frame = self._transformed_frame(table)
         if column is not None:
-            frame = frame[frame[column] == value]
+            values = frame[column]
+            matches = values == value
+            if isinstance(value, str) and not matches.any():
+                # Graph record IDs arrive through HTTP as strings, including Excel numeric keys.
+                matches = values.notna() & (values.map(str) == value)
+            frame = frame[matches]
+        if columns is not None:
+            unknown = columns - self.table_columns(table)
+            if unknown:
+                raise ValueError(f"Unknown source column(s): {sorted(unknown)}")
+            frame = frame[[column for column in frame.columns if str(column) in columns]]
         return self._records(frame.head(limit))
 
     def duplicate_keys(self, table: str, primary_key: str) -> dict[str, Any]:

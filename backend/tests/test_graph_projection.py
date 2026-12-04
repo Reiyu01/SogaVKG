@@ -3,14 +3,51 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from openpyxl import Workbook
+
 from app.semantic.mapper import SemanticMapper
 from app.services.graph_projection import GraphProjectionService
 from app.repositories.platform_state import PlatformStateRepository
 from app.services.mapping_service import MappingService
 from app.services.project_graph_schema import project_graph_schema
+from app.services.uploaded_table_adapter import UploadedTableAdapter
 
 
 class GraphProjectionTests(unittest.TestCase):
+    def test_uploaded_workbook_supports_graph_pages_and_record_lookup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workbook = Workbook()
+            worksheet = workbook.active
+            worksheet.title = "Packets"
+            worksheet.append(["packet_id", "label", "unmapped"])
+            for index in range(1, 5):
+                worksheet.append([index, f"Packet {index}", "hidden"])
+            path = root / "packets.xlsx"
+            workbook.save(path)
+            workbook.close()
+            service = MappingService(root / "mappings")
+            service.save_mapping({
+                "entity": "Packet", "ingestion": {"source_table": "Packets", "primary_key": "packet_id"},
+                "properties": {"label": {"column": "label"}},
+            })
+            adapter = UploadedTableAdapter(path, table_name="Packets")
+            projection = GraphProjectionService(SemanticMapper(service.mapping_dir), adapter)
+
+            first = projection.entity_nodes("Packet", limit=2)
+            second = projection.entity_nodes("Packet", limit=2, offset=first["pagination"]["next_offset"])
+            self.assertEqual([node["source_id"] for node in first["nodes"]], [1, 2])
+            self.assertEqual([node["source_id"] for node in second["nodes"]], [3, 4])
+            self.assertTrue(first["pagination"]["has_more"])
+            self.assertFalse(second["pagination"]["has_more"])
+            self.assertEqual(set(second["nodes"][0]["properties"]), {"packet_id", "label"})
+            self.assertEqual(second["nodes"][0]["editable_fields"], [])
+            self.assertEqual(adapter.find_rows("Packets", "packet_id", "3", columns={"label"}), [{"label": "Packet 3"}])
+            self.assertEqual(adapter.query_rows(
+                "Packets", columns={"packet_id"}, filters=[{"column": "packet_id", "operator": ">", "value": 1}],
+                order_by=("packet_id", "DESC"), limit=1, offset=1,
+            ), [{"packet_id": 3}])
+
     def test_graph_reuses_schema_and_refreshes_on_source_or_mapping_changes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

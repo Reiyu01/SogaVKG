@@ -480,6 +480,35 @@
 .graph-column-picker input { width: 16px; min-height: 16px; padding: 0; }
 .graph-toolbar > .row-between:first-child { align-items: flex-start; }
 .graph-toolbar > .row-between:first-child > .actions { justify-content: flex-end; }
+.graph-source-legend { position: relative; display: flex; align-items: center; min-width: 0; gap: 6px; height: 44px; margin-top: 4px; }
+.graph-source-legend-viewport { flex: 1; min-width: 0; overflow: hidden; }
+.graph-source-legend-items { display: flex; gap: 10px; padding-inline: 2px; }
+.graph-source-legend-items[data-direction="forward"] { --legend-slide: 18px; }
+.graph-source-legend-items[data-direction="backward"] { --legend-slide: -18px; }
+.graph-source-legend-items[data-direction="forward"], .graph-source-legend-items[data-direction="backward"] {
+  animation: graph-source-legend-slide 180ms ease-out both;
+}
+@keyframes graph-source-legend-slide {
+  from { opacity: .25; transform: translateX(var(--legend-slide)); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.graph-source-legend-item {
+  display: flex; align-items: center; flex: 0 1 auto; min-width: 0; max-width: 220px;
+  gap: 4px; font-size: 13px;
+}
+.graph-source-legend .graph-source-legend-arrow {
+  display: flex; align-items: center; justify-content: center; flex: 0 0 44px; min-height: 44px;
+  padding: 0 8px; color: #345165; font-size: 22px;
+}
+.graph-source-legend-arrow[aria-disabled="true"] { opacity: .4; cursor: default; }
+.graph-source-legend button:focus-visible { outline-offset: -3px; }
+.graph-source-legend-dot { flex: 0 0 9px; height: 9px; border-radius: 50%; margin-right: 3px; }
+.graph-source-legend-label, .graph-source-legend-sheet { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.graph-source-legend-sheet { flex: 0 0 auto; max-width: 42%; }
+.graph-source-legend-sr { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) {
+  .graph-source-legend-items[data-direction] { animation: none; }
+}
 .project-tabs { gap: 22px; padding-inline: 30px; }
 .project-tabs a { padding: 12px 2px 10px; border-bottom-width: 2px; font-size: 14px; }
 .workspace-content { scrollbar-gutter: stable; }

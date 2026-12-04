@@ -3,6 +3,7 @@ import { Background, Controls, ReactFlow, useEdgesState, useNodesState } from '@
 import '@xyflow/react/dist/style.css';
 import { Badge, Empty, Loading, Notice } from './ui';
 import { request, useUnsavedChanges } from './api';
+import GraphSourceLegend from './GraphSourceLegend';
 
 const stateKey = (projectId) => `sogavkg:graph-view:${projectId}`;
 const palette = ['#185fa5', '#13734d', '#8056b3', '#a26419', '#247f8c', '#a44572'];
@@ -498,7 +499,7 @@ function LazyProjectedGraph({ projectId }) {
         {searchMessage && <small role="status">{searchMessage}</small>}
       </form>
       {!!searchResults.length && <div className="actions" style={{ marginTop: 8, flexWrap: 'wrap' }} aria-label="圖譜搜尋結果">{searchResults.map((item) => <button type="button" key={item.id} onClick={() => openSearchResult(item)} title={`${metadata[item.entity]?.name || '來源未標示'} · ${item.source_id}`}>{item.label} <small>· {item.entity} · {metadata[item.entity]?.name || '來源未標示'}</small></button>)}</div>}
-      <div className="actions" aria-label="來源圖例" style={{ marginTop: 7 }}>{[...new Map(Object.values(metadata).map((item) => [item.name, item])).values()].map((item) => <small key={item.name}><span style={{ color: item.color }}>●</span> {item.name}</small>)}</div>
+      <GraphSourceLegend key={projectId} metadata={metadata} />
       {error && <Notice error={error} onRetry={reset} />}
     </div>
     <div className="graph-canvas-workspace" style={{ flex: 1, minHeight: 160 }}>
