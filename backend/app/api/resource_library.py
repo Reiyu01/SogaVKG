@@ -1,5 +1,6 @@
 """Permission-scoped reusable Mapping packages."""
 
+from asyncio import to_thread
 import json
 import shutil
 import uuid
@@ -96,7 +97,7 @@ def _workspace_import(user_id: str, upload_id: str):
     try:
         directory = upload_directory(WORKSPACE_STAGING_ROOT, user_id, upload_id)
         metadata = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
-        adapter = UploadedTableAdapter(directory / "original" / metadata["stored_name"], table_name=metadata.get("table_name"))
+        adapter = UploadedTableAdapter.from_upload(directory, metadata["stored_name"], table_name=metadata.get("table_name"))
     except (ValueError, OSError, KeyError, json.JSONDecodeError) as error:
         raise source_error_http_exception("uploaded_file", error, prefix="讀取暫存檔失敗") from error
     return metadata, adapter, directory
@@ -241,11 +242,14 @@ async def upload_workspace_import(request: Request):
     path.write_bytes(chunks)
     try:
         table_name = Path(filename).stem[:120] or "table"
-        schema = UploadedTableAdapter(path, table_name=table_name if suffix != ".xlsx" else None).inspect_schema()
+        adapter = await to_thread(UploadedTableAdapter.from_upload, directory, stored_name,
+                                  table_name=table_name if suffix != ".xlsx" else None)
+        schema = await to_thread(adapter.inspect_schema)
     except (ValueError, OSError) as error:
         shutil.rmtree(directory, ignore_errors=True)
         raise source_error_http_exception("uploaded_file", error, prefix="無法讀取上傳檔案") from error
     metadata = {"id": upload_id, "name": filename[:255], "stored_name": stored_name, "extension": suffix,
+                "table_name": table_name if suffix != ".xlsx" else None,
                 "size_bytes": len(chunks), "created_at": datetime.now(timezone.utc).isoformat(),
                 "tables": [{"name": table["name"], "row_count": table["row_count"], "columns": [column["name"] for column in table["columns"]], "header_issues": table["header_issues"]} for table in schema["tables"]]}
     (directory / "metadata.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
@@ -617,7 +621,7 @@ def apply_resource(resource_id: str, project_id: str, request: Request, replace_
                 stored_name = f"source{file_path.suffix.lower()}"
                 shutil.copy2(file_path, original / stored_name)
                 table_name = str(config.get("table_name") or "")
-                schema = UploadedTableAdapter(original / stored_name, table_name=table_name or None).inspect_schema()
+                schema = UploadedTableAdapter.from_upload(directory, stored_name, table_name=table_name or None).inspect_schema()
                 if table_name and not any(item["name"] == table_name for item in schema["tables"]):
                     raise ValueError(f"工作表 {table_name} 不存在")
                 metadata = {"id": upload_id, "project_id": project_id, "name": descriptor.get("name") or "資源庫資料", "stored_name": stored_name,

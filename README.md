@@ -2,7 +2,106 @@
 
 SogaVKG 是把分散的表格資料轉成可理解、可探索、可查詢知識圖譜的工作平台。它不綁定特定產業：實驗室資產、設備借用、研究紀錄、客戶資料或營運清單，都可用 Mapping 定義成自己的資料模型。
 
-平台目前採用**即時投影（read-only projection）**。資料繼續留在 SQLite、PostgreSQL 或 Google Sheets；系統依 Mapping 讀取並顯示圖譜，發布時不會將來源資料複製到另一套圖資料庫。
+平台採用**即時投影**。系統依 Mapping 從 SQLite、PostgreSQL、Google Sheets、HTTP JSON 或上傳資料讀取並顯示圖譜。Builder 發布保存 Mapping 版本，圖譜繼續從設定的來源讀取資料。
+
+## System Overview
+
+React/Vite 前端以 Cookie 工作階段呼叫 FastAPI，外部程式以專案 API Key 呼叫整合端點。API 啟動時載入後端設定，掛載權限、請求大小限制與 CORS 中介層，再註冊路由。自動化排程 worker 是獨立程序，和 API 共用平台狀態。[前端 API](./frontend/src/api.js)／[API 啟動](./backend/app/main.py)／[Worker](./backend/app/workers/README.md)
+
+```mermaid
+flowchart LR
+    UI["React 專案工作區"]
+    CLI["批次 CLI／外部整合"]
+    API["FastAPI 路由與權限"]
+    Build["來源、預檢與 Mapping 建置"]
+    Query["概念圖、即時投影與 AI 查詢"]
+    Doc["文件抽取、審閱與發布"]
+    Runner["自動化執行器"]
+    Worker["自動化排程 worker"]
+    Adapter["來源 Adapter"]
+    Source["SQLite／PostgreSQL／Google／HTTP JSON"]
+    Files[("專案 Mapping YAML")]
+    Imports[("原始上傳、列快取與整理資料集")]
+    State[("平台狀態 SQLite")]
+    DocsDB[("文件結果 SQLite")]
+    Model["OpenAI 相容模型／Embedding"]
+    Actions["Google／Webhook"]
+
+    UI -->|"Cookie HTTP／SSE"| API
+    CLI -->|"Bearer HTTP"| API
+    API --> Build & Query & Doc & Runner
+    Worker -->|"輪詢及認領"| State
+    Worker --> Runner
+    Build --> Files & Imports & State
+    Query --> Files & State
+    Build & Query & Runner --> Adapter
+    Adapter --> Source & Imports & DocsDB
+    Build & Query & Doc --> Model
+    Doc --> DocsDB & Files & State
+    Runner --> State & Actions
+```
+
+| 資料流程 | 現行行為 |
+| --- | --- |
+| 表格導入與建置 | 選取來源或上傳 CSV、TSV、XLSX，檢查欄位、識別鍵與關係候選。可建立 SQLite 整理資料集再做 Mapping。Builder 驗證後寫 Mapping 版本與建置紀錄。外部 Auto-build 共用預檢及驗證，另行協調提交。[Builder](./backend/app/api/README.md)／[預檢與整理服務](./backend/app/services/README.md) |
+| 圖譜與查詢 | 概念圖整合 Mapping、來源與對齊。資料節點由 adapter 即時投影，AI 以模型工具讀取 Mapping 指定資料，前端可透過 SSE 接收進度。圖譜編輯經獨立端點寫回合格的非鍵欄位。[查詢路由](./backend/app/api/query.py)／[圖譜服務](./backend/app/services/graph_projection.py) |
+| 文件導入 | 文件片段交給模型抽取，人工審閱後把核准列寫入獨立 SQLite，登錄來源及 Mapping。[文件流程](./backend/app/api/pipelines.py) |
+| 自動化 | 手動、入口 Webhook、排程及資料異動共用執行器。獨立 worker 輪詢排程及資料變更，流程可等待核准或產生平台通知、Google 操作及 Webhook 呼叫。[流程路由](./backend/app/api/automation_flows.py)／[執行器](./backend/app/services/automation_executor.py)／[Worker](./backend/app/workers/README.md) |
+| 資源與協作 | 平台保存帳號、專案角色與團隊分享。個人工作區可暫存並預檢資料，將來源或模型整理為可重用資源，再套用至有編輯權的目標專案。[團隊分享](./backend/app/api/teams.py)／[資源庫](./backend/app/api/resource_library.py) |
+
+### 持久化邊界
+
+| 位置 | 內容 |
+| --- | --- |
+| `PLATFORM_STATE_DB_PATH`，預設 `backend/data/platform_state.db` | 平台 SQLite 保存帳號、權限、來源設定、加密憑證、Mapping 版本、建置／查詢稽核、索引、文件和自動化工作狀態。[平台狀態規格](./backend/app/repositories/README.md) |
+| `SOGAVKG_PROJECT_MAPPING_DIR`，預設 `semantic/projects` | 每專案 `{project_id}/mappings/` 保存活躍模型的 YAML，Builder、Query 與多個流程共用。發布版本另外保存於平台 SQLite。[設定](./backend/app/core/config.py)／[查詢載入](./backend/app/api/query.py#L51) |
+| `SOGAVKG_PROJECT_IMPORT_DIR`，預設 `backend/data/project_imports` | 專案上傳、個人工作區與資源庫的檔案區，含原檔、metadata、列快取和整理後 SQLite。[設定](./backend/app/core/config.py)／[資源庫](./backend/app/api/resource_library.py#L26)／[列快取](./backend/app/services/upload_snapshot.py) |
+| `SOGAVKG_DATA_DIR`，預設 `backend/data` | 文件流程結果在 `document_pipelines/{project_id}/{pipeline_id}.sqlite3`，由流程發布並登錄為專案來源。[文件發布](./backend/app/api/pipelines.py#L337) |
+| Adapter 指向的位置 | 平台記錄來源設定，各 adapter 連到原始來源、上傳或整理資料。SQLite 和 PostgreSQL adapter 可寫回部分已 Mapping 欄位。[來源規格](./backend/app/adapters/README.md) |
+
+## Subdirectories & System Boundaries
+
+| 模組 | 邊界 |
+| --- | --- |
+| [backend](./backend/README.md) | FastAPI、平台狀態、來源 adapter、語意模型、資料服務、排程 worker 及一次性腳本。 |
+| [frontend](./frontend/README.md) | React/Vite 前端、工作區路由、API client、圖譜與內嵌操作教學。 |
+| [tools](./tools/README.md) | Google Sheets／Google Drive 批次建置、續跑、關係補建。 |
+| [examples](./examples/README.md) | 合成資料與實驗室圖譜兩階段建置範例。 |
+
+- `semantic/` 放置歷史範例 Mapping 與 ontology 定義。建立專案時可選匯入 `semantic/mappings/`。現行專案載入從各專案的 Mapping 目錄讀取。[相容匯入](./backend/app/api/builder.py#L537)／[語意載入](./backend/app/semantic/mapper.py)
+- `backend/data/` 中受版控的 SQL、範本與示範資料支援開發及範例。各專案的 runtime 狀態由啟動設定決定。[後端資料邊界](./backend/README.md)
+- `docs/` 保存 API、整合與操作說明；`legacy/` 保存以 `.txt` 封存的前後端歷史程式。[API 規格](./docs/API_SPEC.md)／[歷史程式](./legacy/README.md)
+
+## Global Invariants
+
+- 專案是來源、Mapping、圖譜與工作流的存取範圍。瀏覽器路由依專案角色控制，外部整合另核對 API Key 的專案、scope 和持有人的即時權限。[backend/app/api/auth.py:auth_scope_middleware] [backend/app/api/auth.py:authenticate_project_api_key]
+- Mapping 指定來源、表、鍵、屬性及關係。投影使用被啟用的來源，依來源 adapter 讀取節點及關係。[backend/app/adapters/source_adapter.py:SourceAdapter] [backend/app/services/source_resolution.py:resolve_entity_source_adapters] [backend/app/services/graph_projection.py:GraphProjectionService]
+- Builder 發布保留 Mapping 版本與建置紀錄。模型 YAML、平台 SQLite、上傳檔案、文件結果和外部來源有各自的提交邊界。[backend/app/api/builder.py:_publish_build] [backend/app/api/builder.py:_finish_published_build] [backend/app/api/pipelines.py:publish_run]
+
+## Global Side Effects
+
+- API 和 worker 讀寫平台 SQLite。Builder、文件流程及資源套用也會變更 Mapping YAML 或專案管理的檔案。[backend/app/workers/automation_worker.py:main] [backend/app/api/builder.py:_publish_build] [backend/app/api/pipelines.py:publish_run] [backend/app/api/resource_library.py:apply_resource]
+- AI 與 embedding 依設定呼叫外部模型。預檢的 `include_samples` 控制是否送樣本，AI 工具取得 Mapping 約束的資料，文件流程會送出供抽取的文件片段。[backend/app/services/data_preflight.py:propose_import_batch_plans] [backend/app/services/nl_query_graph.py:NLQueryGraph._make_agent] [backend/app/api/pipelines.py:_run_extract]
+- 圖譜編輯可寫回合格的來源。團隊邀請及自動化可寄信、送出 Webhook 或呼叫 Google 服務。[backend/app/api/query.py:update_projection_record] [backend/app/api/teams.py:_send_invitations] [backend/app/services/automation_executor.py:execute_flow]
+
+## 結構與風險總覽
+
+| 優先級 | 發現與可能影響 | 程式碼與模組規格 |
+| --- | --- | --- |
+| 高 | **儲存草稿就可能改變線上圖譜及查詢。** 建置 UI 在驗證、預覽及使用者最後確認前就儲存 Mapping。查詢以同一組 YAML 為準，取消或失敗後仍會讀到該次儲存，還原版本也會寫進此目錄。 | [前端發布流程](./frontend/src/pages/BuildPage.jsx#L918)／[查詢載入](./backend/app/api/query.py#L51)／[API 風險](./backend/app/api/README.md#結構與風險) |
+| 高 | **文件發布中途失敗可能留下已寫入的列。** 文件 SQLite、來源資料、Mapping 與執行狀態分段提交，後段出錯後，同一執行的重試可能重複加入列。 | [文件發布](./backend/app/api/pipelines.py#L337) |
+| 高 | **AI 查詢缺少整次執行預算。** 同步與 SSE 的工具代理設極高的遞迴上限。獨立 planner/session 的步驟和列數預算未套進現行 AI API。 | [AI 查詢](./backend/app/services/nl_query_graph.py#L643)／[服務風險](./backend/app/services/README.md#結構與風險) |
+| 中 | **資料異動排程先保存差異，再執行流程。** 快照提交後若執行失敗，下一輪可能跳過該批差異；偵測只比較該次取得的最多 500 筆。 | [Worker](./backend/app/workers/automation_worker.py#L50)／[Worker 規格](./backend/app/workers/README.md) |
+| 中 | **同一分頁切換登入可能恢復先前使用者內容。** 圖譜實例與 AI 對話的 sessionStorage 以專案為鍵，登出未清除。下一位也可存取同專案的使用者可能看到先前的本機狀態。 | [圖譜快取](./frontend/src/LazyProjectedGraph.jsx#L77)／[對話快取](./frontend/src/pages/AskPage.jsx#L33)／[登出](./frontend/src/auth.jsx#L17) |
+| 中 | **批次續跑規則不一致。** Sheets 的 `--resume` 與指定 `--manifest` 的重建行為不同，完整舊清單可能重新排入完成的表。Drive 另有收據對帳，API 收據在程序中止時可能停留在處理中。 | [Sheets CLI](./tools/bulk_auto_build.py#L675)／[CLI 契約](./tools/README.md)／[收據處理](./backend/app/api/builder.py#L1434) |
+| 中 | **主要模組責任集中。** `builder.py` 與 `BuildPage.jsx` 各自承擔多個子流程，`platform_state.py` 集中各領域資料表與寫入行為。跨流程問題常需同時追蹤 UI、路由、服務與檔案。 | [API 規格](./backend/app/api/README.md)／[前端頁面規格](./frontend/src/pages/README.md)／[儲存層規格](./backend/app/repositories/README.md) |
+
+## System Verification
+
+- 後端從 `backend/` 執行 `PYTHONPATH=. python -m unittest discover -s tests -v`。本次使用現有 Python 3.10 venv 與暫存資料目錄。工作樹 107 項測試，5 項失敗、7 項錯誤；用相同環境執行 `HEAD` 的 106 項測試，重現同一組 12 項問題。工作樹新增的上傳快取測試通過。正式部署文件要求 Python 3.12。
+- 前端從 `frontend/` 執行 `node --test tests/*.test.js`、`npm run lint` 與 `npm run build`。三項指令均完成，lint 有 29 項警告，build 提示主要 chunk 大於 500 kB。
+- 核對開發模式實際產生的 FastAPI OpenAPI，134 條 HTTP 路由與文件索引一致。[HTTP 路由索引](./backend/app/api/README.md#http-路由索引)
+- 掃描以目前工作樹為準。目錄規格涵蓋應用程式、CLI 與示範腳本；指南、歷史快照、SQL／YAML 範例及測試依其與執行路徑的關係引用。外部資料庫、Google、郵件與模型服務的實際部署連線未在本次驗證執行。
 
 ## 想解決什麼問題？
 
@@ -20,21 +119,21 @@ SogaVKG 讓資料具有一致且可查詢的語意：
 
 | 能力 | 說明 |
 | --- | --- |
-| 帳號與權限 | 登入後依專案擁有者／成員隔離資料；管理者可管理帳號與指派專案。 |
+| 帳號與權限 | 登入後依專案角色控制存取，支援個人與團隊分享、帳號管理及專案 API Key。 |
 | 專案工作區 | 將來源、Mapping、建置紀錄與查詢限制在同一個專案。 |
-| 資料來源 | 探勘 SQLite、PostgreSQL 與 Google Sheets 的表格／工作表、欄位與樣本資料。 |
+| 資料來源 | 探勘 SQLite、PostgreSQL、Google Sheets、HTTP JSON，以及上傳的 CSV／TSV／XLSX。 |
 | 視覺化 Mapping | 在網頁建立實體、屬性、主鍵與關係對應，並儲存為專案內 YAML。 |
 | 發布前檢查 | 驗證欄位、關係目標與重複主鍵；預覽節點數、缺少主鍵、未匹配關係等資料品質資訊。 |
-| Mapping 版本 | 每次發布建立不可變版本，可檢視紀錄並還原為草稿。 |
-| 圖譜探索 | 顯示概念圖、資料節點、節點屬性與關係展開。 |
-| 查詢 | 使用 Mapping 驅動的唯讀查詢；設定相容模型服務後可使用自然語言查詢。 |
+| Mapping 版本 | Builder 發布建立 Mapping 版本，可檢視紀錄並將定義還原到專案 YAML。 |
+| 圖譜探索 | 顯示概念圖、資料節點、節點屬性與關係展開。合格來源可寫回已 Mapping 的非鍵欄位。 |
+| 查詢 | 設定相容模型服務後，可使用 Mapping 驅動的自然語言查詢。 |
 
-目前尚未提供 MySQL adapter、持久化背景工作佇列，以及正式環境的每專案 Neo4j 隔離。詳見 [TODO.md](TODO.md)。
+產品規劃與已知待辦見 [TODO.md](TODO.md)。
 
 ## 核心流程
 
 ```text
-來源資料（SQLite / PostgreSQL / Google Sheets）
+來源資料（SQLite / PostgreSQL / Google / HTTP JSON / 上傳）
                     │
                     ▼
          Mapping：實體、欄位、主鍵、關係
@@ -42,10 +141,10 @@ SogaVKG 讓資料具有一致且可查詢的語意：
           驗證、預覽、發布版本
                     │
                     ▼
-      即時圖譜投影 ───► 圖譜瀏覽 / 結構化查詢 / AI 查詢
+      即時圖譜投影與 Mapping 驅動的 AI 查詢
 ```
 
-發布的是 Mapping 定義與品質摘要，不是資料副本。因此來源資料更新後，圖譜與查詢會讀取最新資料；同時，發布紀錄會保留當時使用的 Mapping 版本，讓結果可追溯。
+Builder 驗證後保存 Mapping 與對齊版本。資料品質預覽有獨立入口。圖譜與查詢讀取目前載入的 Mapping 與 adapter 提供的資料，來源新鮮度受 adapter 快取和快照策略影響。
 
 ## 快速開始
 
@@ -77,9 +176,11 @@ pip install --require-hashes -r requirements.lock.txt
 
 `requirements.txt` 保留作為可讀的直接依賴清單；部署使用 `requirements.lock.txt`。升級套件時應更新鎖定檔並在部署前執行相容性與安全掃描。
 
-`.env` 中的 `MY_MODEL_*` 只在使用自然語言查詢時需要設定。`SQLITE_DB_PATH` 是舊有單一來源流程的可選預設值；新版專案流程請直接在介面建立資料來源。
+`.env` 中的 `MY_MODEL_*` 用於自然語言查詢、AI 預檢與文件抽取。`SQLITE_DB_PATH` 是單一來源流程的可選預設值。專案來源可在介面設定。
 
 首次啟動前，請在 `backend/.env` 設定 `SOGAVKG_ADMIN_EMAIL` 和 `SOGAVKG_ADMIN_PASSWORD`（至少 12 字元）。若該 Email 尚未註冊，系統會建立管理者；若已存在，會將該帳號提升為管理者。忘記密碼目前需由管理者／伺服器維運流程重設，請妥善保存初始憑證。`SOGAVKG_ALLOW_REGISTRATION=true` 才會開放自行註冊；預設關閉。管理者登入後可在「管理者」頁停用帳號、調整角色，並把既有專案指派給使用者。
+
+Fernet 憑證加密與團隊邀請 SMTP 的設定方式見[後端執行設定](./backend/README.md#設定)。
 
 ### 2. 啟動前端
 
@@ -110,9 +211,10 @@ VITE_API_BASE_URL=http://127.0.0.1:8000
 
 - `SOGAVKG_DATA_DIR`：平台狀態 SQLite 與文件流程發布資料庫。
 - `SOGAVKG_PROJECT_MAPPING_DIR`：各專案 Mapping YAML。
+- `SOGAVKG_PROJECT_IMPORT_DIR`：專案匯入原檔、整理資料集與資源庫檔案，預設位於資料目錄下。
 - 原始 SQLite 檔案（如果來源不是外部 PostgreSQL／Google Sheets）。
 
-搬機時需同時停寫並備份以上目錄，以及 `backend/.env` 中需要的非程式設定；在新機掛載到相同路徑，或更新來源設定中的 SQLite 路徑。PostgreSQL／Google Sheets 憑證參照的環境變數也要在新機重新設定。搬移前後應確認專案數、Mapping、文件流程紀錄與圖譜查詢都正常，再切換使用者流量。SQLite 備份建議使用 SQLite backup API 或在停機後複製，避免只複製正在寫入中的資料庫檔案。
+如果另設 `PLATFORM_STATE_DB_PATH`，也要納入該資料庫。搬機時需同時停寫並備份以上目錄，以及 `backend/.env` 中需要的非程式設定。在新機掛載到相同路徑，或更新來源設定中的 SQLite 路徑。PostgreSQL／Google Sheets 憑證參照的環境變數也要在新機重新設定。搬移前後應確認專案數、Mapping、文件流程紀錄與圖譜查詢都正常，再切換使用者流量。SQLite 可使用 backup API 或在停機後複製。
 
 ### 1. 建立專案
 
@@ -126,7 +228,9 @@ VITE_API_BASE_URL=http://127.0.0.1:8000
 - **PostgreSQL**：提供 host、port、database、username 與存放密碼的環境變數名稱（`credential_ref`）。
 - **Google Sheets／Drive Excel**：提供 Google 試算表或 Drive `.xlsx` 檔案 ID，以及存放 service account JSON 的環境變數名稱（`credential_ref`）。將 service account 的 email 加入檔案共用名單，至少給予檢視者權限；讀取 `.xlsx` 另需啟用 Google Drive API。`.xls` 舊格式不支援，請另存為 `.xlsx`。
 
-憑證只應存在後端環境變數或秘密管理服務，絕不可放進 Mapping、Git 或前端程式。
+- **HTTP JSON、CSV／TSV／XLSX**：HTTP 來源可設定 GET 資料表端點。檔案從「資料導入」上傳後選表預檢。[來源規格](./backend/app/adapters/README.md)／[導入規格](./backend/app/services/README.md)
+
+專案來源憑證可由後端環境或平台加密憑證儲存提供。Mapping 與前端程式只應使用必要的來源識別資訊。
 
 ### 3. 探勘資料並建立 Mapping
 
@@ -148,7 +252,7 @@ Google Sheets 通常沒有資料庫外鍵，請依欄位意義手動新增關係
 
 ### 5. 探索與查詢
 
-發布完成後，前往「知識圖譜」檢視實體、節點與關係；前往「AI 查詢」以條件或自然語言尋找資料。自然語言查詢只會依已發布的 Mapping 解讀資料，因此 Mapping 越精確，結果越可靠。
+前往「知識圖譜」檢視實體、節點與關係，或在「AI 查詢」用自然語言尋找資料。現行查詢依專案目錄中的 Mapping 解讀資料。
 
 ## Google Sheets 注意事項
 
@@ -173,6 +277,7 @@ PYTHONPATH=. python3 -m unittest discover -s tests -v
 
 ```bash
 cd frontend
+node --test tests/*.test.js
 npm run lint
 npm run build
 ```
@@ -183,7 +288,9 @@ npm run build
 backend/app/          FastAPI API、資料來源 adapter、Mapping 與圖譜服務
 frontend/src/         React 操作介面
 semantic/projects/    各專案的 Mapping YAML
-backend/data/         示範資料與平台狀態資料庫（本機開發）
+backend/data/         示範資料與預設本機平台資料目錄
+tools/                批次建置 CLI
+examples/             示範腳本與合成資料
 backend/tests/        後端自動化測試
 TODO.md               已完成與規劃中的功能
 ```

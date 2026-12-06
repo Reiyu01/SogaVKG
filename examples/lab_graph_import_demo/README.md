@@ -1,12 +1,25 @@
 # 實驗室圖譜資料導入 Demo
 
+## Overview
+
 這組合成資料用來展示「批次匯入 → AI 整理建議 → Mapping → 新資料表連回既有圖譜」。資料列互相對應，但不含真實個資。
 
-## 檔案
+## Interface
 
-- [Assets.csv](Assets.csv)：5 項設備。`asset_id` 是穩定唯一主鍵。
-- [MaintenanceTickets.csv](MaintenanceTickets.csv)：7 張工單。`ticket_id` 是主鍵；`asset_id` 指向設備。
-- [CalibrationRecords.csv](CalibrationRecords.csv)：5 筆校正紀錄。`calibration_id` 是主鍵；`asset_id` 指向既有設備表。
+- [Assets.csv](./Assets.csv) 有 5 項設備。`asset_id` 是穩定唯一主鍵。 [Assets.csv:asset_id](./Assets.csv#L1)
+- [MaintenanceTickets.csv](./MaintenanceTickets.csv) 有 7 張工單，主鍵是 `ticket_id`，以 `asset_id` 指向設備。 [MaintenanceTickets.csv:ticket_id](./MaintenanceTickets.csv#L1)
+- [CalibrationRecords.csv](./CalibrationRecords.csv) 有 5 筆校正紀錄，主鍵是 `calibration_id`，以 `asset_id` 指向既有設備。 [CalibrationRecords.csv:calibration_id](./CalibrationRecords.csv#L1)
+- `python3 examples/lab_graph_import_demo/run_auto_build_demo.py` 從環境讀取 `SOGAVKG_BASE_URL`、`SOGAVKG_PROJECT_ID` 和 `SOGAVKG_API_KEY`，以專案的 Bearer key 呼叫 `POST /api/v1/projects/{project_id}/auto-build`。CSV 以 base64 隨 `uploaded_file` 來源送出，資料表使用檔名去掉副檔名。 [run_auto_build_demo.py:ENDPOINT](./run_auto_build_demo.py#L10) [run_auto_build_demo.py:upload_source](./run_auto_build_demo.py#L17) [run_auto_build_demo.py:call_api](./run_auto_build_demo.py#L29)
+
+## Invariants
+
+- 腳本先送 `Assets` 和 `MaintenanceTickets`，第一批回傳 `published` 才送 `CalibrationRecords`。子表的 `asset_id` 可以重複，兩張子表的引用值都能在 `Assets.asset_id` 找到唯一目標。 [run_auto_build_demo.py:main](./run_auto_build_demo.py#L113) [Assets.csv:asset_id](./Assets.csv#L1) [MaintenanceTickets.csv:asset_id](./MaintenanceTickets.csv#L1) [CalibrationRecords.csv:asset_id](./CalibrationRecords.csv#L1)
+- `review_required` 會逐條詢問候選，輸入 `y` 才將該輪候選 ID 放入 `confirmed_relation_ids`，並以 API 回傳的 `source_id` 重用來源。至少核准一條才會重送。推測關係取決於 AI 建議及後端驗證，請依輸出與圖譜確認示範的關係。 [run_auto_build_demo.py:retry_with_confirmed_relations](./run_auto_build_demo.py#L49) [builder.py:_external_auto_build](../../backend/app/api/builder.py#L1600)
+
+## Side Effects
+
+- 每批會傳送完整的合成 CSV，並設定 `include_samples: true` 以允許後端把樣本值交給 AI。後端可能在 Mapping 發布前先保存匯入檔並登錄資料來源。 [run_auto_build_demo.py:upload_source](./run_auto_build_demo.py#L17) [run_auto_build_demo.py:run_stage](./run_auto_build_demo.py#L101) [builder.py:_external_auto_build](../../backend/app/api/builder.py#L1553)
+- 腳本將兩批的 API 狀態輸出至終端機。它沒有本機續跑紀錄，正常退出時也可能有批次尚未發布。確認兩批各自回傳 `published`。整支腳本重跑會從第一批再上傳，可以依目前專案狀態改用手動 API 測試續接。 [run_auto_build_demo.py:run_stage](./run_auto_build_demo.py#L101) [run_auto_build_demo.py:main](./run_auto_build_demo.py#L113)
 
 ## 網頁測試：第一次批次建置
 
@@ -37,7 +50,9 @@ AI 產生的說明文字會依模型略有差異；欄位和值匹配的資料�
 
 若 AI 也列出方向相反或目標欄非唯一鍵的候選，不要確認它；請選擇「子表外鍵 → 父表唯一鍵」的方向。
 
-## 外部 API 測試
+## Verification
+
+### 外部 API 測試
 
 先在左側「API 整合」為該專案建立 `ingestion:write` Key，並在執行環境設定：
 
@@ -58,7 +73,7 @@ python3 examples/lab_graph_import_demo/run_auto_build_demo.py
 API 行為預期：
 
 - 若缺少穩定主鍵，回 `changes_required`，不發布；本範例的三個 ID 欄都可沿用。
-- 若找到推測關係，先回 `review_required`；將確認的 `candidate_id` 帶入第二次請求後才會發布。這是避免只憑樣本重疊就自動建立錯誤關係的保護。
+- 若 AI 建議的推測關係指向唯一目標，先回 `review_required`。將確認的 `candidate_id` 帶入後續請求，並以 `published` 確認發布結果。這是避免只憑樣本重疊就自動建立錯誤關係的保護。
 - 資料庫明確宣告的外鍵可自動加入 Mapping；CSV 沒有資料庫外鍵宣告，所以需要確認 AI 建議的候選。
 - 第二次發布後，`CalibrationRecords` 應成為新 Entity，並連到既有的 `Assets` Entity；`Assets` 原有 Mapping 會保留。
 

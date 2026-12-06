@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import csv
 from pathlib import Path
+import sqlite3
 from typing import Any
 
 import pandas as pd
 from openpyxl import load_workbook
 
 from app.adapters.source_adapter import SourceAdapter
+from app.services.upload_snapshot import UploadSnapshot
 
 
 class UploadedTableParseError(ValueError):
@@ -24,10 +26,36 @@ class UploadedTableParseError(ValueError):
 class UploadedTableAdapter(SourceAdapter):
     source_type = "uploaded_file"
 
-    def __init__(self, path: Path, transformations: dict[str, list[dict[str, Any]]] | None = None, table_name: str | None = None):
+    def __init__(self, path: Path, transformations: dict[str, list[dict[str, Any]]] | None = None,
+                 table_name: str | None = None, *, snapshot: bool = False):
         self.path = path
-        self.tables, self.raw_headers = self._load(path, table_name)
         self.transformations = transformations or {}
+        self.tables = {}
+        self.raw_headers = {}
+        self.snapshot = None
+        self.snapshot_status = None
+        if snapshot:
+            try:
+                self.snapshot, self.snapshot_status = UploadSnapshot.open(path, table_name, lambda: self._snapshot_tables(table_name))
+            except (OSError, sqlite3.Error):
+                # A read-only upload directory can still serve the original file.
+                self.snapshot_status = "fallback"
+            else:
+                self.raw_headers = {name: table["headers"] for name, table in self.snapshot.tables.items()}
+                return
+        if not self.tables:
+            self.tables, self.raw_headers = self._load(path, table_name)
+
+    @classmethod
+    def from_upload(cls, directory: Path, stored_name: str, transformations=None, table_name=None):
+        return cls(directory / "original" / stored_name, transformations, table_name, snapshot=True)
+
+    def _snapshot_tables(self, table_name):
+        self.tables, self.raw_headers = self._load(self.path, table_name)
+        for name, frame in self.tables.items():
+            rows = ([None if pd.isna(value) else value for value in row]
+                    for row in frame.itertuples(index=False, name=None))
+            yield name, list(frame.columns), self.raw_headers[name], len(frame), list(frame.dtypes.astype(str)), rows
 
     @classmethod
     def _load(cls, path: Path, table_name: str | None = None) -> tuple[dict[str, pd.DataFrame], dict[str, list[str]]]:
@@ -136,14 +164,22 @@ class UploadedTableAdapter(SourceAdapter):
 
     def inspect_schema(self) -> dict[str, Any]:
         tables = []
-        for name, frame in self.tables.items():
+        for name in self.raw_headers:
             headers = self.raw_headers.get(name, [])
             normalized = [value.strip().casefold() for value in headers if value.strip()]
             duplicates = sorted({value for value in normalized if normalized.count(value) > 1})
+            if self.snapshot is not None:
+                definition = self.snapshot.tables[name]
+                row_count = definition["row_count"]
+                columns = zip(definition["columns"], definition["types"])
+            else:
+                frame = self.tables[name]
+                row_count = len(frame)
+                columns = zip(frame.columns, frame.dtypes)
             tables.append({
                 "name": name,
-                "row_count": len(frame),
-                "columns": [{"name": str(column), "type": str(frame[column].dtype), "nullable": True, "primary_key": False} for column in frame.columns],
+                "row_count": row_count,
+                "columns": [{"name": str(column), "type": str(dtype), "nullable": True, "primary_key": False} for column, dtype in columns],
                 "foreign_keys": [],
                 "header_issues": {
                     "blank_headers": [index + 1 for index, value in enumerate(headers) if not value.strip()],
@@ -154,17 +190,28 @@ class UploadedTableAdapter(SourceAdapter):
         return {"source_type": self.source_type, "tables": tables}
 
     def table_columns(self, table: str) -> set[str]:
-        if table not in self.tables:
+        if table not in self.raw_headers:
             raise ValueError(f"Uploaded table {table!r} does not exist")
+        if self.snapshot is not None:
+            return {str(column) for column in self.snapshot.tables[table]["columns"]}
         return {str(column) for column in self.tables[table].columns}
 
     def _transformed_frame(self, table: str) -> pd.DataFrame:
-        if table not in self.tables:
+        if table not in self.raw_headers:
             raise ValueError(f"Uploaded table {table!r} does not exist")
+        if table not in self.tables:
+            self.tables[table] = self._snapshot_frame(table)
+        return self._apply_transformations(table, self.tables[table])
+
+    def _snapshot_frame(self, table: str, offset: int = 0, limit: int = -1):
+        columns = self.snapshot.tables[table]["columns"]
+        return pd.DataFrame(self.snapshot.read(table, offset=offset, limit=limit), columns=columns, dtype=object)
+
+    def _apply_transformations(self, table: str, frame: pd.DataFrame) -> pd.DataFrame:
         rules = self.transformations.get(table, [])
         if not rules:
-            return self.tables[table]
-        frame = self.tables[table].copy()
+            return frame
+        frame = frame.copy()
         for item in rules:
             column, operation = item.get("column"), item.get("operation")
             if column not in frame.columns:
@@ -195,10 +242,12 @@ class UploadedTableAdapter(SourceAdapter):
         return records
 
     def fetch_rows(self, table: str, *, columns: set[str] | None = None, key_column: str | None = None, keys: set[Any] | None = None, limit: int = 500) -> list[dict[str, Any]]:
-        if table not in self.tables:
+        if table not in self.raw_headers:
             raise ValueError(f"Uploaded table {table!r} does not exist")
         if limit < 1 or limit > 5_000:
             raise ValueError("Uploaded table reads require a limit between 1 and 5000")
+        if key_column is None and self.snapshot is not None and (columns is None or columns):
+            return self.query_rows(table, columns=self.table_columns(table) if columns is None else columns, limit=limit)
         frame = self._transformed_frame(table)
         available = self.table_columns(table)
         if columns is not None and not columns <= available:
@@ -222,9 +271,12 @@ class UploadedTableAdapter(SourceAdapter):
         unknown = columns - self.table_columns(table)
         if unknown:
             raise ValueError(f"Unknown source column(s): {sorted(unknown)}")
-        frame = self._transformed_frame(table)
+        if self.snapshot is not None and table not in self.tables:
+            frame = self._apply_transformations(table, self._snapshot_frame(table, offset, limit))
+        else:
+            frame = self._transformed_frame(table).iloc[offset:offset + limit]
         selected = [column for column in frame.columns if str(column) in columns]
-        return self._records(frame.iloc[offset:offset + limit][selected])
+        return self._records(frame[selected])
 
     def read_rows(self, table: str) -> list[dict[str, Any]]:
         return self._records(self._transformed_frame(table))

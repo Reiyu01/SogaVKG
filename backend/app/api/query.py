@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 import logging
 import os
 import sqlite3
+from contextlib import contextmanager
 from time import monotonic
 from typing import Any
 import json
@@ -40,6 +41,7 @@ external_router = APIRouter(prefix="/api/v1", tags=["External API"])
 
 state_repository = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
 logger = logging.getLogger(__name__)
+projection_logger = logging.getLogger("uvicorn.error.graph_projection")
 
 
 # ======================================================
@@ -70,19 +72,36 @@ def _entity_source_type(project_id: str, entity: str) -> str | None:
     return source.get("source_type") if source and source.get("project_id") == project_id else None
 
 
-def get_projection_service(project_id: str, entities: set[str] | None = None) -> GraphProjectionService:
-    """Resolve the project's active source adapters for read-only projection."""
-    if state_repository.get_project(project_id) is None:
-        raise HTTPException(status_code=404, detail="Project not found")
-    sources = [source for source in state_repository.list_sources(project_id) if source["active"]]
-    if not sources:
-        raise HTTPException(
-            status_code=400,
-            detail="Add and enable a supported source before exploring this project's graph.",
-        )
-    mapper = get_mapper(project_id)
+@contextmanager
+def _projection_stage(trace: dict | None, name: str):
+    if trace is None:
+        yield
+        return
+    trace["stage"] = name
+    started = monotonic()
     try:
-        return GraphProjectionService(mapper, resolve_entity_source_adapters(mapper, sources, entities=entities), state_repository.list_entity_alignments(project_id))
+        yield
+    finally:
+        trace["durations"][name] = round((monotonic() - started) * 1000)
+
+
+def get_projection_service(project_id: str, entities: set[str] | None = None, *, trace: dict | None = None) -> GraphProjectionService:
+    """Resolve the project's active source adapters for read-only projection."""
+    with _projection_stage(trace, "sources"):
+        if state_repository.get_project(project_id) is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+        sources = [source for source in state_repository.list_sources(project_id) if source["active"]]
+        if not sources:
+            raise HTTPException(
+                status_code=400,
+                detail="Add and enable a supported source before exploring this project's graph.",
+            )
+    with _projection_stage(trace, "mappings"):
+        mapper = get_mapper(project_id)
+    try:
+        with _projection_stage(trace, "adapter"):
+            adapters = resolve_entity_source_adapters(mapper, sources, entities=entities)
+            return GraphProjectionService(mapper, adapters, state_repository.list_entity_alignments(project_id))
     except HTTPException:
         raise
     except Exception as error:
@@ -360,12 +379,39 @@ def get_projection_entity(
     limit: int = Query(default=50, ge=1, le=50),
     offset: int = Query(default=0, ge=0, le=50_000),
 ):
+    started = monotonic()
+    trace = {"stage": "sources", "durations": {}}
+    adapter = None
+    result = None
+    failure = None
     try:
-        return get_projection_service(project_id, {entity}).entity_nodes(entity, limit, offset)
-    except HTTPException:
+        service = get_projection_service(project_id, {entity}, trace=trace)
+        adapter = service.sources.get(entity)
+        with _projection_stage(trace, "rows"):
+            result = service.entity_nodes(entity, limit, offset)
+        return result
+    except HTTPException as error:
+        failure = error
         raise
     except Exception as error:
-        raise source_error_http_exception(_entity_source_type(project_id, entity), error, prefix=f"展開「{entity}」失敗") from error
+        failure = source_error_http_exception(getattr(adapter, "source_type", None), error, prefix=f"展開「{entity}」失敗")
+        raise failure from error
+    finally:
+        detail = failure.detail if failure and isinstance(failure.detail, dict) else {}
+        cause = failure.__cause__ if failure else None
+        exception_types = []
+        while cause is not None and len(exception_types) < 4:
+            exception_types.append(type(cause).__name__)
+            cause = cause.__cause__
+        log = projection_logger.warning if failure else projection_logger.info
+        log(
+            "Graph entity expansion project=%r entity=%r offset=%s limit=%s status=%s error_id=%s "
+            "source_type=%s snapshot=%s stage=%s phase_ms=%s total_ms=%s returned=%s exceptions=%s",
+            project_id, entity, offset, limit, failure.status_code if failure else 200, detail.get("error_id", "-"),
+            getattr(adapter, "source_type", "-"), getattr(adapter, "snapshot_status", "-"), trace["stage"],
+            trace["durations"], round((monotonic() - started) * 1000),
+            len(result["nodes"]) if result is not None else 0, exception_types,
+        )
 
 
 @router.get("/graph/projection/neighbors")

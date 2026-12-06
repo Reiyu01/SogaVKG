@@ -3,6 +3,8 @@ from fastapi.responses import JSONResponse
 import base64
 import hashlib
 import re
+import sqlite3
+from asyncio import to_thread
 from pydantic import BaseModel, Field
 from pathlib import Path
 import shutil
@@ -1376,7 +1378,7 @@ def _data_import_batch_preflight(project_id: str, body: DataPreflightBatchReques
         raise HTTPException(status_code=400, detail={"code": "IMPORT_SELECTION_INVALID", "message": "無法準備這批資料表。", "action": "請確認來源、資料表名稱與目前使用者的專案權限。", "retryable": False}) from error
 
 
-def _store_auto_build_upload(project_id: str, filename: str, content: bytes) -> dict[str, Any]:
+def _store_auto_build_upload(project_id: str, filename: str, content: bytes | bytearray) -> dict[str, Any]:
     safe_name = unquote(filename).replace("\\", "/").split("/")[-1].strip()
     suffix = Path(safe_name).suffix.lower()
     if not safe_name or suffix not in ALLOWED_UPLOAD_EXTENSIONS:
@@ -1392,9 +1394,9 @@ def _store_auto_build_upload(project_id: str, filename: str, content: bytes) -> 
     path.write_bytes(content)
     try:
         table_name = Path(safe_name).stem[:120] or "table"
-        adapter = UploadedTableAdapter(path, table_name=table_name if suffix != ".xlsx" else None)
+        adapter = UploadedTableAdapter.from_upload(directory, stored_name, table_name=table_name if suffix != ".xlsx" else None)
         schema = adapter.inspect_schema()
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, sqlite3.Error) as error:
         shutil.rmtree(directory, ignore_errors=True)
         raise source_error_http_exception("uploaded_file", error, prefix="無法讀取上傳檔案") from error
     metadata = {"id": import_id, "project_id": project_id, "name": safe_name[:255], "stored_name": stored_name,
@@ -2180,7 +2182,7 @@ def _uploaded_import(project_id: str, upload_id: str) -> tuple[dict[str, Any], U
     try:
         directory = upload_directory(PROJECT_IMPORT_ROOT, project_id, upload_id)
         metadata = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
-        adapter = UploadedTableAdapter(directory / "original" / metadata["stored_name"], table_name=metadata.get("table_name"))
+        adapter = UploadedTableAdapter.from_upload(directory, metadata["stored_name"], table_name=metadata.get("table_name"))
     except (ValueError, OSError, KeyError, json.JSONDecodeError) as error:
         raise source_error_http_exception("uploaded_file", error, prefix="讀取已上傳檔案失敗") from error
     return metadata, adapter
@@ -2205,28 +2207,7 @@ async def upload_project_import(project_id: str, request: Request):
             raise HTTPException(status_code=413, detail="單一檔案上限為 20 MB")
     if not chunks:
         raise HTTPException(status_code=400, detail="上傳檔案是空的")
-    import_id = str(uuid.uuid4())
-    directory = upload_directory(PROJECT_IMPORT_ROOT, project_id, import_id)
-    source_dir = directory / "original"
-    source_dir.mkdir(parents=True, exist_ok=False)
-    stored_name = f"source{suffix}"
-    path = source_dir / stored_name
-    path.write_bytes(chunks)
-    try:
-        table_name = Path(filename).stem[:120] or "table"
-        adapter = UploadedTableAdapter(path, table_name=table_name if suffix != ".xlsx" else None)
-        schema = adapter.inspect_schema()
-    except (ValueError, OSError) as error:
-        import shutil
-        shutil.rmtree(directory, ignore_errors=True)
-        raise source_error_http_exception("uploaded_file", error, prefix="無法讀取上傳檔案") from error
-    created_at = datetime.now(timezone.utc).isoformat()
-    metadata = {"id": import_id, "project_id": project_id, "name": filename[:255], "stored_name": stored_name,
-                "extension": suffix, "table_name": table_name if suffix != ".xlsx" else None,
-                "size_bytes": len(chunks), "created_at": created_at,
-                "tables": [{"name": table["name"], "row_count": table["row_count"], "columns": [column["name"] for column in table["columns"]], "header_issues": table["header_issues"]} for table in schema["tables"]]}
-    (directory / "metadata.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
-    return metadata
+    return await to_thread(_store_auto_build_upload, project_id, request.headers["x-filename"], chunks)
 
 
 @router.get("/projects/{project_id}/imports")
@@ -2311,8 +2292,8 @@ def full_uploaded_primary_key_check(project_id: str, upload_id: str, body: Uploa
     metadata, _ = _uploaded_import(project_id, upload_id)
     try:
         directory = upload_directory(PROJECT_IMPORT_ROOT, project_id, upload_id)
-        adapter = UploadedTableAdapter(directory / "original" / metadata["stored_name"],
-                                       {body.table: body.transformations}, metadata.get("table_name"))
+        adapter = UploadedTableAdapter.from_upload(directory, metadata["stored_name"],
+                                                  {body.table: body.transformations}, metadata.get("table_name"))
         return _full_primary_key_check(adapter, body.table, body.columns or ([body.column] if body.column else []))
     except (KeyError, RuntimeError, ValueError, StopIteration) as error:
         raise HTTPException(status_code=400, detail=f"Could not verify primary key: {error}") from error

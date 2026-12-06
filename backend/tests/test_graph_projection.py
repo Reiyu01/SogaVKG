@@ -1,7 +1,9 @@
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 from openpyxl import Workbook
 
@@ -14,6 +16,36 @@ from app.services.uploaded_table_adapter import UploadedTableAdapter
 
 
 class GraphProjectionTests(unittest.TestCase):
+    def test_project_upload_snapshot_reuses_workbook_across_sheet_reads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = root / "original"
+            original.mkdir()
+            filename = "source.xlsx"
+            workbook = Workbook()
+            worksheet = workbook.active
+            worksheet.title = "Packets"
+            worksheet.append(["id", "note", "recorded"])
+            worksheet.append([1, " first ", datetime(2026, 2, 1)])
+            worksheet.append([2, " second ", datetime(2026, 2, 2)])
+            workbook.save(original / filename)
+            workbook.close()
+
+            uploaded = UploadedTableAdapter.from_upload(root, filename)
+            self.assertEqual(uploaded.snapshot_status, "built")
+            original_rows = uploaded.read_rows("Packets")
+            transforms = {"Packets": [{"column": "note", "operation": "trim_whitespace"}]}
+            with patch.object(UploadedTableAdapter, "_load", side_effect=AssertionError("snapshot should avoid parsing")):
+                cached = UploadedTableAdapter.from_upload(root, filename, table_name="Packets")
+                self.assertEqual(cached.snapshot_status, "hit")
+                self.assertEqual(cached.inspect_schema()["tables"][0]["row_count"], 2)
+                self.assertEqual(cached.read_rows("Packets"), original_rows)
+                cleaned = UploadedTableAdapter.from_upload(root, filename, transforms, "Packets")
+                columns = {"id", "note", "recorded"}
+                self.assertEqual(cleaned.query_rows("Packets", columns=columns, offset=1, limit=1),
+                                 [{**original_rows[1], "note": "second"}])
+                self.assertEqual(cleaned.tables, {})
+
     def test_uploaded_workbook_supports_graph_pages_and_record_lookup(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

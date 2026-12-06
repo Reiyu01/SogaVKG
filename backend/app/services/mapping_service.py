@@ -73,9 +73,9 @@ _mapping_locks = local()
 
 
 @contextmanager
-def mapping_write_lock(directory: Path):
-    """Serialize project file updates across threads and processes."""
-    path = directory.resolve() / ".mapping.lock"
+def mapping_write_lock(directory: Path, *, lock_name: str = ".mapping.lock"):
+    """Serialize updates within a directory across threads and processes."""
+    path = directory.resolve() / lock_name
     held = getattr(_mapping_locks, "paths", None)
     if held is None:
         held = _mapping_locks.paths = set()

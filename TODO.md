@@ -7,6 +7,11 @@
 - [ ] 完整掃描關聯目標重複鍵；目前遷移品質預覽只讀取最多 5,000 筆。
 - [ ] 補上 SQLite + PostgreSQL 實際來源的自適應端對端驗收。
 
+## 大型專案的服務擴充
+
+- [ ] 將大量匯入、關聯探索與向量索引移至獨立 Worker。API 回傳任務 ID，Worker 保存批次進度、支援中斷續跑及重試，並限制平行批次數。驗收時同時執行批次建置、開頁、展開圖譜和 AI 查詢。
+- [ ] 將平台狀態由 SQLite 遷移到 PostgreSQL，包括帳號、權限、專案、Mapping 版本、任務和通知。透過 repository 維持現有 API，驗證資料筆數、外鍵、權限與舊版本還原，並準備備份和回復流程。已連接的使用者資料來源及上傳檔資料集有各自的儲存方式。
+
 ## Phase 1 — Project workspace MVP
 
 - [x] Create a project list, project workspace routes, and project overview page.

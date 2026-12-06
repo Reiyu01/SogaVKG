@@ -538,7 +538,8 @@ def create_source_adapter(source_type: str, config: dict[str, Any]) -> SourceAda
         metadata = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
         if metadata.get("project_id") != config["project_id"]:
             raise ValueError("Uploaded file does not belong to this project")
-        return UploadedTableAdapter(directory / "original" / metadata["stored_name"], config.get("transformations"), config.get("table_name") or metadata.get("table_name"))
+        return UploadedTableAdapter.from_upload(directory, metadata["stored_name"], config.get("transformations"),
+                                                config.get("table_name") or metadata.get("table_name"))
     if source_type == "prepared_dataset":
         from app.core.config import PROJECT_IMPORT_ROOT
         from app.services.prepared_dataset import prepared_dataset_directory
