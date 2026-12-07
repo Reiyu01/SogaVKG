@@ -151,6 +151,21 @@ class DriveAutoBuildCliTests(unittest.TestCase):
         self.assertEqual(retried["status"], "published")
         self.assertEqual([item["path"][-1] for item in retried["files"]], ["poison.csv"])
 
+    def test_repacks_never_sent_batches_from_older_runs(self):
+        items = [self.add(f"f{index}.csv", b"id\n1\n") for index in range(7)]
+        book = self.add("old.xlsx", workbook_bytes({"A": [["id"], [1]]}))
+        sent = {"files": [items[0]], "status": "published", "source_state": {"drive-x": {}}}
+        state = {"batch_size": 20, "batches": [
+            sent,
+            {"files": items[1:6], "status": "pending"},
+            {"files": [book], "status": "pending", "workbook": True},
+            {"files": items[6:], "status": "pending", "attempt_id": "a" * 32},
+        ]}
+        drive.repack_pending(state)
+        self.assertIs(state["batches"][0], sent)
+        self.assertEqual([len(batch["files"]) for batch in state["batches"]], [1, 6, 1])
+        self.assertEqual(state["batches"][2]["attempt_id"], "a" * 32)
+
     def test_upgrades_old_single_workbook_batches(self):
         item = self.add("old.xlsx", workbook_bytes({"A": [["id"], [1]], "B": [["id"], [2]]}))
         batch = {"files": [item], "status": "pending", "workbook": True, "worksheets": ["B"]}

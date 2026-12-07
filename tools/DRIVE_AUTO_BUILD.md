@@ -63,7 +63,7 @@ python tools/drive_auto_build.py --build <掃描ID> --unattended
 python tools/drive_auto_build.py --resume <執行ID>
 ```
 
-續跑會沿用原模式。工具會先完成尚未執行的批次，再回頭處理先前失敗或待核對的批次；已發布的批次會跳過。若上一輪停在關係確認，可用 `--resume <執行ID> --auto-relations`，只切換尚未發布的批次。請先確認後端已更新至支援 `build_mode` 的版本。
+續跑會沿用原模式。舊版建立的執行紀錄中尚未送出的批次，續跑時會依 `--batch-size`（預設 20）自動重新合併；已送出或待核對的批次不會變動。工具會先完成尚未執行的批次，再回頭處理先前失敗或待核對的批次；已發布的批次會跳過。若上一輪停在關係確認，可用 `--resume <執行ID> --auto-relations`，只切換尚未發布的批次。請先確認後端已更新至支援 `build_mode` 的版本。
 
 ```bash
 python tools/drive_auto_build.py --resume <執行ID> --unattended

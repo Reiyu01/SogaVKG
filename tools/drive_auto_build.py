@@ -1083,6 +1083,44 @@ def _run_batches(state, path, prefetcher, key):
     return run_relation_backfill(state, path, key) if state.get("build_mode") == "auto_relations" else 0
 
 
+def repack_pending(state):
+    """Merge consecutive never-sent batches (e.g. from an older run) into batches of ``batch_size`` files."""
+    size = int(state.get("batch_size") or BATCH_TABLES)
+    repacked, run = [], []
+
+    def mergeable(batch):
+        upgrade_batch(batch)
+        return (batch["status"] == "pending" and not batch.get("planned") and not batch.get("source_state")
+                and not batch.get("attempt_id"))
+
+    def flush():
+        current, total = None, 0
+        for batch in run:
+            for item in batch["files"]:
+                item_size = item["size"] if item.get("size") is not None else MAX_FILE
+                if (current is None or len(current["files"]) >= size or total + item_size > MAX_BATCH
+                        or current.get("graph_group") != batch.get("graph_group")):
+                    current = {"files": [], "status": "pending",
+                               **({"graph_group": batch["graph_group"]} if batch.get("graph_group") else {})}
+                    repacked.append(current)
+                    total = 0
+                current["files"].append(item)
+                total += item_size
+        run.clear()
+
+    before = len(state["batches"])
+    for batch in state["batches"]:
+        if mergeable(batch):
+            run.append(batch)
+            continue
+        flush()
+        repacked.append(batch)
+    flush()
+    state["batches"] = repacked
+    if len(repacked) < before:
+        print(f"已把尚未執行的批次重新合併：{before} 批 → {len(repacked)} 批（每批最多 {size} 張表）。")
+
+
 def retry_skipped(state):
     """Queue previously skipped files, or only their skipped worksheets, as new batches."""
     whole_files, worksheets = {}, {}
@@ -1255,6 +1293,7 @@ def main():
                 return run_relation_backfill(state, path, key, repeat=True)
             if args.retry_skipped:
                 retry_skipped(state)
+            repack_pending(state)
             if args.resume and all(batch["status"] in DONE_STATUSES for batch in state["batches"]):
                 print("這個執行的資料表已全部發布。")
                 if state.get("build_mode") == "auto_relations":
