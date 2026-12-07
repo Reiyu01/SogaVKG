@@ -537,6 +537,8 @@ def preview_http_json_openapi(request: OpenApiPreviewRequest):
 def list_projects(request: Request):
     user = getattr(request.state, "user", None)
     projects = state_repository.list_projects() if not user or user["role"] == "admin" else state_repository.list_user_projects(user["id"])
+    source_counts = state_repository.count_sources_by_project()
+    activity = state_repository.latest_activity_by_project()
     for project in projects:
         owned_by_user = bool(user and project.get("owner_user_id") == user["id"])
         project.setdefault("access_role", "owner" if owned_by_user else "manager" if user and user["role"] == "admin" else state_repository.project_role(project["id"], user["id"]) if user else None)
@@ -547,7 +549,43 @@ def list_projects(request: Request):
         project["can_manage_sharing"] = bool(user and (user["role"] == "admin" or role in {"manager", "owner"}))
         project["can_edit"] = bool(user and (user["role"] == "admin" or role in {"manager", "owner", "editor", "member"}))
         project.pop("owner_user_id", None)
+        project["source_count"] = source_counts.get(project["id"], 0)
+        project["entity_count"] = _project_entity_count(project["id"])
+        project["last_activity_at"] = _latest_timestamp(project.get("updated_at"), activity.get(project["id"]), _mapping_files_modified_at(project["id"]))
+    projects.sort(key=lambda item: item.get("last_activity_at") or "", reverse=True)
     return {"projects": projects}
+
+
+def _mapping_files_modified_at(project_id: str) -> str | None:
+    """Newest modification time of the project's mapping YAML files, so model edits count as activity."""
+    try:
+        newest = max((entry.stat().st_mtime for entry in os.scandir(PROJECT_MAPPING_ROOT / project_id / "mappings")
+                      if entry.is_file() and entry.name.endswith((".yaml", ".yml"))), default=None)
+    except OSError:
+        return None
+    return datetime.fromtimestamp(newest, timezone.utc).isoformat() if newest else None
+
+
+def _latest_timestamp(*values: str | None) -> str | None:
+    parsed = []
+    for value in values:
+        if not value:
+            continue
+        try:
+            moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        parsed.append((moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc), value))
+    return max(parsed)[1] if parsed else None
+
+
+def _project_entity_count(project_id: str) -> int | None:
+    """Count mapped data types from the cached YAML manifest; None when the mappings cannot be read."""
+    try:
+        entries, _ = mapping_catalog(mapping_manifest(PROJECT_MAPPING_ROOT / project_id / "mappings"))
+    except (OSError, ValueError):
+        return None
+    return len(entries)
 
 @router.post("/projects")
 def create_project(request: ProjectRequest, http_request: Request):

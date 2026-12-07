@@ -109,7 +109,7 @@ curl -X POST "https://your-host/api/v1/projects/PROJECT_ID/query" \
 
 | Method / Path | 查詢／Body | 成功回應與行為 |
 |---|---|---|
-| `GET /builder/projects` | — | `{projects: Project[]}`；Project 含 `id`, `name`, `description`, `created_at`, `updated_at`。 |
+| `GET /builder/projects` | — | `{projects: Project[]}`；Project 含 `id`, `name`, `description`, `created_at`, `updated_at`，以及 `source_count`（資料來源數）與 `entity_count`（資料類型數；Mapping 無法讀取時為 `null`）。 |
 | `POST /builder/projects` | `{name: string (1–120), description?: string (≤500), import_legacy_mappings?: boolean}` | 新建專案並回傳 Project。若 `import_legacy_mappings=true`，複製舊版全域 Mapping 作為起始內容。 |
 | `GET /builder/templates` | — | `{templates: MappingTemplate[]}`。範本目錄讀取錯誤為 500。 |
 | `GET /builder/projects/{project_id}/overview` | — | `{project, source_count, entity_count, relation_count, latest_mapping_version, draft_status, latest_job, builds}`。`draft_status`: `no_draft`／`unpublished`／`published`。 |

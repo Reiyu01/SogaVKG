@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect } from 'react';
 import { NavLink, Outlet, useMatch, useNavigate, useParams } from 'react-router-dom';
-import { Loading, Notice } from '../ui';
+import { Notice, PageSkeleton } from '../ui';
 import { WorkspaceContext } from '../workspaceContext';
 import { useResource } from '../api';
 const LazyProjectedGraph = lazy(() => import('../LazyProjectedGraph'));
@@ -44,7 +44,7 @@ export default function ProjectWorkspace() {
     </header>
     {context.error && !project && <Notice error={`專案狀態載入失敗：${context.error}`} onRetry={context.reload} />}
     <main className="workspace-content" key={projectId}>
-      {isGraphPage ? <Suspense fallback={<Loading text="正在載入圖譜工作區…" />}><LazyProjectedGraph projectId={projectId} /></Suspense> : <WorkspaceContext.Provider value={true}><Outlet context={{ ...overview, project }} /></WorkspaceContext.Provider>}
+      {isGraphPage ? <Suspense fallback={<PageSkeleton variant="graph" />}><LazyProjectedGraph projectId={projectId} /></Suspense> : <WorkspaceContext.Provider value={true}><Suspense fallback={<PageSkeleton />}><Outlet context={{ ...overview, project }} /></Suspense></WorkspaceContext.Provider>}
     </main>
   </div>;
 }

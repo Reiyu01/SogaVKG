@@ -3,6 +3,8 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { request, useResource } from '../api';
 import { useAuth } from '../auth';
 import { Loading, Notice, PageHeader } from '../ui';
+import { BrandMark } from '../Brand';
+import ThemeToggle from '../ThemeToggle';
 
 export function LoginPage() {
   const { login } = useAuth();
@@ -22,15 +24,32 @@ export function LoginPage() {
     }
     catch (e) { setError(e.message); } finally { setBusy(false); }
   }
-  return <main className="page" style={{ maxWidth: 560, margin: '8vh auto', width: '100%' }}>
-    <PageHeader eyebrow="SogaVKG" title={registering ? '建立使用者帳號' : '登入工作空間'} description={invitationToken ? '你收到團隊邀請。請使用受邀的電子郵件登入，或建立該電子郵件的帳號。' : '專案與資料會保存在系統管理者部署的伺服器上。'} />
-    <form className="card auth-form" onSubmit={submit}>
-      {registering && <label>顯示名稱<input required maxLength={100} value={name} onChange={(e) => setName(e.target.value)} /></label>}
-      <label>電子郵件<input required type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
-      <label>密碼<input required type="password" minLength={12} autoComplete={registering ? 'new-password' : 'current-password'} value={password} onChange={(e) => setPassword(e.target.value)} /><small>至少 12 個字元</small></label>
-      <Notice error={error} />
-      <div className="actions"><button className="primary" disabled={busy}>{busy ? '處理中…' : registering ? '註冊並登入' : '登入'}</button><button type="button" onClick={() => { setRegistering(!registering); setError(''); }}>{registering ? '已有帳號？登入' : '建立帳號'}</button></div>
-    </form>
+  return <main className="login-shell">
+    <section className="login-intro" aria-label="關於 SogaVKG">
+      <div className="login-brand"><BrandMark size={40} /><span>SogaVKG<small>知識工作空間</small></span></div>
+      <h2>把分散的資料，<br />整理成看得懂的知識。</h2>
+      <p>連接學校或公司現有的資料表，不用寫程式就能建立知識圖譜，並用中文直接提問。</p>
+      <ul className="login-features">
+        <li><strong>連接既有資料</strong><span>SQLite、PostgreSQL、Google 試算表與 HTTP API，資料保留在原處。</span></li>
+        <li><strong>看見資料之間的關係</strong><span>在知識圖譜中展開、搜尋與追蹤每一筆資料的來源。</span></li>
+        <li><strong>用中文問問題</strong><span>AI 查詢會附上答案的資料來源，方便核對。</span></li>
+      </ul>
+    </section>
+    <section className="login-panel">
+      <div className="login-panel-inner">
+        <h1>{registering ? '建立使用者帳號' : '登入工作空間'}</h1>
+        <p className="muted">{invitationToken ? '你收到團隊邀請。請使用受邀的電子郵件登入，或建立該電子郵件的帳號。' : '專案與資料保存在貴單位部署的伺服器上。'}</p>
+        <form className="auth-form" onSubmit={submit}>
+          {registering && <label>顯示名稱<input required maxLength={100} autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} /></label>}
+          <label>電子郵件<input required type="email" autoComplete="username" inputMode="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
+          <label>密碼<input required type="password" minLength={12} autoComplete={registering ? 'new-password' : 'current-password'} value={password} onChange={(e) => setPassword(e.target.value)} aria-describedby="password-hint" /><small id="password-hint">至少 12 個字元</small></label>
+          <Notice error={error} />
+          <button className="primary login-submit" disabled={busy}>{busy ? '處理中…' : registering ? '註冊並登入' : '登入'}</button>
+          <p className="login-switch">{registering ? '已經有帳號了？' : '還沒有帳號？'}<button type="button" className="link-button" onClick={() => { setRegistering(!registering); setError(''); }}>{registering ? '改為登入' : '建立帳號'}</button></p>
+        </form>
+      </div>
+      <div className="login-footer"><ThemeToggle /></div>
+    </section>
   </main>;
 }
 

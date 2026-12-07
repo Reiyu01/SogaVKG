@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { request, useResource } from '../api';
-import { Loading, Notice, PageHeader } from '../ui';
+import { Loading, Notice, PageHeader, ToastNotice } from '../ui';
 import { useAuth } from '../auth';
+import { confirmDialog } from '../feedback';
 
 export default function TeamsPage() {
   const { user } = useAuth();
@@ -78,7 +79,7 @@ export default function TeamsPage() {
   }
 
   async function removeMember(member) {
-    if (!window.confirm(`要將 ${member.display_name || member.email} 移出團隊嗎？`)) return;
+    if (!(await confirmDialog({ title: `將 ${member.display_name || member.email} 移出團隊？`, message: '對方會立即失去透過這個團隊取得的專案權限。', confirmLabel: '移出團隊', danger: true }))) return;
     setBusy(true); setError('');
     try { await request(`/teams/${selected}/members/${member.user_id}`, { method: 'DELETE' }); detail.reload(); teams.reload(); setMessage('已移除團隊成員。'); }
     catch (reason) { setError(reason.message); } finally { setBusy(false); }
@@ -97,7 +98,8 @@ export default function TeamsPage() {
   }
 
   async function deleteTeam() {
-    if (!current || current.member_role !== 'owner' || !window.confirm(`刪除「${current.name}」？團隊分享會一併撤銷，專案本身不會刪除。`)) return;
+    if (!current || current.member_role !== 'owner') return;
+    if (!(await confirmDialog({ title: `刪除團隊「${current.name}」？`, message: '這個團隊的所有專案分享會一併撤銷，專案本身不會刪除。', confirmLabel: '刪除團隊', danger: true }))) return;
     setBusy(true); setError('');
     try { await request(`/teams/${selected}`, { method: 'DELETE' }); setSelected(''); teams.reload(); setMessage('團隊已刪除，相關專案分享已撤銷。'); }
     catch (reason) { setError(reason.message); } finally { setBusy(false); }
@@ -106,7 +108,7 @@ export default function TeamsPage() {
   return <main className="page teams-page">
     <PageHeader title="團隊與共享" description="建立團隊、邀請成員，再由專案擁有者決定哪些專案可以共享。" />
     <Notice error={error || teams.error || detail.error} onRetry={() => { teams.reload(); detail.reload(); }} />
-    {message && <p className="teams-feedback" role="status">{message}</p>}
+    <ToastNotice message={message} />
     {busy && inviteToken && <Loading text="正在確認團隊邀請…" />}
     {invitationPreview && <section className="card team-invitation-confirm"><div><span className="eyebrow">團隊邀請</span><h2>加入「{invitationPreview.team.name}」</h2><p>{invitationPreview.team.description || '邀請者希望與你共享專案。'} 邀請寄給 {invitationPreview.email}，到期日 {new Date(invitationPreview.expires_at).toLocaleDateString()}。</p></div><div className="actions"><button type="button" onClick={() => setParams((previous) => { previous.delete('invite_token'); return previous; }, { replace: true })}>稍後再說</button><button type="button" className="primary" disabled={busy} onClick={acceptInvitation}>接受並加入</button></div></section>}
     <div className="teams-layout">

@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { useAuth } from './auth';
 import { useResource } from './api';
+import ThemeToggle from './ThemeToggle';
+import { BrandMark } from './Brand';
 
 const sections = [
   { title: '工作空間', items: [
@@ -73,13 +75,13 @@ export default function Sidebar() {
 
   return <>
     <header className="mobile-topbar">
-      <NavLink to="/projects" className="mobile-brand"><span className="brand-icon" aria-hidden="true">S</span><span>SogaVKG</span></NavLink>
+      <NavLink to="/projects" className="mobile-brand"><BrandMark size={30} className="brand-icon" /><span>SogaVKG</span></NavLink>
       <button className="mobile-menu-button" aria-label={mobileOpen ? '關閉導覽' : '開啟導覽'} aria-expanded={mobileOpen} onClick={() => setMobileOpen(!mobileOpen)}><Icon name={mobileOpen ? 'close' : 'menu'} /></button>
     </header>
     {mobileOpen && <button className="sidebar-backdrop" aria-label="關閉導覽" onClick={() => setMobileOpen(false)} />}
     <aside className={`sidebar ${collapsed ? 'collapsed' : ''} ${mobileOpen ? 'mobile-open' : ''}`} aria-label="全域導覽">
       <NavLink to="/projects" className="brand" title="SogaVKG 專案首頁" onClick={() => setMobileOpen(false)}>
-        <span className="brand-icon" aria-hidden="true">S</span>{(!collapsed || mobileOpen) && <span className="brand-name">SogaVKG<span>知識工作空間</span></span>}
+        <BrandMark size={30} className="brand-icon" />{(!collapsed || mobileOpen) && <span className="brand-name">SogaVKG<span>知識工作空間</span></span>}
       </NavLink>
       <nav className="sidebar-nav">
         {sections.map((section) => <div className="sidebar-section" key={section.title}>
@@ -93,6 +95,7 @@ export default function Sidebar() {
       </nav>
       <div className="sidebar-footer">
         <div className="sidebar-user"><span className="sidebar-avatar">{initials}</span>{(!collapsed || mobileOpen) && <span className="sidebar-user-info"><strong>{user?.display_name || user?.email}</strong><small>{user?.role === 'admin' ? '管理者' : '使用者'}</small></span>}</div>
+        <ThemeToggle compact={collapsed && !mobileOpen} />
         <button className="sidebar-logout" onClick={logout} title="登出"><Icon name="logout" />{(!collapsed || mobileOpen) && <span>登出</span>}</button>
         <button className="sidebar-toggle" aria-label={collapsed ? '展開側欄' : '收合側欄'} title={collapsed ? '展開側欄' : '收合側欄'} onClick={() => setCollapsed(!collapsed)}><Icon name={collapsed ? 'expand' : 'collapse'} />{!collapsed && <span>收合選單</span>}</button>
       </div>

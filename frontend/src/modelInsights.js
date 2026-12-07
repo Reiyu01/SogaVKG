@@ -13,7 +13,14 @@ export function suggestedQuestions(mappings = []) {
       break;
     }
   }
-  return questions;
+  // Counting and grouping questions work for any domain and show off exact aggregation.
+  questions.push(`${label(first)} 共有幾筆資料？`);
+  const groupField = mappings.flatMap((mapping) => Object.entries(mapping.properties || {})
+    .filter(([name, definition]) => definition.vocabulary || /status|type|category|department|狀態|類別|類型|部門/i.test(`${name} ${definition.label || ''}`))
+    .map(([name, definition]) => [mapping, definition.label || name]))[0];
+  if (groupField) questions.push(`依「${groupField[1]}」統計 ${label(groupField[0])} 的筆數。`);
+  for (const mapping of mappings.slice(1, 3)) questions.push(`列出 ${label(mapping)} 的資料。`);
+  return [...new Set(questions)].slice(0, 6);
 }
 
 function canonical(value) {

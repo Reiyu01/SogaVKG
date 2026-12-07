@@ -2,24 +2,32 @@ import { Component, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Link, useLocation, useParams } from 'react-router-dom';
 
 import Sidebar from './Sidebar';
+import FeedbackHost from './FeedbackHost';
 import ProjectsPage from './pages/ProjectsPage';
-import TeamsPage from './pages/TeamsPage';
-import ProjectWorkspace from './pages/ProjectWorkspace';
-import ModelWorkspace, { ModelRedirect } from './pages/ModelWorkspace';
-import ProjectAskPage from './pages/ProjectAskPage';
-import ProjectOverviewPage from './pages/ProjectOverviewPage';
-import SourcesPage from './pages/SourcesPage';
-import UserGuidePage from './pages/UserGuidePage';
-import ProjectApiKeysPage from './pages/ProjectApiKeysPage';
-import DataImportPage from './pages/DataImportPage';
-import NotificationsPage from './pages/NotificationsPage';
-import ResourceLibraryPage from './pages/ResourceLibraryPage';
-import DocumentationPage from './pages/DocumentationPage';
 import { AuthProvider, useAuth } from './auth';
 import { AdminPage, LoginPage } from './pages/AccountPages';
-import { NotFoundPage } from './ui';
+import { NotFoundPage, PageSkeleton } from './ui';
+
+// Routes load on demand so the first visit only downloads the project list.
+const TeamsPage = lazy(() => import('./pages/TeamsPage'));
+const ProjectWorkspace = lazy(() => import('./pages/ProjectWorkspace'));
+const ModelWorkspace = lazy(() => import('./pages/ModelWorkspace'));
+const ProjectAskPage = lazy(() => import('./pages/ProjectAskPage'));
+const ProjectOverviewPage = lazy(() => import('./pages/ProjectOverviewPage'));
+const SourcesPage = lazy(() => import('./pages/SourcesPage'));
+const UserGuidePage = lazy(() => import('./pages/UserGuidePage'));
+const ProjectApiKeysPage = lazy(() => import('./pages/ProjectApiKeysPage'));
+const DataImportPage = lazy(() => import('./pages/DataImportPage'));
+const NotificationsPage = lazy(() => import('./pages/NotificationsPage'));
+const ResourceLibraryPage = lazy(() => import('./pages/ResourceLibraryPage'));
+const DocumentationPage = lazy(() => import('./pages/DocumentationPage'));
 const DocumentPipelinesPage = lazy(() => import('./pages/DocumentPipelinesPage'));
 const AutomationFlowsPage = lazy(() => import('./pages/AutomationFlowsPage'));
+
+function ModelRedirect({ tab }) {
+  const { projectId } = useParams();
+  return <Navigate replace to={`/projects/${projectId}/build?tab=${tab}`} />;
+}
 
 function ProjectApiRedirect() {
   const { projectId } = useParams();
@@ -48,7 +56,7 @@ function RoutedApp() {
         <a className="skip-link" href="#main-content">跳至主要內容</a>
         <Sidebar />
 
-        <div className="app-routes" id="main-content" tabIndex="-1"><FrontendErrorBoundary resetKey={location.pathname}><Routes>
+        <div className="app-routes" id="main-content" tabIndex="-1"><FrontendErrorBoundary resetKey={location.pathname}><Suspense fallback={<PageSkeleton />}><Routes>
           <Route path="/" element={<Navigate to="/projects" replace />} />
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/teams" element={<TeamsPage />} />
@@ -58,7 +66,7 @@ function RoutedApp() {
           <Route path="/data-import" element={<DataImportPage />} />
           <Route path="/resources" element={<ResourceLibraryPage />} />
           <Route path="/notifications" element={<NotificationsPage />} />
-          <Route path="/automation" element={<Suspense fallback={<div className="loading-state">載入自動化 Flow…</div>}><AutomationFlowsPage /></Suspense>} />
+          <Route path="/automation" element={<AutomationFlowsPage />} />
           <Route path="/admin" element={<AdminPage />} />
           <Route path="/ask" element={<Navigate to="/projects" replace />} />
           <Route path="/build" element={<Navigate to="/projects" replace />} />
@@ -66,7 +74,7 @@ function RoutedApp() {
             <Route index element={<ProjectOverviewPage />} />
             <Route path="mappings" element={<ModelRedirect tab="versions" />} />
             <Route path="sources" element={<SourcesPage />} />
-            <Route path="pipelines" element={<Suspense fallback={<div className="loading-state">載入文件流程…</div>}><DocumentPipelinesPage /></Suspense>} />
+            <Route path="pipelines" element={<DocumentPipelinesPage />} />
             <Route path="identity-mappings" element={<ModelRedirect tab="identity" />} />
             <Route path="build" element={<ModelWorkspace />} />
             <Route path="graph" element={null} />
@@ -74,11 +82,11 @@ function RoutedApp() {
             <Route path="api" element={<ProjectApiRedirect />} />
           </Route>
           <Route path="*" element={<NotFoundPage />} />
-        </Routes></FrontendErrorBoundary></div>
+        </Routes></Suspense></FrontendErrorBoundary></div>
       </div>
   );
 }
 
-function App() { return <BrowserRouter><AuthProvider><RoutedApp /></AuthProvider></BrowserRouter>; }
+function App() { return <BrowserRouter><AuthProvider><RoutedApp /><FeedbackHost /></AuthProvider></BrowserRouter>; }
 
 export default App;

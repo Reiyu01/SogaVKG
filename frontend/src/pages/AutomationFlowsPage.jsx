@@ -3,6 +3,7 @@ import { addEdge, Background, Controls, Handle, MiniMap, Position, ReactFlow, us
 import '@xyflow/react/dist/style.css';
 import { request, useResource, useUnsavedChanges } from '../api';
 import { Empty, Notice, Loading } from '../ui';
+import { confirmDialog } from '../feedback';
 
 const catalog = [
   { category: '觸發條件', nodes: [
@@ -120,14 +121,14 @@ export default function AutomationFlowsPage() {
     setValidation(null);
     setDirty(true);
   }
-  function loadFlow(flow) {
-    if (dirty && !window.confirm('此 Flow 有尚未儲存的修改，確定捨棄並切換？')) return;
+  async function loadFlow(flow) {
+    if (dirty && !(await confirmDialog({ title: '捨棄尚未儲存的修改？', message: '切換到其他 Flow 後，這次的修改會遺失。', confirmLabel: '捨棄並切換', danger: true }))) return;
     setSelectedId(flow.id); setDraft(structuredClone(flow));
     setNodes((flow.definition.nodes || []).map((node) => ({ ...node, type: 'flowNode', style: undefined })));
     setEdges(flow.definition.edges || []); setActiveNodeId(''); setPanel(''); setValidation(null); setError(''); setNotice(''); setRun(null); setDirty(false);
   }
-  function createFlow() {
-    if (dirty && !window.confirm('此 Flow 有尚未儲存的修改，確定捨棄並建立新 Flow？')) return;
+  async function createFlow() {
+    if (dirty && !(await confirmDialog({ title: '捨棄尚未儲存的修改？', message: '建立新 Flow 後，這次的修改會遺失。', confirmLabel: '捨棄並建立', danger: true }))) return;
     const flowId = id();
     const flow = { id: flowId, name: '未命名 Flow', definition: { id: flowId, nodes: [], edges: [] } };
     setSelectedId(flowId); setDraft(flow); setNodes([]); setEdges([]); setActiveNodeId(''); setPanel(''); setValidation(null); setNotice('空白 Flow 已建立。右鍵畫布或按「新增節點」開始設計。'); setError(''); setRun(null); setDirty(true);
@@ -173,7 +174,7 @@ export default function AutomationFlowsPage() {
   async function runFlow() {
     if (!draft || !selectedId || dirty || busy) return;
     const externalActions = nodes.filter((node) => ['gmail_send', 'google_calendar_event', 'webhook_action'].includes(node.data.nodeType));
-    if (externalActions.length && !window.confirm('此 Flow 含外部動作。按「確定」後會實際寄送郵件、建立日曆事件或呼叫 Webhook。要繼續嗎？')) return;
+    if (externalActions.length && !(await confirmDialog({ title: '這個 Flow 會執行外部動作', message: '繼續後會實際寄送郵件、建立日曆事件或呼叫 Webhook。', confirmLabel: '執行 Flow', danger: true }))) return;
     setBusy(true); setError(''); setNotice(''); setRun(null);
     try {
       const result = await request(`/builder/projects/${encodeURIComponent(projectId)}/automation-flows/${encodeURIComponent(selectedId)}/run`, { method: 'POST', body: JSON.stringify({ input: {} }) });
@@ -204,7 +205,7 @@ export default function AutomationFlowsPage() {
   async function toggleFlowEnabled() {
     const saved = flows.find((flow) => flow.id === selectedId);
     if (!saved || dirty || busy) return;
-    if (!saved.enabled && saved.definition.nodes.some((node) => ['gmail_send', 'google_calendar_event', 'webhook_action'].includes(node.data.nodeType)) && !window.confirm('啟用後，排程或資料異動可能自動寄送郵件、建立日曆事件或呼叫 Webhook。確定啟用？')) return;
+    if (!saved.enabled && saved.definition.nodes.some((node) => ['gmail_send', 'google_calendar_event', 'webhook_action'].includes(node.data.nodeType)) && !(await confirmDialog({ title: '啟用這個 Flow？', message: '啟用後，排程或資料異動可能會自動寄送郵件、建立日曆事件或呼叫 Webhook。', confirmLabel: '啟用 Flow' }))) return;
     setBusy(true); setError('');
     try {
       await request(`/builder/projects/${encodeURIComponent(projectId)}/automation-flows/${encodeURIComponent(selectedId)}/enabled`, { method: 'POST', body: JSON.stringify({ enabled: !saved.enabled }) });
@@ -235,7 +236,7 @@ export default function AutomationFlowsPage() {
 
   return <main className="automation-shell">
     <header className="automation-header">
-      <div className="automation-project-select"><span className="eyebrow">自動化 FLOW</span><select aria-label="選擇專案" value={projectId} onChange={(event) => { if (dirty && !window.confirm('此 Flow 有尚未儲存的修改，確定切換專案？')) return; setProjectId(event.target.value); setSelectedId(''); setDraft(null); setNodes([]); setEdges([]); setPanel(''); setDirty(false); }}><option value="">選擇專案</option>{selectedProjectOptions.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></div>
+      <div className="automation-project-select"><span className="eyebrow">自動化 FLOW</span><select aria-label="選擇專案" value={projectId} onChange={async (event) => { const nextProject = event.target.value; if (dirty && !(await confirmDialog({ title: '捨棄尚未儲存的修改？', message: '切換專案後，這個 Flow 的修改會遺失。', confirmLabel: '捨棄並切換', danger: true }))) return; setProjectId(nextProject); setSelectedId(''); setDraft(null); setNodes([]); setEdges([]); setPanel(''); setDirty(false); }}><option value="">選擇專案</option>{selectedProjectOptions.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></div>
       <div className="automation-heading"><strong>{currentProject?.name || '選擇專案'}</strong>{draft && <input aria-label="Flow 名稱" value={draft.name} onChange={(event) => { setDraft({ ...draft, name: event.target.value }); setDirty(true); }} />}</div>
       <div className="actions"><span className="automation-google-state">{googleResource.data?.connected ? `Google · ${googleResource.data.email}` : 'Google 未連結'}</span><button onClick={() => setPanel(panel === 'google' ? '' : 'google')} disabled={!projectId}>{googleResource.data?.connected ? 'Google 設定' : '連接 Google'}</button><button onClick={() => { if (!draft) createFlow(); setPanel('catalog'); setAddPosition(null); }} disabled={!projectId}>＋ 新增節點</button><button onClick={validate} disabled={!draft || busy}>驗證</button><button onClick={runFlow} disabled={!selectedId || dirty || busy}>{busy ? '執行中…' : '執行'}</button>{flows.some((flow) => flow.id === selectedId && flow.enabled) && nodes.some((node) => node.data.nodeType === 'webhook_trigger') && <button onClick={revealWebhookToken}>Webhook 設定</button>}{flows.some((flow) => flow.id === selectedId && nodes.some((node) => ['schedule_trigger', 'webhook_trigger', 'data_change_trigger'].includes(node.data.nodeType))) && <button disabled={dirty || busy} onClick={toggleFlowEnabled}>{flows.find((flow) => flow.id === selectedId)?.enabled ? '停用' : '啟用'}</button>}<button className="primary" onClick={save} disabled={!draft || busy}>儲存</button></div>
     </header>
