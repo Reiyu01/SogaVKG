@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom';
 import { apiUrl } from '../config';
 import { authenticatedFetch, formatApiError, invalidateProjectView, useUnsavedChanges } from '../api';
 import { Notice } from '../ui';
+import { confirmDialog } from '../feedback';
 
 const inputStyle = { display: 'block', boxSizing: 'border-box', width: '100%', marginTop: 6, padding: '9px 10px', border: '1px solid #d0d5dd', borderRadius: 7, background: '#fff' };
 const primaryButton = { border: 0, borderRadius: 7, padding: '9px 14px', background: 'var(--accent)', color: '#fff', cursor: 'pointer' };
@@ -109,7 +110,7 @@ export default function IdentityMappingsPage() {
   };
 
   const remove = async (alignment) => {
-    if (!window.confirm(`移除 ${alignment.source_entity} 與 ${alignment.target_entity} 的 Identity Mapping？`)) return;
+    if (!(await confirmDialog({ title: '移除這組概念對齊？', message: `${alignment.source_entity} 與 ${alignment.target_entity} 之後不會再被視為同一個概念。原始資料不會變更。`, confirmLabel: '移除', danger: true }))) return;
     setError('');
     try {
       const response = await authenticatedFetch(apiUrl(`/builder/entity-alignments/${encodeURIComponent(alignment.id)}?project_id=${encodeURIComponent(projectId)}`), { method: 'DELETE' });

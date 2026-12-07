@@ -1,8 +1,9 @@
 import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Badge, Empty, Loading, MoreMenu, Notice, PageHeader } from '../ui';
+import { Badge, Empty, Loading, MoreMenu, Notice, PageHeader, ToastNotice } from '../ui';
 import { invalidateProjectView, request, useProjectList, useResource, useUnsavedChanges } from '../api';
 import { ProjectListPagination, ProjectListSearch } from './ProjectListPagination';
+import { confirmDialog } from '../feedback';
 
 const fields = {
   sqlite: [['path', '資料庫檔案路徑', 'text']],
@@ -63,7 +64,7 @@ export default function SourcesPage() {
     });
   }
   return <div className="page"><PageHeader title="資料來源" description="管理專案可用的資料來源。系統上傳檔保存在平台暫存區，外部來源則由平台唯讀連線。" actions={<Link className="button primary" to={`/projects/${projectId}/build?tab=configure`}>新增來源與模型</Link>} />
-    <Notice error={error || sources.error || usage.error} onRetry={sources.error ? sources.reload : usage.error ? usage.reload : undefined} /><Notice>{notice}</Notice>
+    <Notice error={error || sources.error || usage.error} onRetry={sources.error ? sources.reload : usage.error ? usage.reload : undefined} /><ToastNotice message={notice} />
     <ProjectListSearch list={sources} label="搜尋資料來源名稱" />
     {sources.loading && !sources.data ? <Loading /> : items.length ? <div className="card-grid">{items.map((source) => <article className="card source-profile-card" key={source.id}>
       <div className="row-between"><Badge>{source.source_type === 'uploaded_file' ? '系統上傳檔' : source.source_type === 'prepared_dataset' ? '整理資料集' : source.source_type === 'http_json' ? 'HTTP JSON API' : source.source_type === 'google_sheets' ? 'Google 試算表' : source.source_type === 'postgresql' ? 'PostgreSQL 資料庫' : source.source_type === 'sqlite' ? 'SQLite 資料庫' : source.source_type}</Badge><Badge tone={source.active ? 'good' : ''}>{source.active ? '已啟用' : '已停用'}</Badge></div><h3 style={{ marginTop: 16 }}>{source.name}</h3>
@@ -76,13 +77,13 @@ export default function SourcesPage() {
         <button disabled={!!busy} onClick={() => action(source.id, () => test(source))}>{busy === source.id ? '處理中…' : '檢查連線'}</button>
         {!source.active && <button disabled={!!busy} onClick={() => action(source.id, () => mutate(`/builder/sources/${source.id}/active?active=true`, { method: 'POST' }, '來源已啟用。'))}>啟用</button>}
         <MoreMenu label={`資料來源「${source.name}」更多操作`} items={[
-          source.active && { label: '停用來源', disabled: !!busy, onSelect: () => {
-            if (!window.confirm(`停用「${source.name}」會使使用此來源的圖譜與查詢無法讀取。確定停用？`)) return;
+          source.active && { label: '停用來源', disabled: !!busy, onSelect: async () => {
+            if (!(await confirmDialog({ title: `停用「${source.name}」？`, message: '停用後，使用這個來源的圖譜與 AI 查詢會暫時無法讀取資料。之後可以再啟用。', confirmLabel: '停用來源', danger: true }))) return;
             action(source.id, () => mutate(`/builder/sources/${source.id}/active?active=false`, { method: 'POST' }, '來源已停用。'));
           } },
-          { label: '移除來源', danger: true, disabled: !!busy || !usage.data, onSelect: () => {
+          { label: '移除來源', danger: true, disabled: !!busy || !usage.data, onSelect: async () => {
             const entities = usedBy(source.id);
-            if (!window.confirm(`移除「${source.name}」？將一併移除綁定此來源的 ${entities.length} 個資料類型 Mapping 及其相關關係／概念對齊。原始資料不會刪除。`)) return;
+            if (!(await confirmDialog({ title: `移除「${source.name}」？`, message: `會一併移除使用這個來源的 ${entities.length} 個資料類型設定，以及相關的關係與概念對齊。原始資料不會刪除。`, confirmLabel: '移除來源', danger: true }))) return;
             action(source.id, () => mutate(`/builder/sources/${source.id}`, { method: 'DELETE' }, `來源已移除，並清理 ${entities.length} 個資料類型 Mapping；原始資料未刪除。`));
           } },
         ]} />

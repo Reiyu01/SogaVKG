@@ -3,9 +3,10 @@ import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom';
 import BuildPage from './BuildPage';
 import IdentityMappingsPage from './IdentityMappingsPage';
 import MappingVersionsPage from './MappingVersionsPage';
-import { Badge, Empty, Loading, MoreMenu, Notice } from '../ui';
+import { Badge, Empty, Loading, MoreMenu, Notice, ToastNotice } from '../ui';
 import { invalidateProjectView, request, useProjectList, useResource, useUnsavedChanges } from '../api';
 import { ProjectListPagination, ProjectListSearch } from './ProjectListPagination';
+import { confirmDialog } from '../feedback';
 
 export function ModelRedirect({ tab }) {
   const { projectId } = useParams();
@@ -96,7 +97,7 @@ export default function ModelWorkspace() {
       <nav className="sub-tabs" aria-label="資料模型功能">{tabs.map(([value, label]) => <Link key={value} className={tab === value ? 'active' : ''} aria-current={tab === value ? 'page' : undefined} to={`?tab=${value}`}>{label}</Link>)}</nav>
       <Link className="button primary" to="?tab=configure">＋ 新增／連接資料</Link>
     </div>}
-    <Notice error={error || resource.error || sources.error || relationError} onRetry={resource.error || sources.error || relationError ? () => { resource.reload(); sources.reload(); relationOptions.reload(); sourceDetail.reload(); targetDetail.reload(); } : undefined} /><Notice>{notice}</Notice>
+    <Notice error={error || resource.error || sources.error || relationError} onRetry={resource.error || sources.error || relationError ? () => { resource.reload(); sources.reload(); relationOptions.reload(); sourceDetail.reload(); targetDetail.reload(); } : undefined} /><ToastNotice message={notice} />
     {tab === 'entities' && <ProjectListSearch list={entityPage} label="搜尋資料類型或資料表" />}
     {tab === 'relations' && <ProjectListSearch list={relationModel} label="搜尋關係來源資料類型" />}
     {tab === 'configure' ? <BuildPage key={projectId} projectId={projectId} initialSourceId={params.get('source_id')} /> : tab === 'identity' ? <IdentityMappingsPage /> : tab === 'versions' ? <MappingVersionsPage /> : (resource.loading && !resource.data) || (sources.loading && !sources.data) ? <Loading /> : <>
@@ -107,8 +108,8 @@ export default function ModelWorkspace() {
           {mapping.description && <p className="muted">{mapping.description}</p>}
           <p className="muted">圖譜實例名稱：{mapping.display_property || (mapping.properties?.name ? 'name（自動）' : mapping.properties?.title ? 'title（自動）' : mapping.properties?.label ? 'label（自動）' : '主鍵（預設）')}</p>
           <div className="actions">{Object.keys(mapping.properties || {}).slice(0, 6).map((field) => <Badge key={field}>{field}</Badge>)}</div>
-          <div className="actions data-model-entity-actions"><button disabled={busy} onClick={() => { setEditingBaseline(JSON.stringify(mapping)); setEditing(structuredClone(mapping)); }}>編輯欄位設定</button><Link className="button ghost" to="?tab=relations">管理關係</Link><MoreMenu label={`資料類型「${mapping.label || mapping.entity}」更多操作`} items={[{ label: '移除資料類型', danger: true, disabled: busy, onSelect: () => {
-            if (!window.confirm(`移除資料類型「${mapping.label || mapping.entity}」？系統會移除其 Mapping、相關關係與概念對齊；原始來源資料不會刪除。`)) return;
+          <div className="actions data-model-entity-actions"><button disabled={busy} onClick={() => { setEditingBaseline(JSON.stringify(mapping)); setEditing(structuredClone(mapping)); }}>編輯欄位設定</button><Link className="button ghost" to="?tab=relations">管理關係</Link><MoreMenu label={`資料類型「${mapping.label || mapping.entity}」更多操作`} items={[{ label: '移除資料類型', danger: true, disabled: busy, onSelect: async () => {
+            if (!(await confirmDialog({ title: `移除資料類型「${mapping.label || mapping.entity}」？`, message: '它的欄位設定、相關關係與概念對齊都會一併移除。原始來源資料不會刪除。', confirmLabel: '移除資料類型', danger: true }))) return;
             perform(async () => {
               await request(`/builder/mapping/${encodeURIComponent(mapping.entity)}?project_id=${encodeURIComponent(projectId)}`, { method: 'DELETE' });
               invalidateProjectView(projectId, { clearDraft: true }); resource.reload(); setValidation(null);
@@ -132,7 +133,7 @@ export default function ModelWorkspace() {
         <div className="card row-between"><div><h3>資料關聯</h3><p className="muted">透過連結欄位建立資料間的關係，提供圖譜展開與 AI 跨來源查詢。</p><Link to="?tab=identity">兩個來源描述同一概念？改用概念對齊 →</Link></div><button className="primary" disabled={options.length < 1 || busy} onClick={() => editRelation({ source: options[0]?.entity || '', name: '', label: '', target: '', foreignKey: '', targetKey: '', display: '' })}>新增資料關聯</button></div>
         {relations.length ? <div className="card table-scroll" style={{ marginTop: 18 }}><table><thead><tr><th>來源</th><th>關係</th><th>目標</th><th>連結欄位</th><th>操作</th></tr></thead><tbody>{relations.map(({ mapping, name, definition }) => <tr key={`${mapping.entity}:${name}`}>
           <td>{mapping.label || mapping.entity}<div><small>{sourceName(mapping)}</small></div></td><td>{definition.label || name}</td><td>{definition.target?.entity}</td><td>{definition.ingestion?.foreign_key} → {definition.ingestion?.target_key || '目標主鍵'}</td>
-          <td><div className="actions"><button disabled={busy} onClick={() => editRelation({ originalName: name, source: mapping.entity, name, label: definition.label || name, target: definition.target?.entity, foreignKey: definition.ingestion?.foreign_key, targetKey: definition.ingestion?.target_key || options.find((m) => m.entity === definition.target?.entity)?.ingestion?.primary_key, display: definition.display?.property || '' })}>編輯</button><button className="danger" disabled={busy} onClick={() => { if (window.confirm(`移除 ${mapping.entity} 的「${definition.label || name}」關係？原始資料不會刪除。`)) perform(async () => { const next = structuredClone(mapping); delete next.relations[name]; await saveMapping(next); }); }}>移除</button></div></td>
+          <td><div className="actions"><button disabled={busy} onClick={() => editRelation({ originalName: name, source: mapping.entity, name, label: definition.label || name, target: definition.target?.entity, foreignKey: definition.ingestion?.foreign_key, targetKey: definition.ingestion?.target_key || options.find((m) => m.entity === definition.target?.entity)?.ingestion?.primary_key, display: definition.display?.property || '' })}>編輯</button><button className="danger" disabled={busy} onClick={async () => { if (await confirmDialog({ title: `移除「${definition.label || name}」關係？`, message: `${mapping.entity} 與其他資料之間的這條關係會被移除。原始資料不會刪除。`, confirmLabel: '移除關係', danger: true })) perform(async () => { const next = structuredClone(mapping); delete next.relations[name]; await saveMapping(next); }); }}>移除</button></div></td>
         </tr>)}</tbody></table></div> : <Empty title={relationState}>選擇來源與目標資料類型，指定對應的連結欄位。</Empty>}
         <ProjectListPagination list={relationModel} />
         {relation && <section className="card" style={{ marginTop: 20 }}><h3>{relation.originalName ? '編輯' : '新增'}資料關聯</h3><form onSubmit={(event) => { event.preventDefault(); perform(async () => {

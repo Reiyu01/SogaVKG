@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Empty, Loading, Notice, PageHeader } from '../ui';
+import { Empty, Loading, Notice, PageHeader, SearchField } from '../ui';
 import { useResource } from '../api';
 
 function CubeIcon() {
@@ -49,7 +49,7 @@ export default function ResourceLibraryPage() {
   return <main className="page resource-catalog-page">
     <PageHeader title="資源庫" description="依資源區或專案瀏覽可存取的資料物件。" />
     {(resources.loading || projects.loading) ? <Loading text="載入物件目錄…" /> : resources.error ? <Notice error={resources.error} onRetry={resources.reload} /> : <>
-      <label className="resource-catalog-search"><span>搜尋物件</span><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="輸入物件名稱、Entity 或來源資料表" /></label>
+      <SearchField className="resource-catalog-search" label="搜尋物件" placeholder="搜尋物件名稱、Entity 或來源資料表" value={search} onChange={setSearch} />
       {groups.length ? <div className="resource-catalog-groups">
         {groups.map((group) => {
           const collapsed = Boolean(collapsedGroups[group.key]);

@@ -18,6 +18,8 @@
 | 圖譜 | `LazyProjectedGraph({ projectId })` 透過 React Flow 呈現概念與實例，支援分批載入、搜尋、資料表、記錄編輯及 PNG 匯出。`GraphSourceLegend({ metadata })` 以來源名稱與顏色呈現分頁圖例。 `[LazyProjectedGraph.jsx:LazyProjectedGraph]` `[GraphSourceLegend.jsx:GraphSourceLegend]` |
 | 模型摘要 | `suggestedQuestions(mappings)` 根據模型的欄位與關聯產生提問。`modelDiff(current, target)` 依 Entity 比較版本。 `[modelInsights.js:suggestedQuestions]` `[modelInsights.js:modelDiff]` |
 | 共用狀態元件 | `PageHeader`、`Notice`、`Loading`、`Empty`、`Badge`、`MoreMenu` 與 `NotFoundPage` 提供頁首、錯誤或重試、載入、空內容、狀態標籤、次要／危險操作選單與 404 顯示。`PageHeader` 在 `WorkspaceContext` 為真（專案工作區內）時只顯示一列說明與操作按鈕，標題改為螢幕閱讀器專用。 `[ui.jsx:PageHeader]` `[ui.jsx:MoreMenu]` `[workspaceContext.js:WorkspaceContext]` `[ui.jsx:Notice]` `[ui.jsx:Loading]` `[ui.jsx:Empty]` `[ui.jsx:Badge]` `[ui.jsx:NotFoundPage]` |
+| 回饋與搜尋 | `confirmDialog({ title, message, confirmLabel, danger })` 回傳 Promise，以系統樣式的確認對話框取代 `window.confirm`；`toast(message, tone)` 在右下角顯示會自動消失的提示。兩者由 `App` 掛載的 `FeedbackHost` 呈現。`ToastNotice` 在訊息變更時轉成 toast。`SearchField` 是全站共用的搜尋框，`ProjectListSearch` 以它在停止輸入 350ms 後送出伺服器搜尋。未儲存變更的離頁確認仍使用 `window.confirm`，因為連結攔截需要同步結果。 `[feedback.js:confirmDialog]` `[feedback.js:toast]` `[FeedbackHost.jsx:FeedbackHost]` `[ui.jsx:ToastNotice]` `[ui.jsx:SearchField]` `[pages/ProjectListPagination.jsx:ProjectListSearch]` |
+| 字型 | `main.jsx` 匯入 `@fontsource-variable/noto-sans-tc`，依 unicode-range 分段載入，各平台顯示一致。 `[main.jsx:createRoot]` |
 
 - [頁面與工作區](./pages/README.md)負責操作流程與後端資源。 `[App.jsx:RoutedApp]`
 - [Markdown 元件](./ui/README.md)渲染 AI 查詢文字。 `[pages/AskPage.jsx:Answer]`

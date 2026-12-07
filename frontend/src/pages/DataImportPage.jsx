@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Loading, Notice, PageHeader } from '../ui';
 import { request, useResource } from '../api';
+import { confirmDialog } from '../feedback';
 
 const display = (value) => value == null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value);
 const sqlIdentifier = (value) => `"${String(value || '').replaceAll('"', '""')}"`;
@@ -261,7 +262,7 @@ export default function DataImportPage() {
         return;
       }
       if (result.status === 'mapping_conflicts') {
-        if (!window.confirm(`專案已有同名資料類型：${result.conflicts.join('、')}。是否以資源庫中的 Mapping 覆蓋？`)) return;
+        if (!(await confirmDialog({ title: '要覆蓋同名的資料類型嗎？', message: `專案裡已經有：${result.conflicts.join('、')}。覆蓋後會改用資源庫中的設定。`, confirmLabel: '覆蓋', danger: true }))) return;
         await request(`/resource-library/${encodeURIComponent(selectedResource.id)}/apply/${encodeURIComponent(projectId)}?replace_existing=true`, { method: 'POST' });
       }
       setVerificationMessage(`已將「${selectedResource.name}」的 Mapping 套用到專案。`);
@@ -407,7 +408,7 @@ export default function DataImportPage() {
   }
 
   async function deleteUpload(item) {
-    if (!window.confirm(`刪除暫存檔「${item.name}」第 ${item.revision || 1} 版？這會刪除系統保存的原始檔。`)) return;
+    if (!(await confirmDialog({ title: `刪除「${item.name}」第 ${item.revision || 1} 版？`, message: '系統保存的原始檔會一併刪除，無法復原。', confirmLabel: '刪除檔案', danger: true }))) return;
     setBusy(true); setError('');
     try {
       await request(workspaceMode ? `/resource-library/imports/${encodeURIComponent(item.id)}` : `/builder/projects/${encodeURIComponent(projectId)}/imports/${encodeURIComponent(item.id)}`, { method: 'DELETE' });

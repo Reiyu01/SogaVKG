@@ -1,6 +1,7 @@
 import { useContext, useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { WorkspaceContext } from './workspaceContext';
+import { toast } from './feedback';
 
 export function PageHeader({ eyebrow, title, description, actions }) {
   const inWorkspace = useContext(WorkspaceContext);
@@ -51,5 +52,20 @@ export function MoreMenu({ label, items }) {
   return <div className="more-menu" ref={root}>
     <button type="button" className="icon-button" aria-label={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined} onClick={() => setOpen((value) => !value)}><span aria-hidden="true">⋯</span></button>
     {open && <div className="more-menu-list" role="menu" id={menuId}>{items.filter(Boolean).map((item) => <button key={item.label} type="button" role="menuitem" className={item.danger ? 'danger' : ''} disabled={item.disabled} onClick={() => { setOpen(false); item.onSelect(); }}>{item.label}</button>)}</div>}
+  </div>;
+}
+
+// Shows a success message as a corner toast whenever it changes, instead of an inline banner.
+export function ToastNotice({ message, tone = 'success' }) {
+  useEffect(() => { if (message) toast(message, tone); }, [message, tone]);
+  return null;
+}
+
+// One search box style for the whole app: magnifier icon, filters as you type, clear button.
+export function SearchField({ value, onChange, label, placeholder, className = '', onSubmit }) {
+  return <div className={`search-field ${className}`} role="search">
+    <svg className="search-field-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="9" cy="9" r="5.5" /><path d="m13.2 13.2 3.3 3.3" strokeLinecap="round" /></svg>
+    <input type="search" aria-label={label} placeholder={placeholder || label} value={value} maxLength={200} onChange={(event) => onChange(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); onSubmit?.(value); } if (event.key === 'Escape' && value) { event.preventDefault(); onChange(''); } }} />
+    {value && <button type="button" className="search-field-clear" aria-label="清除搜尋" onClick={() => onChange('')}>×</button>}
   </div>;
 }

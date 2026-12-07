@@ -2,309 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiUrl } from '../config';
 import { authenticatedFetch, formatApiError, invalidateProjectView } from '../api';
+import { confirmDialog } from '../feedback';
 
-function toPascalCase(value) {
-  return value
-    .replace(/[_\-\s]+(.)?/g, (_, chr) =>
-      chr ? chr.toUpperCase() : ''
-    )
-    .replace(/^(.)/, (chr) =>
-      chr.toUpperCase()
-    );
-}
-
-function mapColumnType(type = '') {
-  const value = type.toUpperCase();
-
-  if (
-    value.includes('INT') ||
-    value.includes('REAL') ||
-    value.includes('NUM') ||
-    value.includes('DECIMAL') ||
-    value.includes('FLOAT') ||
-    value.includes('DOUBLE')
-  ) {
-    return 'number';
-  }
-
-  if (
-    value.includes('BOOL')
-  ) {
-    return 'boolean';
-  }
-
-  return 'string';
-}
-
-function mappingKey(entity) {
-  return `${entity.sourceId || 'adhoc'}::${entity.sourceTable}`;
-}
-
-function applyEntityTemplate(sourceEntity, definition, allTemplateRelations = [], availableEntities = []) {
-  if (!definition) return sourceEntity;
-  const columnByLowerName = new Map(sourceEntity.properties.map((property) => [property.column.toLowerCase(), property.column]));
-  const propertyByColumn = new Map();
-  Object.entries(definition.properties || {}).forEach(([propertyName, propertyDefinition]) => {
-    const column = (propertyDefinition.columns || []).map((candidate) => columnByLowerName.get(candidate.toLowerCase())).find(Boolean);
-    if (column) propertyByColumn.set(column, { propertyName, type: propertyDefinition.type });
-  });
-  const usedNames = new Set();
-  const properties = sourceEntity.properties.map((property) => {
-    const match = propertyByColumn.get(property.column);
-    const name = match?.propertyName || property.property;
-    if (usedNames.has(name)) return property;
-    usedNames.add(name);
-    return { ...property, property: name, type: match?.type || property.type };
-  });
-  const primaryKey = (definition.primary_key_candidates || []).map((candidate) => columnByLowerName.get(candidate.toLowerCase())).find(Boolean) || sourceEntity.primaryKey;
-  const columnFor = (entity, propertyName) => {
-    const property = entity.properties?.find?.((item) => item.property === propertyName);
-    if (property) return property.column;
-    return entity.properties?.[propertyName]?.column;
-  };
-  const templateRelations = allTemplateRelations.filter((relation) => relation.source_entity === definition.entity);
-  const suggestedRelations = templateRelations.flatMap((relation) => {
-    const target = availableEntities.find((item) => item.entity === relation.target_entity);
-    const foreignKey = columnFor({ ...sourceEntity, properties }, relation.source_property);
-    const targetKey = target && columnFor(target, relation.target_property);
-    if (!foreignKey || !targetKey) return [];
-    return [{ name: relation.relation_name, label: relation.relation_name, relationshipType: relation.relation_name.toUpperCase(), foreignKey, targetEntity: relation.target_entity, targetKey, displayProperty: relation.display_property || relation.target_property }];
-  });
-  const existingRelations = sourceEntity.relations || [];
-  const relations = existingRelations.map((relation) => {
-    const equivalent = suggestedRelations.find((suggestion) => suggestion.foreignKey === relation.foreignKey && suggestion.targetEntity === relation.targetEntity && suggestion.targetKey === relation.targetKey);
-    return equivalent ? { ...relation, ...equivalent } : relation;
-  });
-  suggestedRelations.forEach((suggestion) => {
-    if (!relations.some((relation) => relation.name === suggestion.name || (relation.foreignKey === suggestion.foreignKey && relation.targetEntity === suggestion.targetEntity && relation.targetKey === suggestion.targetKey))) relations.push(suggestion);
-  });
-  return { ...sourceEntity, entity: definition.entity, label: definition.label, nodeLabel: definition.entity, primaryKey, properties, relations };
-}
-
-function applyMappingTemplate(sourceEntities, template, availableEntities = []) {
-  if (!template) return sourceEntities;
-  const templateEntities = template.entities || [];
-  const mapped = sourceEntities.map((sourceEntity) => {
-    const tableName = sourceEntity.sourceTable.toLowerCase();
-    const definition = templateEntities.find((candidate) => (candidate.table_candidates || []).some((name) => name.toLowerCase() === tableName));
-    return definition ? applyEntityTemplate(sourceEntity, definition) : sourceEntity;
-  });
-  return mapped.map((sourceEntity) => {
-    const definition = templateEntities.find((candidate) => candidate.entity === sourceEntity.entity);
-    return definition ? applyEntityTemplate(sourceEntity, definition, template.relations, [...mapped, ...availableEntities]) : sourceEntity;
-  });
-}
-
-const steps = [
-  '選擇資料來源',
-  '選擇要使用的資料',
-  '命名資料類型與欄位',
-  '確認資料關係',
-  '檢查模型',
-  '發布並探索',
-];
-
-function readBuildDraft(projectId) {
-  if (!projectId || typeof window === 'undefined') return null;
-  try {
-    const raw = window.sessionStorage.getItem(`sogavkg:builder-draft:${projectId}`);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-function restoredSelectionKeys(draft) {
-  const selected = draft?.selectedTables || [];
-  return selected.map((key) => {
-    if (String(key).includes('::')) return key;
-    const entity = (draft?.entities || []).find((item) => item.sourceTable === key);
-    return entity ? mappingKey(entity) : key;
-  });
-}
-
-
-
-function Card({ title, children }) {
-  return (
-    <div
-      style={{
-        background: '#fff',
-        border: '1px solid #e5e7eb',
-        borderRadius: 12,
-        padding: 20,
-        marginBottom: 18,
-      }}
-    >
-      <h3 style={{ margin: '0 0 16px', fontSize: 16 }}>{title}</h3>
-      {children}
-    </div>
-  );
-}
-
-function HelpTip({ children }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <span
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={() => setOpen(false)}
-      style={{ position: 'relative', display: 'inline-flex', marginLeft: 5, verticalAlign: 'middle' }}
-    >
-      <span aria-label="說明" style={{ width: 15, height: 15, borderRadius: '50%', background: 'var(--muted)', color: '#fff', fontSize: 11, lineHeight: '15px', textAlign: 'center', cursor: 'help' }}>?</span>
-      {open && <span role="tooltip" style={{ position: 'absolute', zIndex: 5, top: 21, left: -8, width: 230, padding: '9px 10px', borderRadius: 7, background: '#1f2937', color: '#fff', fontSize: 12, fontWeight: 400, lineHeight: 1.45, boxShadow: '0 4px 12px rgba(0,0,0,.2)' }}>{children}</span>}
-    </span>
-  );
-}
-
-function Input({ label, help, value, onChange, disabled = false, containerStyle, type = 'text' }) {
-  return (
-    <label style={{ display: 'block', marginBottom: 14, ...containerStyle }}>
-      <div style={{ fontSize: 13, color: '#555', marginBottom: 6 }}>
-        {label}{help && <HelpTip>{help}</HelpTip>}
-      </div>
-
-      <input
-        type={type}
-        value={value}
-        disabled={disabled}
-        onChange={(e) => onChange?.(e.target.value)}
-        style={{
-          width: '100%',
-          boxSizing: 'border-box',
-          padding: '9px 11px',
-          border: '1px solid #d8d8d8',
-          borderRadius: 7,
-          background: disabled ? '#f7f7f7' : '#fff',
-        }}
-      />
-    </label>
-  );
-}
-
-function BuildStatusOverview({ buildSources, schema, schemaError, schemaLoading, sourceId, sourceType, sourcePath, googleSheetsConfig, postgresConfig, httpJsonConfig, knowledgeName, sources, selectedTables, entities, validation }) {
-  let overviewSources = buildSources.length
-    ? buildSources
-    : schema
-      ? [{
-          id: sourceId || 'adhoc',
-          name: sources.find((item) => item.id === sourceId)?.name || sourcePath.split('/').pop() || knowledgeName,
-          type: sourceType,
-          status: 'ready',
-          schema,
-        }]
-      : [];
-  const activeSource = sources.find((item) => item.id === sourceId);
-  if (activeSource && !overviewSources.some((item) => item.id === sourceId)) {
-    overviewSources = [...overviewSources, {
-      id: activeSource.id,
-      name: activeSource.name,
-      type: activeSource.source_type,
-      status: schemaError ? 'error' : 'pending',
-      error: schemaError || '',
-      schema: null,
-    }];
-  }
-  if (schemaLoading && sourceId && overviewSources.some((item) => item.id === sourceId)) {
-    overviewSources = overviewSources.map((item) => item.id === sourceId ? { ...item, status: 'loading' } : item);
-  }
-  if (!sourceId && (schemaError || schemaLoading)) {
-    overviewSources = [...overviewSources, {
-      id: `draft-${sourceType}`,
-      name: sourceType === 'http_json' ? httpJsonConfig.name || httpJsonConfig.base_url || knowledgeName : sourceType === 'google_sheets' ? googleSheetsConfig.spreadsheet_id || knowledgeName : sourceType === 'postgresql' ? postgresConfig.database || knowledgeName : sourcePath.split('/').pop() || knowledgeName,
-      type: sourceType,
-      status: schemaLoading ? 'loading' : 'error',
-      error: schemaError || '',
-      schema: null,
-    }];
-  }
-  const tables = overviewSources.flatMap((source) => (source.schema?.tables || []).map((table) => ({
-    ...table,
-    sourceId: source.id,
-    sourceName: source.name,
-    sourceStatus: source.status,
-  })));
-  const selectedCount = tables.filter((table) => selectedTables.includes(mappingKey({ sourceId: table.sourceId, sourceTable: table.name }))).length;
-  const entityKeys = new Set(entities.map(mappingKey));
-  const mappedCount = tables.filter((table) => {
-    const key = mappingKey({ sourceId: table.sourceId, sourceTable: table.name });
-    return selectedTables.includes(key) && entityKeys.has(key);
-  }).length;
-  const connectedCount = overviewSources.filter((source) => source.status === 'ready').length;
-  const failedCount = overviewSources.filter((source) => source.status === 'error').length;
-  const pendingCount = overviewSources.filter((source) => source.status === 'pending').length;
-  const loadingCount = overviewSources.filter((source) => source.status === 'loading').length;
-  const sourceTypeLabel = (type) => ({
-    postgresql: 'PostgreSQL 資料庫',
-    google_sheets: 'Google 試算表',
-    http_json: 'HTTP JSON API',
-    sqlite: 'SQLite 資料庫',
-    uploaded_file: '上傳檔案',
-    prepared_dataset: '整理資料集',
-  }[type] || type || '資料來源');
-
-  if (!overviewSources.length) return null;
-
-  const metricStyle = { minWidth: 120, padding: '8px 12px', borderRadius: 8, background: 'var(--surface-subtle, #f8fafc)' };
-  const statusStyle = (tone) => ({
-    display: 'inline-flex',
-    alignItems: 'center',
-    borderRadius: 6,
-    padding: '2px 8px',
-    color: tone === 'danger' ? 'var(--danger, var(--danger))' : tone === 'success' ? 'var(--success, #16734a)' : 'var(--muted, #617389)',
-    background: tone === 'danger' ? '#fef3f2' : tone === 'success' ? '#ecfdf3' : '#f2f4f7',
-    fontSize: 12,
-    fontWeight: 600,
-  });
-
-  return (
-    <section aria-label="本次資料來源與表格狀態" aria-live="polite" style={{ marginBottom: 18, padding: 14, border: '1px solid var(--border, #e0e7ef)', borderRadius: 12, background: 'var(--surface, #fff)' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12, flexWrap: 'wrap', marginBottom: 10 }}>
-        <strong>本次資料狀態</strong>
-        {failedCount > 0 && <span style={{ color: 'var(--danger, var(--danger))', fontSize: 13 }}>{failedCount} 個來源需要處理</span>}
-      </div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 }}>
-        <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>來源狀態</div><strong>{connectedCount}/{overviewSources.length} 可用</strong>{loadingCount > 0 && <small style={{ display: 'block', color: 'var(--muted, #617389)' }}>{loadingCount} 個讀取中</small>}{pendingCount > 0 && <small style={{ display: 'block', color: 'var(--muted, #617389)' }}>{pendingCount} 個待檢查</small>}</div>
-        <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>已選取資料表</div><strong>{selectedCount}/{tables.length}</strong></div>
-        <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>Mapping 草稿</div><strong>{mappedCount}/{selectedCount}</strong></div>
-        <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>模型驗證</div><strong style={{ color: validation ? (validation.valid ? 'var(--success, #16734a)' : 'var(--danger, var(--danger))') : 'inherit' }}>{validation ? (validation.valid ? '通過' : `需修正 · ${validation.errors?.length || 0} 項`) : '尚未檢查'}</strong></div>
-      </div>
-      <details style={{ marginTop: 10 }}>
-        <summary style={{ cursor: 'pointer', color: 'var(--accent, #1769aa)', fontSize: 13, fontWeight: 600 }}>查看來源與資料表明細</summary>
-        <div style={{ maxHeight: 300, overflowY: 'auto', marginTop: 10, display: 'grid', gap: 10 }}>
-          {overviewSources.map((source) => {
-            const sourceTables = tables.filter((table) => table.sourceId === source.id);
-            const failed = source.status === 'error';
-            return (
-              <section key={source.id} style={{ padding: 12, borderRadius: 8, background: 'var(--surface-subtle, #f8fafc)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <div><strong>{source.name}</strong><span style={{ marginLeft: 8, color: 'var(--muted, #617389)', fontSize: 12 }}>{sourceTypeLabel(source.type)}</span></div>
-                  <span style={statusStyle(failed ? 'danger' : source.status === 'ready' ? 'success' : 'muted')}>{failed ? '讀取失敗' : source.status === 'ready' ? `${source.type === 'uploaded_file' ? '檔案已讀取' : '來源可讀取'} · ${sourceTables.length} 張表` : source.status === 'loading' ? '讀取中…' : '待檢查'}</span>
-                </div>
-                {failed && <div role="alert" style={{ marginTop: 6, color: 'var(--danger, var(--danger))', fontSize: 13 }}>{source.error || '請回到來源設定重新驗證。'}</div>}
-                {sourceTables.length > 0 && <div style={{ display: 'grid', gap: 5, marginTop: 8 }}>
-                  {sourceTables.map((table) => {
-                    const key = mappingKey({ sourceId: table.sourceId, sourceTable: table.name });
-                    const selected = selectedTables.includes(key);
-                    const hasMapping = entityKeys.has(key);
-                    const mappedEntity = entities.find((entity) => mappingKey(entity) === key);
-                    const wasValidated = mappedEntity && validation?.checked_entities?.includes(mappedEntity.entity);
-                    const validationFailed = wasValidated && !validation.valid;
-                    const status = !selected ? '未納入' : validationFailed ? '驗證未通過' : wasValidated ? '驗證通過' : hasMapping ? 'Mapping 草稿已建立' : '待設定 Mapping';
-                    return <div key={key} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '5px 0', borderTop: '1px solid var(--border, #e0e7ef)', fontSize: 13 }}>
-                      <span>{table.name}<span style={{ marginLeft: 8, color: 'var(--muted, #617389)', fontSize: 12 }}>{Number.isFinite(table.row_count) ? `${table.row_count} 筆` : ''}</span></span>
-                      <span style={statusStyle(validationFailed ? 'danger' : wasValidated ? 'success' : 'muted')}>{status}</span>
-                    </div>;
-                  })}
-                </div>}
-                {!failed && sourceTables.length === 0 && <div style={{ marginTop: 6, color: 'var(--muted, #617389)', fontSize: 13 }}>{source.status === 'ready' ? '本次沒有選取資料表。' : '資料表清單尚未載入。'}</div>}
-              </section>
-            );
-          })}
-        </div>
-      </details>
-    </section>
-  );
-}
+import { toPascalCase, mapColumnType, mappingKey, applyEntityTemplate, applyMappingTemplate, steps, readBuildDraft, restoredSelectionKeys } from './build/buildModel';
+import { Card, HelpTip, Input, BuildStatusOverview } from './build/BuildParts';
 
 export default function BuildPage({ projectId: fixedProjectId, initialSourceId = null }) {
   const navigate = useNavigate();
@@ -944,7 +645,7 @@ async function startBuild() {
     if (!previewRes.ok) throw new Error(await previewRes.text());
     const previewResult = await previewRes.json();
     setPreview(previewResult);
-    if (!window.confirm(`預覽完成：將建立 ${previewResult.entities.reduce((sum, item) => sum + item.nodes, 0)} 個節點。是否繼續？`)) return;
+    if (!(await confirmDialog({ title: '預覽完成，要繼續發布嗎？', message: `將建立 ${previewResult.entities.reduce((sum, item) => sum + item.nodes, 0)} 個節點。`, confirmLabel: '繼續發布' }))) return;
     // ==========================================
     // 2. Start Build
     // ==========================================
@@ -1019,15 +720,15 @@ async function startBuild() {
             onChange={setKnowledgeName}
             />
 
-            {!fixedProjectId && <label style={{ display: 'block', marginBottom: 14, fontSize: 13, color: '#555' }}>
+            {!fixedProjectId && <label style={{ display: 'block', marginBottom: 14, fontSize: 13, color: 'var(--muted)' }}>
               專案
-              <select value={projectId || ''} onChange={(event) => { setProjectId(event.target.value || null); setSourceId(null); }} style={{ display: 'block', width: '100%', marginTop: 6, padding: '9px 11px', border: '1px solid #d8d8d8', borderRadius: 7 }}>
+              <select value={projectId || ''} onChange={(event) => { setProjectId(event.target.value || null); setSourceId(null); }} style={{ display: 'block', width: '100%', marginTop: 6, padding: '9px 11px', border: '1px solid var(--border)', borderRadius: 7 }}>
                 <option value="">請先選擇專案</option>
                 {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
               </select>
             </label>}
             {sources.length > 0 && (
-              <label style={{ display: 'block', marginBottom: 18, fontSize: 13, color: '#555' }}>
+              <label style={{ display: 'block', marginBottom: 18, fontSize: 13, color: 'var(--muted)' }}>
                 使用已儲存的資料來源
                 <HelpTip>已儲存來源可重複用於這個專案。選取它會讓這次建立的資料模型綁定到該資料庫、試算表或 API。</HelpTip>
                 <select value={sourceId || ''} onChange={(event) => {
@@ -1041,7 +742,7 @@ async function startBuild() {
                   if (source.source_type === 'postgresql') setPostgresConfig({ host: source.config.host || '', port: String(source.config.port || 5432), database: source.config.database || '', username: source.config.username || '', credential_ref: source.config.credential_ref || '', password: '' });
                   if (source.source_type === 'google_sheets') setGoogleSheetsConfig({ spreadsheet_id: source.config.spreadsheet_id || '', credential_ref: source.config.credential_ref || '', service_account_json: '' });
                   if (source.source_type === 'http_json') setHttpJsonConfig({ name: source.name, base_url: source.config.base_url || '', auth_type: source.config.auth_type || 'none', api_key_header: source.config.api_key_header || 'X-API-Key', api_token: '', api_username: '', api_password: '', resources_json: JSON.stringify(source.config.resources || [], null, 2) });
-                }} style={{ display: 'block', width: '100%', marginTop: 6, padding: '9px 11px', border: '1px solid #d8d8d8', borderRadius: 7 }}>
+                }} style={{ display: 'block', width: '100%', marginTop: 6, padding: '9px 11px', border: '1px solid var(--border)', borderRadius: 7 }}>
                   <option value="">新增或本次臨時使用資料來源</option>
                   {sources.filter((source) => source.active).map((source) => <option key={source.id} value={source.id}>{source.name}（{source.source_type === 'uploaded_file' ? '系統上傳檔' : source.source_type === 'prepared_dataset' ? '已整理資料集' : source.source_type === 'http_json' ? 'HTTP JSON API' : source.source_type}）</option>)}
                 </select>
@@ -1053,7 +754,7 @@ async function startBuild() {
             <div
             style={{
                 fontSize: 13,
-                color: '#555',
+                color: 'var(--muted)',
                 marginBottom: 8,
             }}
             >
@@ -1082,7 +783,7 @@ async function startBuild() {
                     border:
                     sourceType === type
                         ? '1px solid var(--accent)'
-                        : '1px solid #ddd',
+                        : '1px solid var(--border)',
 
                     background:
                     sourceType === type
@@ -1143,7 +844,7 @@ async function startBuild() {
             {sourceType === 'google_sheets' && <>
             <Input label="Google 試算表／Drive Excel 檔案 ID" value={googleSheetsConfig.spreadsheet_id} onChange={(value) => setGoogleSheetsConfig({ ...googleSheetsConfig, spreadsheet_id: value })} />
             {!sourceId && sources.some((item) => item.source_type === 'google_sheets' && item.credential_configured) && <label style={{ display: 'block', marginBottom: 12 }}>共用已保存的 Google 憑證（選填）<select value={googleSheetsConfig.credential_source_id || ''} onChange={(event) => setGoogleSheetsConfig((current) => ({ ...current, credential_source_id: event.target.value, credential_ref: '', service_account_json: '' }))}><option value="">不共用已保存憑證</option>{sources.filter((item) => item.source_type === 'google_sheets' && item.credential_configured).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
-            {googleSheetsConfig.credential_source_id ? <p style={{ marginTop: -4, color: '#475467', fontSize: 13 }}>此試算表會使用所選資料來源已加密保存的憑證。</p> : <>
+            {googleSheetsConfig.credential_source_id ? <p style={{ marginTop: -4, color: 'var(--muted)', fontSize: 13 }}>此試算表會使用所選資料來源已加密保存的憑證。</p> : <>
             <Input label="Credential reference（後端環境變數名稱，可留白）" help="填後端已設定的變數名稱，不是 JSON 憑證內容。沒有使用環境變數時，請上傳 Service Account JSON 或選擇已保存憑證。" value={googleSheetsConfig.credential_ref} onChange={(value) => setGoogleSheetsConfig((current) => ({ ...current, credential_ref: value, service_account_json: '' }))} />
             {!googleSheetsConfig.credential_ref.trim() && <label style={{ display: 'block', marginBottom: 12 }}>上傳 Google Service Account JSON（與 Credential reference 擇一）<input type="file" accept=".json,application/json" onChange={async (event) => {
               const file = event.target.files?.[0];
@@ -1166,13 +867,13 @@ async function startBuild() {
             {sourceType === 'http_json' && <>
               <Input label="來源名稱" value={httpJsonConfig.name} onChange={(value) => setHttpJsonConfig((current) => ({ ...current, name: value }))} />
               <Input label="HTTPS Base URL" help="僅支援公開 HTTPS API；本機與私有網路位址會被拒絕。" value={httpJsonConfig.base_url} onChange={(value) => setHttpJsonConfig((current) => ({ ...current, base_url: value }))} />
-              <label style={{ display: 'block', marginBottom: 14, fontSize: 13, color: '#555' }}>驗證方式<select value={httpJsonConfig.auth_type} onChange={(event) => setHttpJsonConfig((current) => ({ ...current, auth_type: event.target.value, api_token: '', api_username: '', api_password: '' }))} style={{ display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 6, padding: '9px 11px', border: '1px solid #d8d8d8', borderRadius: 7 }}><option value="none">無驗證</option><option value="bearer">Bearer Token</option><option value="api_key">API Key 標頭</option><option value="basic">Basic 帳密</option></select></label>
+              <label style={{ display: 'block', marginBottom: 14, fontSize: 13, color: 'var(--muted)' }}>驗證方式<select value={httpJsonConfig.auth_type} onChange={(event) => setHttpJsonConfig((current) => ({ ...current, auth_type: event.target.value, api_token: '', api_username: '', api_password: '' }))} style={{ display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 6, padding: '9px 11px', border: '1px solid var(--border)', borderRadius: 7 }}><option value="none">無驗證</option><option value="bearer">Bearer Token</option><option value="api_key">API Key 標頭</option><option value="basic">Basic 帳密</option></select></label>
               {httpJsonConfig.auth_type === 'bearer' && <Input label="Bearer Token" type="password" value={httpJsonConfig.api_token} onChange={(value) => setHttpJsonConfig((current) => ({ ...current, api_token: value }))} />}
               {httpJsonConfig.auth_type === 'api_key' && <><Input label="API Key 標頭名稱" value={httpJsonConfig.api_key_header} onChange={(value) => setHttpJsonConfig((current) => ({ ...current, api_key_header: value }))} /><Input label="API Key" type="password" value={httpJsonConfig.api_token} onChange={(value) => setHttpJsonConfig((current) => ({ ...current, api_token: value }))} /></>}
               {httpJsonConfig.auth_type === 'basic' && <><Input label="API 帳號" value={httpJsonConfig.api_username} onChange={(value) => setHttpJsonConfig((current) => ({ ...current, api_username: value }))} /><Input label="API 密碼" type="password" value={httpJsonConfig.api_password} onChange={(value) => setHttpJsonConfig((current) => ({ ...current, api_password: value }))} /></>}
-              <label style={{ display: 'block', marginBottom: 14, fontSize: 13, color: '#555' }}>匯入 OpenAPI 3.0／3.1 規格（選填）<input type="file" accept=".json,.yaml,.yml,application/json,text/yaml" onChange={(event) => importHttpOpenApi(event.target.files?.[0])} style={{ display: 'block', marginTop: 6 }} /></label>
-              {httpOpenApiOperations.some((item) => item.can_list !== false) && <div style={{ display: 'flex', gap: 8, alignItems: 'end', marginBottom: 14, flexWrap: 'wrap' }}><label style={{ flex: '1 1 280px', fontSize: 13, color: '#555' }}>選擇 GET 端點<select value={httpOpenApiPath} onChange={(event) => setHttpOpenApiPath(event.target.value)} style={{ display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 6, padding: '9px 11px', border: '1px solid #d8d8d8', borderRadius: 7 }}><option value="">選擇規格中的端點</option>{httpOpenApiOperations.filter((operation) => operation.can_list !== false).map((operation) => <option key={`${operation.path}:${operation.operation_id}`} value={operation.path}>{operation.summary} · {operation.path}</option>)}</select></label><button type="button" disabled={!httpOpenApiPath} onClick={addHttpOpenApiResource}>加入 GET 端點</button></div>}
-              <label style={{ display: 'block', marginBottom: 14, fontSize: 13, color: '#555' }}>API 資源設定（JSON；每個資源會成為一張資料表）<textarea rows="12" value={httpJsonConfig.resources_json} onChange={(event) => setHttpJsonConfig((current) => ({ ...current, resources_json: event.target.value }))} placeholder={'[{"name":"assets","path":"/v1/assets","records_path":"data.items","pagination":{"type":"offset","page_size":100,"max_pages":20},"filter_params":{"asset_code":"code"}}]'} style={{ display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 6, padding: '10px 12px', border: '1px solid #d8d8d8', borderRadius: 7, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }} /></label>
+              <label style={{ display: 'block', marginBottom: 14, fontSize: 13, color: 'var(--muted)' }}>匯入 OpenAPI 3.0／3.1 規格（選填）<input type="file" accept=".json,.yaml,.yml,application/json,text/yaml" onChange={(event) => importHttpOpenApi(event.target.files?.[0])} style={{ display: 'block', marginTop: 6 }} /></label>
+              {httpOpenApiOperations.some((item) => item.can_list !== false) && <div style={{ display: 'flex', gap: 8, alignItems: 'end', marginBottom: 14, flexWrap: 'wrap' }}><label style={{ flex: '1 1 280px', fontSize: 13, color: 'var(--muted)' }}>選擇 GET 端點<select value={httpOpenApiPath} onChange={(event) => setHttpOpenApiPath(event.target.value)} style={{ display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 6, padding: '9px 11px', border: '1px solid var(--border)', borderRadius: 7 }}><option value="">選擇規格中的端點</option>{httpOpenApiOperations.filter((operation) => operation.can_list !== false).map((operation) => <option key={`${operation.path}:${operation.operation_id}`} value={operation.path}>{operation.summary} · {operation.path}</option>)}</select></label><button type="button" disabled={!httpOpenApiPath} onClick={addHttpOpenApiResource}>加入 GET 端點</button></div>}
+              <label style={{ display: 'block', marginBottom: 14, fontSize: 13, color: 'var(--muted)' }}>API 資源設定（JSON；每個資源會成為一張資料表）<textarea rows="12" value={httpJsonConfig.resources_json} onChange={(event) => setHttpJsonConfig((current) => ({ ...current, resources_json: event.target.value }))} placeholder={'[{"name":"assets","path":"/v1/assets","records_path":"data.items","pagination":{"type":"offset","page_size":100,"max_pages":20},"filter_params":{"asset_code":"code"}}]'} style={{ display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 6, padding: '10px 12px', border: '1px solid var(--border)', borderRadius: 7, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }} /></label>
               <p style={{ marginTop: -4, color: 'var(--muted)', fontSize: 12 }}>只呼叫唯讀 GET。Token、API Key 與密碼會加密保存，不會寫進 Mapping 或瀏覽器草稿。可在資源 JSON 設定 records_path、分頁、固定參數及欄位查詢參數。</p>
               <button onClick={saveSourceProfile} disabled={sourceSaving || !httpJsonConfig.base_url.trim() || !httpJsonConfig.resources_json.trim()} className="wizard-inline-action">{sourceSaving ? '儲存中...' : sourceId ? '更新資料來源' : '儲存為資料來源'}</button>
             </>}
@@ -1182,9 +883,9 @@ async function startBuild() {
             <div
                 style={{
                 padding: 12,
-                background: '#f7f7f7',
+                background: 'var(--surface-subtle)',
                 borderRadius: 8,
-                color: '#777',
+                color: 'var(--muted)',
                 fontSize: 13,
                 marginBottom: 16,
                 }}
@@ -1250,8 +951,8 @@ async function startBuild() {
             style={{
                 padding: 14,
                 borderRadius: 8,
-                background: '#f7f7f7',
-                color: '#777',
+                background: 'var(--surface-subtle)',
+                color: 'var(--muted)',
             }}
             >
             尚未載入 Schema，請先回到「資料來源」步驟連線。
@@ -1265,7 +966,7 @@ async function startBuild() {
             setSelectedTemplateId(id);
             const template = mappingTemplates.find((item) => item.id === id);
             if (template) setEntities((current) => applyMappingTemplate(current, template, existingMappings));
-          }} style={{ display: 'block', width: '100%', marginTop: 6, padding: 9, border: '1px solid #d0d5dd', borderRadius: 7, background: '#fff' }}>
+          }} style={{ display: 'block', width: '100%', marginTop: 6, padding: 9, border: '1px solid var(--border-strong)', borderRadius: 7, background: '#fff' }}>
             <option value="">選擇範本…</option>
             {mappingTemplates.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
           </select>
@@ -1280,7 +981,7 @@ async function startBuild() {
             <div
             key={`${tableSourceId}:${table.name}`}
             style={{
-                border: '1px solid #eee',
+                border: '1px solid var(--border)',
                 borderRadius: 10,
                 padding: 16,
                 marginBottom: 16,
@@ -1327,7 +1028,7 @@ async function startBuild() {
                       return itemDefinition ? applyEntityTemplate(item, itemDefinition, activeTemplate.relations, [...updated, ...existingMappings]) : item;
                     });
                   });
-                }} style={{ marginTop: 8, padding: 6, maxWidth: '100%', border: '1px solid #d0d5dd', borderRadius: 6, background: '#fff', fontSize: 12 }}>
+                }} style={{ marginTop: 8, padding: 6, maxWidth: '100%', border: '1px solid var(--border-strong)', borderRadius: 6, background: '#fff', fontSize: 12 }}>
                   <option value="">選擇語意類型…</option>
                   {mappingTemplates.find((item) => item.id === selectedTemplateId)?.entities.filter((item) => !usedTemplateEntities.has(item.entity) || item.entity === currentMappedEntity?.entity).map((item) => <option key={item.entity} value={item.entity}>{item.entity} · {item.label}</option>)}
                 </select>}
@@ -1373,7 +1074,7 @@ async function startBuild() {
                 <thead>
                 <tr
                     style={{
-                    background: '#f7f7f7',
+                    background: 'var(--surface-subtle)',
                     textAlign: 'left',
                     }}
                 >
@@ -1400,7 +1101,7 @@ async function startBuild() {
                     <tr
                     key={column.name}
                     style={{
-                        borderTop: '1px solid #eee',
+                        borderTop: '1px solid var(--border)',
                     }}
                     >
                     <td style={{ padding: 8 }}>
@@ -1428,7 +1129,7 @@ async function startBuild() {
                 style={{
                     marginTop: 14,
                     paddingTop: 12,
-                    borderTop: '1px solid #eee',
+                    borderTop: '1px solid var(--border)',
                 }}
                 >
                 <div
@@ -1447,7 +1148,7 @@ async function startBuild() {
                     key={`${fk.column}-${index}`}
                     style={{
                         fontSize: 13,
-                        color: '#666',
+                        color: 'var(--muted)',
                         marginBottom: 5,
                     }}
                     >
@@ -1464,7 +1165,7 @@ async function startBuild() {
                 style={{
                     marginTop: 14,
                     paddingTop: 12,
-                    borderTop: '1px solid #eee',
+                    borderTop: '1px solid var(--border)',
                 }}
                 >
                 <div
@@ -1493,7 +1194,7 @@ async function startBuild() {
                     <thead>
                         <tr
                         style={{
-                            background: '#fafafa',
+                            background: 'var(--surface-subtle)',
                             textAlign: 'left',
                         }}
                         >
@@ -1505,7 +1206,7 @@ async function startBuild() {
                             style={{
                                 padding: 7,
                                 borderBottom:
-                                '1px solid #eee',
+                                '1px solid var(--border)',
                             }}
                             >
                             {key}
@@ -1526,7 +1227,7 @@ async function startBuild() {
                                 style={{
                                     padding: 7,
                                     borderBottom:
-                                    '1px solid #eee',
+                                    '1px solid var(--border)',
                                     whiteSpace: 'nowrap',
                                 }}
                                 >
@@ -1561,9 +1262,9 @@ async function startBuild() {
             <div
             style={{
                 padding: 14,
-                background: '#f7f7f7',
+                background: 'var(--surface-subtle)',
                 borderRadius: 8,
-                color: '#777',
+                color: 'var(--muted)',
             }}
             >
             尚未選擇任何資料表，請回到 Schema 步驟至少選擇一個 table。
@@ -1574,34 +1275,31 @@ async function startBuild() {
 
     return (
         <Card title="資料類型與欄位">
-        <div style={{ margin: '-4px 0 18px', padding: '10px 12px', borderRadius: 7, background: '#f7f7f7', color: '#475467', fontSize: 13 }}>
+        <div style={{ margin: '-4px 0 18px', padding: '10px 12px', borderRadius: 7, background: 'var(--surface-subtle)', color: 'var(--muted)', fontSize: 13 }}>
           各資料表的欄位設定會分別保留。
         </div>
-        {selectedEntities.map((entity) => {
+        {selectedEntities.length > 1 && <div className="wizard-entity-toolbar">
+          <span>{selectedEntities.length} 個資料類型，點標題可展開或收合。</span>
+          <button type="button" className="ghost" onClick={(event) => { event.currentTarget.closest('.build-wizard-inner')?.querySelectorAll('details.wizard-entity').forEach((item) => { item.open = true; }); }}>全部展開</button>
+          <button type="button" className="ghost" onClick={(event) => { event.currentTarget.closest('.build-wizard-inner')?.querySelectorAll('details.wizard-entity').forEach((item) => { item.open = false; }); }}>全部收合</button>
+        </div>}
+        {selectedEntities.map((entity, selectedIndex) => {
             const entityIndex = entities.findIndex(
             (item) =>
                 mappingKey(item) === mappingKey(entity)
             );
 
             return (
-            <div
+            <details
                 key={mappingKey(entity)}
-                style={{
-                border: '1px solid #eee',
-                borderRadius: 10,
-                padding: 16,
-                marginBottom: 18,
-                }}
+                className="wizard-entity"
+                open={selectedIndex === 0 || undefined}
             >
-                <div
-                style={{
-                    fontWeight: 700,
-                    fontSize: 15,
-                    marginBottom: 14,
-                }}
-                >
-                {buildSources.find((source) => source.id === entity.sourceId)?.name || sources.find((source) => source.id === entity.sourceId)?.name || entity.sourceType} / {entity.sourceTable}
-                </div>
+                <summary>
+                  <span className="wizard-entity-title"><strong>{entity.label || entity.entity || entity.sourceTable}</strong><small>{buildSources.find((source) => source.id === entity.sourceId)?.name || sources.find((source) => source.id === entity.sourceId)?.name || entity.sourceType} / {entity.sourceTable}</small></span>
+                  <span className="wizard-entity-meta">{Object.keys(entity.properties || {}).length || ''}{Object.keys(entity.properties || {}).length ? ' 個欄位' : ''}</span>
+                </summary>
+                <div className="wizard-entity-body">
 
                 <div
                 style={{
@@ -1736,7 +1434,7 @@ async function startBuild() {
                 <div
                     style={{
                     fontSize: 12,
-                    color: '#777',
+                    color: 'var(--muted)',
                     }}
                 >
                     Source Column
@@ -1747,7 +1445,7 @@ async function startBuild() {
                 <div
                     style={{
                     fontSize: 12,
-                    color: '#777',
+                    color: 'var(--muted)',
                     }}
                 >
                     圖譜欄位名稱
@@ -1756,13 +1454,13 @@ async function startBuild() {
                 <div
                     style={{
                     fontSize: 12,
-                    color: '#777',
+                    color: 'var(--muted)',
                     }}
                 >
                     資料格式
                 </div>
 
-                <div style={{ fontSize: 12, color: '#777' }}>納入詞彙表 <HelpTip>勾選後，系統會保留此欄的原始詞值及來源，供 AI 查詢時找候選值；相似寫法不會自動合併。</HelpTip></div>
+                <div style={{ fontSize: 12, color: 'var(--muted)' }}>納入詞彙表 <HelpTip>勾選後，系統會保留此欄的原始詞值及來源，供 AI 查詢時找候選值；相似寫法不會自動合併。</HelpTip></div>
 
                 {entity.properties.map(
                     (property, propertyIndex) => (
@@ -1775,9 +1473,9 @@ async function startBuild() {
                         <div
                         style={{
                             padding: 9,
-                            border: '1px solid #ddd',
+                            border: '1px solid var(--border)',
                             borderRadius: 7,
-                            background: '#fafafa',
+                            background: 'var(--surface-subtle)',
                         }}
                         >
                         {property.column}
@@ -1824,7 +1522,7 @@ async function startBuild() {
                         style={{
                             padding: 9,
                             border:
-                            '1px solid #ddd',
+                            '1px solid var(--border)',
                             borderRadius: 7,
                         }}
                         />
@@ -1849,7 +1547,7 @@ async function startBuild() {
                         style={{
                             padding: 9,
                             border:
-                            '1px solid #ddd',
+                            '1px solid var(--border)',
                             borderRadius: 7,
                             background: '#fff',
                         }}
@@ -1879,7 +1577,8 @@ async function startBuild() {
                     )
                 )}
                 </div>
-            </div>
+                </div>
+            </details>
             );
         })}
         </Card>
@@ -1898,9 +1597,9 @@ async function startBuild() {
             <div
             style={{
                 padding: 14,
-                background: '#f7f7f7',
+                background: 'var(--surface-subtle)',
                 borderRadius: 8,
-                color: '#777',
+                color: 'var(--muted)',
             }}
             >
             尚未選擇任何資料表，請先回到 Schema 步驟。
@@ -1930,7 +1629,7 @@ async function startBuild() {
             <div
                 key={mappingKey(entity)}
                 style={{
-                border: '1px solid #eee',
+                border: '1px solid var(--border)',
                 borderRadius: 10,
                 padding: 16,
                 marginBottom: 18,
@@ -1970,21 +1669,21 @@ async function startBuild() {
                 </button>
                 </div>
 
-                {entity.relations?.length === 0 && <div style={{ padding: 12, borderRadius: 7, background: '#f7f7f7', color: 'var(--muted)', fontSize: 13 }}>尚未設定關係。若這個資料類型需要連到其他資料，請按右上角「新增關係」。</div>}
+                {entity.relations?.length === 0 && <div style={{ padding: 12, borderRadius: 7, background: 'var(--surface-subtle)', color: 'var(--muted)', fontSize: 13 }}>尚未設定關係。若這個資料類型需要連到其他資料，請按右上角「新增關係」。</div>}
 
                 {entity.relations?.map(
                 (relation, relationIndex) => (
                     <div
                     key={`${entity.sourceTable}-${relationIndex}`}
                     style={{
-                        border: '1px solid #eee',
+                        border: '1px solid var(--border)',
                         borderRadius: 8,
                         padding: 14,
                         marginBottom: 14,
-                        background: '#fafafa',
+                        background: 'var(--surface-subtle)',
                     }}
                     >
-                    <div style={{ position: 'relative', marginBottom: 12, padding: '10px 36px 10px 12px', borderRadius: 7, background: '#eef6ff', color: '#344054', fontSize: 13 }}>
+                    <div style={{ position: 'relative', marginBottom: 12, padding: '10px 36px 10px 12px', borderRadius: 7, background: '#eef6ff', color: 'var(--text)', fontSize: 13 }}>
                       <strong>目前的對應：</strong> {entity.entity}.<code>{relation.foreignKey || '來源欄位'}</code> → {relation.targetEntity || '目標資料類型'}.<code>{relation.targetKey || '唯一編號欄位'}</code>
                       <button
                         onClick={() => {
@@ -2088,7 +1787,7 @@ async function startBuild() {
                         <div
                             style={{
                             fontSize: 13,
-                            color: '#555',
+                            color: 'var(--muted)',
                             marginBottom: 6,
                             }}
                         >
@@ -2115,7 +1814,7 @@ async function startBuild() {
                             width: '100%',
                             boxSizing: 'border-box',
                             padding: '9px 11px',
-                            border: '1px solid #d8d8d8',
+                            border: '1px solid var(--border)',
                             borderRadius: 7,
                             background: '#fff',
                             }}
@@ -2196,7 +1895,7 @@ async function startBuild() {
                         <div
                         style={{
                             marginTop: 8,
-                            color: '#666',
+                            color: 'var(--muted)',
                         }}
                         >
                         每筆 {entity.entity} 的 <code>{relation.foreignKey}</code> 會連到 {relation.targetEntity} 的 <code>{relation.targetKey}</code>。
@@ -2234,9 +1933,9 @@ async function startBuild() {
             <div
             style={{
                 padding: 14,
-                background: '#f7f7f7',
+                background: 'var(--surface-subtle)',
                 borderRadius: 8,
-                color: '#777',
+                color: 'var(--muted)',
             }}
             >
             尚未選擇任何資料表，請回到 Schema 步驟。
@@ -2254,7 +1953,7 @@ async function startBuild() {
             <div
             style={{
                 fontSize: 13,
-                color: '#666',
+                color: 'var(--muted)',
                 marginBottom: 18,
             }}
             >
@@ -2293,7 +1992,7 @@ async function startBuild() {
                 <div
                     style={{
                     fontSize: 12,
-                    color: '#666',
+                    color: 'var(--muted)',
                     marginTop: 4,
                     }}
                 >
@@ -2303,7 +2002,7 @@ async function startBuild() {
                 <div
                     style={{
                     fontSize: 12,
-                    color: '#666',
+                    color: 'var(--muted)',
                     marginTop: 3,
                     }}
                 >
@@ -2316,7 +2015,7 @@ async function startBuild() {
                     paddingTop: 8,
                     borderTop: '1px solid #cbdceb',
                     fontSize: 12,
-                    color: '#555',
+                    color: 'var(--muted)',
                     }}
                 >
                     {entity.properties.length} properties
@@ -2362,8 +2061,8 @@ async function startBuild() {
                     gap: 10,
                     padding: 12,
                     marginBottom: 8,
-                    background: '#fafafa',
-                    border: '1px solid #eee',
+                    background: 'var(--surface-subtle)',
+                    border: '1px solid var(--border)',
                     borderRadius: 8,
                     }}
                 >
@@ -2406,7 +2105,7 @@ async function startBuild() {
             <div
                 key={mappingKey(entity)}
                 style={{
-                border: '1px solid #eee',
+                border: '1px solid var(--border)',
                 borderRadius: 10,
                 marginBottom: 16,
                 overflow: 'hidden',
@@ -2415,7 +2114,7 @@ async function startBuild() {
                 <div
                 style={{
                     padding: 12,
-                    background: '#f7f7f7',
+                    background: 'var(--surface-subtle)',
                     fontWeight: 700,
                 }}
                 >
@@ -2458,7 +2157,7 @@ async function startBuild() {
                         key={property.column}
                         style={{
                             borderTop:
-                            '1px solid #eee',
+                            '1px solid var(--border)',
                         }}
                         >
                         <td style={{ padding: 9 }}>
@@ -2612,7 +2311,7 @@ async function startBuild() {
             style={{
             marginBottom: 16,
             fontSize: 13,
-            color: '#666',
+            color: 'var(--muted)',
             }}
         >
             將儲存並發布目前設定。圖譜會從來源即時投影，不會複製或修改原始資料。
@@ -2622,7 +2321,7 @@ async function startBuild() {
             style={{
             marginBottom: 18,
             padding: 14,
-            background: '#f7f7f7',
+            background: 'var(--surface-subtle)',
             borderRadius: 8,
             }}
         >
@@ -2723,7 +2422,7 @@ async function startBuild() {
             {validation.warnings?.map((item) => <div key={item} style={{ color: '#8a5a00' }}>⚠ {item}</div>)}
           </div>
         )}
-        {preview && <div style={{ marginBottom: 16, padding: 12, border: '1px solid #d8d8d8', borderRadius: 8, fontSize: 13 }}><strong>投影預覽</strong>{preview.entities.map((item) => { const duplicates = item.duplicate_primary_keys; const hasQualityIssues = item.missing_primary_key_samples.length > 0 || item.relations.some((relation) => relation.unmatched_samples.length) || duplicates?.duplicate_key_count; return <div key={item.entity} style={{ marginTop: 8 }}><b>{item.entity}</b>：可投影 {item.nodes} 節點，跳過 {item.skipped_missing_primary_key}；{duplicates?.duplicate_key_count > 0 && <span style={{ color: '#8a5a00' }}> ⚠ 重複主鍵 {duplicates.duplicate_key_count} 組（多出 {duplicates.duplicate_row_count} 筆）</span>}{item.relations.map((relation) => <span key={relation.name}> {relation.name} {relation.matched}/{relation.candidates}（未匹配 {relation.unmatched}）</span>)}{hasQualityIssues && <details><summary>查看資料品質問題樣本</summary><pre style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify({ missing_primary_key: item.missing_primary_key_samples, duplicate_primary_keys: duplicates?.samples || [], unmatched_relations: item.relations.filter((relation) => relation.unmatched_samples.length).map((relation) => ({ relation: relation.name, rows: relation.unmatched_samples })) }, null, 2)}</pre></details>}</div>; })}</div>}
+        {preview && <div style={{ marginBottom: 16, padding: 12, border: '1px solid var(--border)', borderRadius: 8, fontSize: 13 }}><strong>投影預覽</strong>{preview.entities.map((item) => { const duplicates = item.duplicate_primary_keys; const hasQualityIssues = item.missing_primary_key_samples.length > 0 || item.relations.some((relation) => relation.unmatched_samples.length) || duplicates?.duplicate_key_count; return <div key={item.entity} style={{ marginTop: 8 }}><b>{item.entity}</b>：可投影 {item.nodes} 節點，跳過 {item.skipped_missing_primary_key}；{duplicates?.duplicate_key_count > 0 && <span style={{ color: '#8a5a00' }}> ⚠ 重複主鍵 {duplicates.duplicate_key_count} 組（多出 {duplicates.duplicate_row_count} 筆）</span>}{item.relations.map((relation) => <span key={relation.name}> {relation.name} {relation.matched}/{relation.candidates}（未匹配 {relation.unmatched}）</span>)}{hasQualityIssues && <details><summary>查看資料品質問題樣本</summary><pre style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify({ missing_primary_key: item.missing_primary_key_samples, duplicate_primary_keys: duplicates?.samples || [], unmatched_relations: item.relations.filter((relation) => relation.unmatched_samples.length).map((relation) => ({ relation: relation.name, rows: relation.unmatched_samples })) }, null, 2)}</pre></details>}</div>; })}</div>}
 
         {job && (
             <>
@@ -2795,7 +2494,7 @@ async function startBuild() {
                     <strong>發布報告（{job.result.mode === 'projection' ? '唯讀圖譜投影' : job.result.mode}）</strong>
                     {job.result.data_quality_note && <div className="muted" style={{ marginTop: 6 }}>{job.result.data_quality_note}</div>}
                     {job.result.entities?.map((item) => <div key={item.entity} style={{ marginTop: 7 }}>{item.entity}：新增 {item.created}，更新 {item.updated}，未變更 {item.unchanged}，跳過 {item.skipped_missing_primary_key}{item.deletion_candidates ? `，清理候選 ${item.deletion_candidates}` : ''}</div>)}
-                    {job.result.relations?.map((item, index) => <div key={`${item.entity}-${item.relation}-${index}`} style={{ marginTop: 4, color: '#555' }}>{item.entity}.{item.relation}：處理 {item.processed} 筆</div>)}
+                    {job.result.relations?.map((item, index) => <div key={`${item.entity}-${item.relation}-${index}`} style={{ marginTop: 4, color: 'var(--muted)' }}>{item.entity}.{item.relation}：處理 {item.processed} 筆</div>)}
                     {job.result.data_quality?.filter((item) => item.duplicate_primary_keys?.duplicate_key_count).map((item) => <div key={item.entity} style={{ marginTop: 4, color: '#8a5a00' }}>⚠ {item.entity}：重複主鍵 {item.duplicate_primary_keys.duplicate_key_count} 組（多出 {item.duplicate_primary_keys.duplicate_row_count} 筆）</div>)}
                 </div>
             )}

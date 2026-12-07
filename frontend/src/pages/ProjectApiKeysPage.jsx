@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Badge, Empty, Loading, Notice, PageHeader } from '../ui';
+import { Badge, Empty, Loading, Notice, PageHeader, ToastNotice } from '../ui';
 import { request, useResource } from '../api';
 import { apiUrl } from '../config';
+import { confirmDialog } from '../feedback';
 
 export default function ProjectApiKeysPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -39,7 +40,7 @@ export default function ProjectApiKeysPage() {
   }
 
   async function revoke(key) {
-    if (!window.confirm(`確定撤銷「${key.name}」？使用此 Key 的系統將立即無法呼叫 API。`)) return;
+    if (!(await confirmDialog({ title: `撤銷「${key.name}」？`, message: '使用這把 Key 的外部系統會立即無法呼叫 API，撤銷後無法復原。', confirmLabel: '撤銷 Key', danger: true }))) return;
     setBusy(true); setError(''); setNotice('');
     try {
       await request(`/auth/projects/${encodeURIComponent(projectId)}/api-keys/${encodeURIComponent(key.id)}`, { method: 'DELETE' });
@@ -59,7 +60,7 @@ export default function ProjectApiKeysPage() {
   return <div className="page">
     <PageHeader title="外部系統 API" description="為外部系統建立專案限定的 API Key，並逐一授予所需權限。Key 只會在建立時顯示一次。" />
     <Notice error={error || projects.error || resource.error || sourceProfiles.error} onRetry={projects.error ? projects.reload : resource.error ? resource.reload : sourceProfiles.error ? sourceProfiles.reload : undefined} />
-    <Notice>{notice}</Notice>
+    <ToastNotice message={notice} />
     <section className="card" style={{ marginBottom: 20 }}>
       <label>選擇專案<select aria-label="選擇 API Key 專案" disabled={projects.loading || !projectId} value={projectId} onChange={(event) => { setRevealedKey(''); setNotice(''); setError(''); setSearchParams({ project_id: event.target.value }); }}>
         {projects.loading && <option value="">載入專案中…</option>}

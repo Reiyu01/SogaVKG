@@ -2,6 +2,7 @@ import { Component, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Link, useLocation, useParams } from 'react-router-dom';
 
 import Sidebar from './Sidebar';
+import FeedbackHost from './FeedbackHost';
 import ProjectsPage from './pages/ProjectsPage';
 import TeamsPage from './pages/TeamsPage';
 import ProjectWorkspace from './pages/ProjectWorkspace';
@@ -79,6 +80,6 @@ function RoutedApp() {
   );
 }
 
-function App() { return <BrowserRouter><AuthProvider><RoutedApp /></AuthProvider></BrowserRouter>; }
+function App() { return <BrowserRouter><AuthProvider><RoutedApp /><FeedbackHost /></AuthProvider></BrowserRouter>; }
 
 export default App;

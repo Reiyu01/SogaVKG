@@ -4,6 +4,7 @@ import '@xyflow/react/dist/style.css';
 import { Badge, Empty, Loading, Notice } from './ui';
 import { request, useUnsavedChanges } from './api';
 import GraphSourceLegend from './GraphSourceLegend';
+import { confirmDialog } from './feedback';
 
 const stateKey = (projectId) => `sogavkg:graph-view:${projectId}`;
 // Data-type colors: the brand teal first, then hues that stay distinguishable on white.
@@ -116,8 +117,9 @@ function InstancePanel({ node, projectId, onClose, onSave }) {
   const editable = new Set(node.data.editable_fields || []);
   const changed = Object.entries(draft).filter(([key, value]) => String(node.data.properties?.[key] ?? '') !== value);
   useUnsavedChanges(changed.length > 0);
-  const close = useCallback(() => {
-    if (!busy && (!changed.length || window.confirm('有尚未儲存的欄位變更，確定關閉？'))) onClose();
+  const close = useCallback(async () => {
+    if (busy) return;
+    if (!changed.length || await confirmDialog({ title: '捨棄尚未儲存的欄位變更？', message: '關閉後，這次修改的欄位值會遺失。', confirmLabel: '捨棄並關閉', danger: true })) onClose();
   }, [busy, changed.length, onClose]);
   useEffect(() => { closeButton.current?.focus(); }, []);
   useEffect(() => {

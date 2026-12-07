@@ -1,12 +1,16 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { SearchField } from '../ui';
 
 export function ProjectListSearch({ list, label }) {
   const [text, setText] = useState(list.keyword);
-  return <form className="actions" role="search" onSubmit={(event) => { event.preventDefault(); list.search(text); }}>
-    <label>{label}<input type="search" value={text} maxLength={200} onChange={(event) => setText(event.target.value)} /></label>
-    <button type="submit">搜尋</button>
-    {list.keyword && <button type="button" onClick={() => { setText(''); list.search(''); }}>清除搜尋</button>}
-  </form>;
+  const search = list.search;
+  // Server-side search: wait until typing pauses, then query.
+  useEffect(() => {
+    if (text.trim() === list.keyword) return undefined;
+    const timer = setTimeout(() => search(text.trim()), 350);
+    return () => clearTimeout(timer);
+  }, [text, list.keyword, search]);
+  return <SearchField className="list-search" label={label} value={text} onChange={setText} onSubmit={(value) => search(value.trim())} />;
 }
 
 export function ProjectListPagination({ list }) {
