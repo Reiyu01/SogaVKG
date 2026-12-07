@@ -655,3 +655,7 @@ button.danger-solid:hover:not(:disabled) { border-color: #912018; background: #9
   .next-step-banner .button { width: 100%; }
   .toast-region { right: 12px; left: 12px; bottom: 12px; width: auto; }
 }
+.project-card-stats { display: flex; gap: 8px; margin: 12px 0 0; }
+.project-card-stats div { display: flex; align-items: baseline; gap: 6px; padding: 4px 10px; border-radius: var(--radius-sm); background: var(--surface-subtle); }
+.project-card-stats dt { color: var(--muted); font-size: var(--text-xs); }
+.project-card-stats dd { margin: 0; color: var(--text-strong); font-size: var(--text-md); font-weight: 700; }

@@ -37,6 +37,11 @@ class WorkspaceAPITests(unittest.TestCase):
         self.mapping = {"entity": "Record", "source": {}, "ingestion": {"source_id": "s", "source_table": "records", "primary_key": "id"}, "properties": {"title": {"column": "title"}}, "relations": {}}
         MappingService(self.root / "p" / "mappings").save_mapping(self.mapping)
 
+    def test_project_list_reports_source_and_entity_counts(self):
+        projects = {item["id"]: item for item in builder.list_projects(SimpleNamespace(state=SimpleNamespace(user=None)))["projects"]}
+        self.assertEqual((projects["p"]["source_count"], projects["p"]["entity_count"]), (1, 1))
+        self.assertEqual((projects["q"]["source_count"], projects["q"]["entity_count"]), (0, 0))
+
     def test_lightweight_project_context_and_paginated_lists(self):
         request = SimpleNamespace(state=SimpleNamespace(user={"id": "admin", "role": "admin"}))
         with patch.object(builder, "_project_mapping_catalog", side_effect=AssertionError("context must not read Mapping")):

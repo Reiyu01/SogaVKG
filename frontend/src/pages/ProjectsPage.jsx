@@ -169,6 +169,10 @@ export default function ProjectsPage() {
         <button type="button" className="project-more-button" aria-label={`專案「${project.name}」操作`} aria-haspopup="menu" aria-expanded={openMenu === project.id} onClick={() => setOpenMenu((current) => current === project.id ? '' : project.id)}><span aria-hidden="true">⋮</span></button>
         {openMenu === project.id && <div className="project-actions-menu" role="menu"><Link role="menuitem" to={`/projects/${project.id}`} onClick={() => setOpenMenu('')}>開啟專案</Link>{project.can_manage_sharing && <button type="button" role="menuitem" onClick={() => { setOpenMenu(''); setShareProject(project); setShareRole('viewer'); setShareError(''); setShareMessage(''); setShareTeamId(''); }}>共享與權限</button>}{project.can_delete && <button type="button" role="menuitem" className="danger" onClick={() => requestDelete(project)}>刪除專案</button>}</div>}
       </div>}</div></div><h3><Link to={`/projects/${project.id}`}>{project.name}</Link></h3><p className={project.description ? 'muted' : 'muted project-card-empty'}>{project.description || '尚未填寫用途說明'}</p>
+      {(project.source_count !== undefined || project.entity_count !== undefined) && <dl className="project-card-stats">
+        <div><dt>資料來源</dt><dd>{project.source_count ?? '—'}</dd></div>
+        <div><dt>資料類型</dt><dd>{project.entity_count ?? '—'}</dd></div>
+      </dl>}
       {project.project_scope !== 'personal' && <div className="project-access-meta"><span>權限：{{ manager: '管理者', editor: '編輯者', viewer: '檢視者', member: '編輯者' }[project.access_role] || '檢視者'}</span>{project.access_teams?.map((team) => <span key={team.id}>{team.name}</span>)}</div>}
       <div className="row-between project-card-footer"><small title={`建立於 ${new Date(project.created_at).toLocaleString()}`}>更新於 {relativeTime(project.updated_at || project.created_at)}</small><Link className="button ghost" to={`/projects/${project.id}`}>開啟 →</Link></div>
     </article>)}</div> : (search || scope === 'team' ? <Empty title={search ? '沒有符合的專案' : '目前沒有團隊共享專案'}>{search ? '試試其他搜尋字詞。' : '加入團隊或接受專案分享後，會顯示在這裡。'}</Empty> : <GettingStarted onCreate={() => { setFailure(''); setCreateOpen(true); }} />))}

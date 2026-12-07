@@ -537,6 +537,7 @@ def preview_http_json_openapi(request: OpenApiPreviewRequest):
 def list_projects(request: Request):
     user = getattr(request.state, "user", None)
     projects = state_repository.list_projects() if not user or user["role"] == "admin" else state_repository.list_user_projects(user["id"])
+    source_counts = state_repository.count_sources_by_project()
     for project in projects:
         owned_by_user = bool(user and project.get("owner_user_id") == user["id"])
         project.setdefault("access_role", "owner" if owned_by_user else "manager" if user and user["role"] == "admin" else state_repository.project_role(project["id"], user["id"]) if user else None)
@@ -547,7 +548,18 @@ def list_projects(request: Request):
         project["can_manage_sharing"] = bool(user and (user["role"] == "admin" or role in {"manager", "owner"}))
         project["can_edit"] = bool(user and (user["role"] == "admin" or role in {"manager", "owner", "editor", "member"}))
         project.pop("owner_user_id", None)
+        project["source_count"] = source_counts.get(project["id"], 0)
+        project["entity_count"] = _project_entity_count(project["id"])
     return {"projects": projects}
+
+
+def _project_entity_count(project_id: str) -> int | None:
+    """Count mapped data types from the cached YAML manifest; None when the mappings cannot be read."""
+    try:
+        entries, _ = mapping_catalog(mapping_manifest(PROJECT_MAPPING_ROOT / project_id / "mappings"))
+    except (OSError, ValueError):
+        return None
+    return len(entries)
 
 @router.post("/projects")
 def create_project(request: ProjectRequest, http_request: Request):
