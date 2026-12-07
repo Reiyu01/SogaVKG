@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Background, Controls, ReactFlow, useEdgesState, useNodesState } from '@xyflow/react';
+import { Background, Controls, MiniMap, ReactFlow, useEdgesState, useNodesState } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { Badge, Empty, Loading, Notice } from './ui';
 import { request, useUnsavedChanges } from './api';
@@ -79,7 +79,7 @@ function displayNode(node) {
   const subtitle = node.data.kind === 'group'
     ? `${node.data.group.kind === 'drive' ? 'Drive · ' : node.data.group.kind === 'sheets' ? 'Sheets · ' : ''}${node.data.memberCount} 個概念`
     : `${node.data.kind === 'entity' ? '資料類型' : node.data.entity} · ${node.data.sourceName || '來源未標示'}`;
-  return { ...node, sourcePosition: 'right', targetPosition: 'left', data: { ...node.data, label: <div className={`graph-node-label kind-${node.data.kind}`}><strong>{node.data.displayName || node.data.entity}</strong><div className="graph-node-subtitle">{subtitle}</div></div> } };
+  return { ...node, sourcePosition: 'right', targetPosition: 'left', data: { ...node.data, label: <div className={`graph-node-label kind-${node.data.kind}`}><strong>{node.data.displayName || node.data.entity}</strong><div className="graph-node-subtitle">{subtitle}</div>{node.data.kind === 'entity' && <button type="button" className="graph-node-info nodrag" data-node-details="true" title="查看欄位與 Mapping（也可按右鍵）" aria-label={`查看 ${node.data.displayName || node.data.entity} 的欄位與 Mapping`}>i</button>}</div> } };
 }
 function writeSnapshot(projectId, snapshot) {
   if (!snapshot) return;
@@ -91,7 +91,7 @@ function groupNode(group, index) {
   return displayNode({
     id: `group:${group.id}`, position: { x: 70 + index % 4 * 245, y: 70 + Math.floor(index / 4) * 125 },
     data: { kind: 'group', group, displayName: group.label, memberCount: group.member_count },
-    style: { width: 210, border: '1.5px solid #087e8b', borderLeft: '6px solid #087e8b', borderRadius: 12, background: '#effafa', boxShadow: '0 2px 8px rgba(23, 44, 59, .08)' },
+    style: { width: 210, border: '1.5px solid var(--accent)', borderLeft: '6px solid var(--accent)', borderRadius: 12, background: 'var(--accent-soft)', boxShadow: '0 2px 8px rgba(23, 44, 59, .08)' },
   });
 }
 
@@ -103,7 +103,7 @@ function conceptNodes(page, position, offset) {
       position: { x: position.x + ((offset + index) % 4) * 245, y: position.y + Math.floor((offset + index) / 4) * 125 },
       data: { kind: 'entity', entity: entity.id, displayName: entity.label, groupId: page.group.id,
         sourceName: entity.source_name, color, relations: page.edges.filter((edge) => edge.source === entity.id) },
-      style: { width: 210, border: `1.5px solid ${color}`, borderLeft: `6px solid ${color}`, borderRadius: 12, background: '#fff', boxShadow: '0 2px 8px rgba(23, 44, 59, .08)' },
+      style: { width: 210, border: `1.5px solid ${color}`, borderLeft: `6px solid ${color}`, borderRadius: 12, background: 'var(--surface)', boxShadow: '0 2px 8px rgba(23, 44, 59, .08)' },
     });
   });
 }
@@ -157,7 +157,7 @@ function InstancePanel({ node, projectId, onClose, onSave }) {
     <h2 style={{ marginTop: 20 }}>{node.data.displayName}</h2><p className="muted">來源：{node.data.sourceName || '自動解析來源'}</p>
     {!editable.size && <p className="muted">此來源或資料類型目前沒有可編輯的欄位。</p>}
     {editing && <Notice>儲存會寫回原始資料來源。識別欄位與關聯鍵保持唯讀。</Notice>}
-    {Object.entries(node.data.properties || {}).map(([key, value]) => <div key={key} style={{ padding: '12px 0', borderBottom: '1px solid #edf1f6' }}>
+    {Object.entries(node.data.properties || {}).map(([key, value]) => <div key={key} style={{ padding: '12px 0', borderBottom: '1px solid var(--border)' }}>
       <label><span className="muted">{key} {!editable.has(key) && <small>· 唯讀</small>}</span>
         {editing && editable.has(key) ? typeof value === 'boolean' ? <select style={{ display: 'block', width: '100%' }} value={draft[key] ?? String(value)} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}><option value="true">true</option><option value="false">false</option></select>
           : <textarea rows={2} style={{ display: 'block', width: '100%', marginTop: 6 }} value={draft[key] ?? String(value ?? '')} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} />
@@ -282,6 +282,7 @@ function LazyProjectedGraph({ projectId }) {
   const [vocabularyOpen, setVocabularyOpen] = useState(false);
   const [tableEntity, setTableEntity] = useState('');
   const [tableOpen, setTableOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [table, setTable] = useState({ data: [] });
   const [tableLoading, setTableLoading] = useState(false);
   const [hiddenColumns, setHiddenColumns] = useState({});
@@ -383,9 +384,11 @@ function LazyProjectedGraph({ projectId }) {
       setNodes(summaries); setRevision(graph.model_revision); setVocabularyEnabled(graph.vocabulary_enabled);
       setGroupsOffset(graph.groups.length); setMoreGroups(graph.has_more);
       setViewport(restore ? saved.viewport : null); setActiveLayout(restore ? saved.activeLayout || 'network' : 'network');
-      setStatus('點選分組查看概念，再點選概念展開實例。');
+      setStatus('點概念展開實例；點節點上的 i 或按右鍵查看欄位與 Mapping。');
       setReady(true);
-      const selected = graph.selected_group && summaries.find((item) => item.data.group.id === graph.selected_group.id);
+      // With a single group there is nothing to choose: open it so the data types show right away.
+      const selected = (graph.selected_group && summaries.find((item) => item.data.group.id === graph.selected_group.id))
+        || (summaries.length === 1 && !graph.has_more ? summaries[0] : null);
       if (selected) void loadGroup(selected.data.group, { x: selected.position.x, y: selected.position.y + 125 }, graph.model_revision);
     }).catch((e) => { if (!controller.signal.aborted) { setError(e.message); setReady(true); } });
     return () => {
@@ -502,10 +505,10 @@ function LazyProjectedGraph({ projectId }) {
         const known = new Set(remaining.map((item) => item.id));
         const additions = graph.nodes.filter((item) => { if (known.has(item.id)) return false; known.add(item.id); return true; });
         const baseY = remaining.reduce((value, item) => Math.max(value, item.position.y), 0) + 150;
-        return [...remaining, ...additions.map((item, index) => displayNode({ id: item.id, position: { x: node.position.x + (index % 3) * 245, y: baseY + Math.floor(index / 3) * 130 }, data: { ...item, kind: 'record', groupId: node.data.groupId, displayName: item.label, sourceName: metadata[item.entity]?.name }, style: { width: 210, border: `1px solid ${metadata[item.entity]?.color || palette[0]}`, borderLeft: `4px solid ${metadata[item.entity]?.color || palette[0]}`, borderRadius: 10, background: '#fff' } }))];
+        return [...remaining, ...additions.map((item, index) => displayNode({ id: item.id, position: { x: node.position.x + (index % 3) * 245, y: baseY + Math.floor(index / 3) * 130 }, data: { ...item, kind: 'record', groupId: node.data.groupId, displayName: item.label, sourceName: metadata[item.entity]?.name }, style: { width: 210, border: `1px solid ${metadata[item.entity]?.color || palette[0]}`, borderLeft: `4px solid ${metadata[item.entity]?.color || palette[0]}`, borderRadius: 10, background: 'var(--surface)' } }))];
       });
       const relationEdges = graph.edges.map((edge) => ({ ...edge, label: edge.type, type: 'default' }));
-      if (isEntity) relationEdges.push(...graph.nodes.map((item) => ({ id: `${node.id}:${item.id}`, source: node.id, target: item.id, label: '實例' })));
+      if (isEntity) relationEdges.push(...graph.nodes.map((item) => ({ id: `${node.id}:${item.id}`, source: node.id, target: item.id, className: 'instance-edge' })));
       setEdges((current) => {
         const remaining = replacedNodeIds.size
           ? current.filter((item) => !replacedNodeIds.has(item.source) && !replacedNodeIds.has(item.target))
@@ -529,7 +532,8 @@ function LazyProjectedGraph({ projectId }) {
     }
     finally { if (expanding.current.get(node.id)?.controller === controller) expanding.current.delete(node.id); }
   }
-  async function click(_, node) {
+  async function click(event, node) {
+    if (event?.target?.closest?.('[data-node-details]')) return openConceptDetails(event, node);
     if (node.data.kind === 'group') return toggleGroup(node);
     if (tableOpen) { setTableEntity(node.data.entity); setKeyword(''); }
     if (node.data.kind !== 'entity') setSelected(node);
@@ -564,7 +568,7 @@ function LazyProjectedGraph({ projectId }) {
     const existing = nodes.find((node) => node.id === result.id);
     if (existing) {
       flow?.setCenter(existing.position.x + 105, existing.position.y + 45, { zoom: 1.2, duration: 500 });
-      setNodes((current) => current.map((node) => node.id === result.id ? { ...node, style: { ...node.style, border: '3px solid #e17b16', boxShadow: '0 0 0 5px #fce6cb' } } : node));
+      setNodes((current) => current.map((node) => node.id === result.id ? { ...node, style: { ...node.style, border: '3px solid var(--warning)', boxShadow: '0 0 0 5px #fce6cb' } } : node));
       setSelected(existing);
       await expandNode(existing);
       return;
@@ -581,10 +585,10 @@ function LazyProjectedGraph({ projectId }) {
       if (!concept || active.signal.aborted) return;
     }
     const position = { x: concept.position.x + 245, y: concept.position.y };
-    const item = displayNode({ id: result.id, position, data: { ...result, kind: 'record', groupId: result.group.id, displayName: result.label, sourceName: concept.data.sourceName }, style: { width: 210, border: '3px solid #e17b16', boxShadow: '0 0 0 5px #fce6cb', borderRadius: 10, background: '#fff' } });
+    const item = displayNode({ id: result.id, position, data: { ...result, kind: 'record', groupId: result.group.id, displayName: result.label, sourceName: concept.data.sourceName }, style: { width: 210, border: '3px solid var(--warning)', boxShadow: '0 0 0 5px #fce6cb', borderRadius: 10, background: 'var(--surface)' } });
     setNodes((current) => current.some((node) => node.id === item.id) ? current : [...current, item]);
     setEdges((current) => current.some((edge) => edge.source === concept.id && edge.target === item.id)
-      ? current : [...current, { id: `instance:${JSON.stringify([concept.id, item.id])}`, source: concept.id, target: item.id, label: '實例' }]);
+      ? current : [...current, { id: `instance:${JSON.stringify([concept.id, item.id])}`, source: concept.id, target: item.id, className: 'instance-edge' }]);
     setSelected(item);
     flow?.setCenter(position.x + 105, position.y + 45, { zoom: 1.2, duration: 500 });
     await expandNode(item);
@@ -651,12 +655,13 @@ function LazyProjectedGraph({ projectId }) {
   const selectedGroupPage = groupPaging[lastGroup];
   const groupNodes = nodes.filter((node) => node.data.kind === 'group');
   return <div className="graph-workspace" aria-busy={!ready} style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: 0 }}>
-    <div className="graph-toolbar">
+    <div className={`graph-toolbar${toolsOpen ? ' tools-open' : ''}`}>
       <div className="graph-toolbar-row">
         <div className="graph-toolbar-title"><h1>知識圖譜</h1><small>{nodes.length} 個節點 · {visibleEdges.length} 條連線</small></div>
         <div className="graph-toolbar-actions">
           <div className="segmented" role="group" aria-label="圖譜版面">{[['network', '網路'], ['tree', '分層'], ['radial', '環狀']].map(([value, label]) => <button key={value} type="button" aria-pressed={activeLayout === value} className={activeLayout === value ? 'active' : ''} onClick={() => arrange(value)}>{label}</button>)}</div>
           <span className="toolbar-divider" aria-hidden="true" />
+          <button type="button" className="toolbar-button graph-tools-toggle" aria-expanded={toolsOpen} onClick={() => setToolsOpen(!toolsOpen)}>{toolsOpen ? '收起搜尋' : '搜尋與分組'}</button>
           <button type="button" className="toolbar-button" aria-pressed={tableOpen} disabled={!Object.keys(metadata).length && !tableOpen} onClick={() => { setTableOpen(!tableOpen); if (!tableEntity) setTableEntity(Object.keys(metadata)[0] || ''); }}>實例列表</button>
           {vocabularyEnabled && <button type="button" className="toolbar-button" onClick={() => setVocabularyOpen(true)}>詞彙表</button>}
           <button type="button" className="toolbar-button" onClick={() => flow?.fitView({ padding: .25 })}>適合視窗</button>
@@ -689,7 +694,7 @@ function LazyProjectedGraph({ projectId }) {
       {error && <Notice error={error} onRetry={reset} />}
     </div>
     <div className="graph-canvas-workspace" style={{ flex: 1, minHeight: 160 }}>
-      {!ready ? <Loading text="正在載入圖譜…" /> : !nodes.length ? !error && <Empty title="還沒有可探索的資料類型">請先到資料模型建立 Entity。</Empty> : <ReactFlow nodes={nodes} edges={visibleEdges} onlyRenderVisibleElements onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onNodeClick={click} onNodeContextMenu={openConceptDetails} onInit={setFlow} onMoveEnd={(_, value) => setViewport(value)} fitView={!viewport} fitViewOptions={{ padding: .25, maxZoom: 1.1 }}><Controls /><Background /></ReactFlow>}
+      {!ready ? <Loading text="正在載入圖譜…" /> : !nodes.length ? !error && <Empty title="還沒有可探索的資料類型">請先到資料模型建立 Entity。</Empty> : <ReactFlow nodes={nodes} edges={visibleEdges} onlyRenderVisibleElements onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onNodeClick={click} onNodeContextMenu={openConceptDetails} onInit={setFlow} onMoveEnd={(_, value) => setViewport(value)} fitView={!viewport} fitViewOptions={{ padding: .25, maxZoom: 1.1 }}><Controls /><MiniMap pannable zoomable ariaLabel="圖譜小地圖" nodeColor={(node) => graphNodeColor(node, metadata)} nodeStrokeWidth={0} maskColor="rgba(23, 44, 59, .08)" /><Background /></ReactFlow>}
       {selected && <InstancePanel key={selected.id} node={selected} projectId={projectId} onClose={() => setSelected(null)} onSave={save} />}
       {conceptDetails && <ConceptMappingPanel key={conceptDetails.entity} concept={conceptDetails} projectId={projectId} paging={entityPaging[conceptDetails.entity]} onLoadMore={() => loadNextEntityBatch(conceptDetails.entity)} onClose={() => setConceptDetails(null)} />}
       {vocabularyOpen && <VocabularyPanel projectId={projectId} onClose={() => setVocabularyOpen(false)} />}

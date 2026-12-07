@@ -16,7 +16,7 @@ const stages = [
 const EMPTY_PIPELINES = [];
 const newId = () => globalThis.crypto?.randomUUID?.() || `pipeline-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 const makeDefinition = () => ({ id: newId(), nodes: stages.map(([type, title], index) => ({ id: `${type}-1`, type, position: { x: index * 210, y: 120 }, data: { label: title, config: type === 'extract' ? { entity: 'DocumentRecord', fields: ['title', 'summary', 'mentioned_entities'] } : type === 'chunk' ? { chunk_size: 2400 } : type === 'align' ? { enabled: false, normalization: 'trim_casefold', relation_name: 'related_to' } : {} } })), edges: stages.slice(1).map(([type], index) => ({ id: `edge-${index}`, source: `${stages[index][0]}-1`, target: `${type}-1`, animated: false })) });
-const nodeStyle = { padding: 14, border: '1px solid #b8cce3', borderRadius: 10, background: '#fff', color: '#173b63', fontWeight: 650, minWidth: 150, textAlign: 'center', boxShadow: '0 4px 12px #16335312' };
+const nodeStyle = { padding: 14, border: '1px solid var(--border-strong)', borderRadius: 10, background: 'var(--surface)', color: 'var(--text-strong)', fontWeight: 650, minWidth: 150, textAlign: 'center', boxShadow: '0 4px 12px #16335312' };
 
 function newPipeline(name = '文件擷取流程') { return { id: newId(), name, definition: makeDefinition() }; }
 

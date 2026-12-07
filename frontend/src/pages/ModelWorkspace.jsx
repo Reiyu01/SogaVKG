@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import BuildPage from './BuildPage';
 import IdentityMappingsPage from './IdentityMappingsPage';
 import MappingVersionsPage from './MappingVersionsPage';
@@ -7,11 +7,6 @@ import { Badge, Empty, Loading, MoreMenu, Notice, ToastNotice } from '../ui';
 import { invalidateProjectView, request, useProjectList, useResource, useUnsavedChanges } from '../api';
 import { ProjectListPagination, ProjectListSearch } from './ProjectListPagination';
 import { confirmDialog } from '../feedback';
-
-export function ModelRedirect({ tab }) {
-  const { projectId } = useParams();
-  return <Navigate replace to={`/projects/${projectId}/build?tab=${tab}`} />;
-}
 
 const columns = (mapping) => [...new Set([mapping?.ingestion?.primary_key, ...Object.values(mapping?.properties || {}).map((item) => item.column)].filter(Boolean))];
 const tabs = [['entities', '資料類型與欄位'], ['relations', '資料關係'], ['identity', '概念對齊'], ['publish', '檢查與發布'], ['versions', '版本紀錄']];
@@ -158,7 +153,7 @@ export default function ModelWorkspace() {
       {tab === 'publish' && <section className="card"><h3>驗證模型與關係</h3><p className="muted">{changedEntities.size ? `檢查本次異動（${[...changedEntities].join('、')}）及其直接關聯來源的欄位；不掃描無關來源或全表資料。` : '檢查專案內 Entity、欄位 Mapping、關聯與概念對齊設定；不重新掃描來源資料。'}發布會保存設定版本。</p>
           <div className="actions"><button disabled={busy || !mappings.length} onClick={() => perform(async () => { const result = await request(`/builder/projects/${projectId}/validate-mappings`, { method: 'POST', body: JSON.stringify(buildRequest()) }); setValidation(result); })}>{busy ? '處理中…' : '執行檢查'}</button>
           <button className="primary" disabled={busy || !validation?.valid} onClick={() => perform(async () => { const result = await request('/builder/build', { method: 'POST', body: JSON.stringify(buildRequest()) }); invalidateProjectView(projectId); setNotice(`已發布 v${result.mapping_version.version}，可前往版本紀錄檢視。`); setValidation(null); setChangedEntities(new Set()); })}>發布版本</button>
-        </div>{validation && <><Notice error={!validation.valid ? '模型尚未通過檢查，請修正下列問題。' : undefined}>{validation.valid ? '設定檢查通過，可以發布。' : null}</Notice><ul>{validation.errors?.map((text) => <li key={text} style={{ color: 'var(--danger)' }}>{text}</li>)}{validation.warnings?.map((text) => <li key={text} style={{ color: '#926310' }}>{text}</li>)}</ul></>}
+        </div>{validation && <><Notice error={!validation.valid ? '模型尚未通過檢查，請修正下列問題。' : undefined}>{validation.valid ? '設定檢查通過，可以發布。' : null}</Notice><ul>{validation.errors?.map((text) => <li key={text} style={{ color: 'var(--danger)' }}>{text}</li>)}{validation.warnings?.map((text) => <li key={text} style={{ color: 'var(--warning)' }}>{text}</li>)}</ul></>}
       </section>}
     </>}
   </div>;

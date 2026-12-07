@@ -115,40 +115,40 @@ export function BuildStatusOverview({ buildSources, schema, schemaError, schemaL
 
   if (!overviewSources.length) return null;
 
-  const metricStyle = { minWidth: 120, padding: '8px 12px', borderRadius: 8, background: 'var(--surface-subtle, #f8fafc)' };
+  const metricStyle = { minWidth: 120, padding: '8px 12px', borderRadius: 8, background: 'var(--surface-subtle, var(--surface-subtle))' };
   const statusStyle = (tone) => ({
     display: 'inline-flex',
     alignItems: 'center',
     borderRadius: 6,
     padding: '2px 8px',
     color: tone === 'danger' ? 'var(--danger, var(--danger))' : tone === 'success' ? 'var(--success, #16734a)' : 'var(--muted, #617389)',
-    background: tone === 'danger' ? '#fef3f2' : tone === 'success' ? '#ecfdf3' : '#f2f4f7',
+    background: tone === 'danger' ? 'var(--surface-subtle)' : tone === 'success' ? 'var(--success-soft)' : 'var(--surface-subtle)',
     fontSize: 12,
     fontWeight: 600,
   });
 
   return (
-    <section aria-label="本次資料來源與表格狀態" aria-live="polite" style={{ marginBottom: 18, padding: 14, border: '1px solid var(--border, #e0e7ef)', borderRadius: 12, background: 'var(--surface, #fff)' }}>
+    <section aria-label="本次資料來源與表格狀態" aria-live="polite" style={{ marginBottom: 18, padding: 14, border: '1px solid var(--border, var(--border))', borderRadius: 12, background: 'var(--surface, var(--surface))' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12, flexWrap: 'wrap', marginBottom: 10 }}>
         <strong>本次資料狀態</strong>
         {failedCount > 0 && <span style={{ color: 'var(--danger, var(--danger))', fontSize: 13 }}>{failedCount} 個來源需要處理</span>}
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 }}>
-        <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>來源狀態</div><strong>{connectedCount}/{overviewSources.length} 可用</strong>{loadingCount > 0 && <small style={{ display: 'block', color: 'var(--muted, #617389)' }}>{loadingCount} 個讀取中</small>}{pendingCount > 0 && <small style={{ display: 'block', color: 'var(--muted, #617389)' }}>{pendingCount} 個待檢查</small>}</div>
-        <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>已選取資料表</div><strong>{selectedCount}/{tables.length}</strong></div>
-        <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>Mapping 草稿</div><strong>{mappedCount}/{selectedCount}</strong></div>
-        <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>模型驗證</div><strong style={{ color: validation ? (validation.valid ? 'var(--success, #16734a)' : 'var(--danger, var(--danger))') : 'inherit' }}>{validation ? (validation.valid ? '通過' : `需修正 · ${validation.errors?.length || 0} 項`) : '尚未檢查'}</strong></div>
+        <div style={metricStyle}><div style={{ color: 'var(--muted, var(--muted))', fontSize: 12 }}>來源狀態</div><strong>{connectedCount}/{overviewSources.length} 可用</strong>{loadingCount > 0 && <small style={{ display: 'block', color: 'var(--muted, var(--muted))' }}>{loadingCount} 個讀取中</small>}{pendingCount > 0 && <small style={{ display: 'block', color: 'var(--muted, var(--muted))' }}>{pendingCount} 個待檢查</small>}</div>
+        <div style={metricStyle}><div style={{ color: 'var(--muted, var(--muted))', fontSize: 12 }}>已選取資料表</div><strong>{selectedCount}/{tables.length}</strong></div>
+        <div style={metricStyle}><div style={{ color: 'var(--muted, var(--muted))', fontSize: 12 }}>Mapping 草稿</div><strong>{mappedCount}/{selectedCount}</strong></div>
+        <div style={metricStyle}><div style={{ color: 'var(--muted, var(--muted))', fontSize: 12 }}>模型驗證</div><strong style={{ color: validation ? (validation.valid ? 'var(--success, #16734a)' : 'var(--danger, var(--danger))') : 'inherit' }}>{validation ? (validation.valid ? '通過' : `需修正 · ${validation.errors?.length || 0} 項`) : '尚未檢查'}</strong></div>
       </div>
       <details style={{ marginTop: 10 }}>
-        <summary style={{ cursor: 'pointer', color: 'var(--accent, #1769aa)', fontSize: 13, fontWeight: 600 }}>查看來源與資料表明細</summary>
+        <summary style={{ cursor: 'pointer', color: 'var(--accent, var(--accent-strong))', fontSize: 13, fontWeight: 600 }}>查看來源與資料表明細</summary>
         <div style={{ maxHeight: 300, overflowY: 'auto', marginTop: 10, display: 'grid', gap: 10 }}>
           {overviewSources.map((source) => {
             const sourceTables = tables.filter((table) => table.sourceId === source.id);
             const failed = source.status === 'error';
             return (
-              <section key={source.id} style={{ padding: 12, borderRadius: 8, background: 'var(--surface-subtle, #f8fafc)' }}>
+              <section key={source.id} style={{ padding: 12, borderRadius: 8, background: 'var(--surface-subtle, var(--surface-subtle))' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <div><strong>{source.name}</strong><span style={{ marginLeft: 8, color: 'var(--muted, #617389)', fontSize: 12 }}>{sourceTypeLabel(source.type)}</span></div>
+                  <div><strong>{source.name}</strong><span style={{ marginLeft: 8, color: 'var(--muted, var(--muted))', fontSize: 12 }}>{sourceTypeLabel(source.type)}</span></div>
                   <span style={statusStyle(failed ? 'danger' : source.status === 'ready' ? 'success' : 'muted')}>{failed ? '讀取失敗' : source.status === 'ready' ? `${source.type === 'uploaded_file' ? '檔案已讀取' : '來源可讀取'} · ${sourceTables.length} 張表` : source.status === 'loading' ? '讀取中…' : '待檢查'}</span>
                 </div>
                 {failed && <div role="alert" style={{ marginTop: 6, color: 'var(--danger, var(--danger))', fontSize: 13 }}>{source.error || '請回到來源設定重新驗證。'}</div>}
@@ -161,13 +161,13 @@ export function BuildStatusOverview({ buildSources, schema, schemaError, schemaL
                     const wasValidated = mappedEntity && validation?.checked_entities?.includes(mappedEntity.entity);
                     const validationFailed = wasValidated && !validation.valid;
                     const status = !selected ? '未納入' : validationFailed ? '驗證未通過' : wasValidated ? '驗證通過' : hasMapping ? 'Mapping 草稿已建立' : '待設定 Mapping';
-                    return <div key={key} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '5px 0', borderTop: '1px solid var(--border, #e0e7ef)', fontSize: 13 }}>
-                      <span>{table.name}<span style={{ marginLeft: 8, color: 'var(--muted, #617389)', fontSize: 12 }}>{Number.isFinite(table.row_count) ? `${table.row_count} 筆` : ''}</span></span>
+                    return <div key={key} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '5px 0', borderTop: '1px solid var(--border, var(--border))', fontSize: 13 }}>
+                      <span>{table.name}<span style={{ marginLeft: 8, color: 'var(--muted, var(--muted))', fontSize: 12 }}>{Number.isFinite(table.row_count) ? `${table.row_count} 筆` : ''}</span></span>
                       <span style={statusStyle(validationFailed ? 'danger' : wasValidated ? 'success' : 'muted')}>{status}</span>
                     </div>;
                   })}
                 </div>}
-                {!failed && sourceTables.length === 0 && <div style={{ marginTop: 6, color: 'var(--muted, #617389)', fontSize: 13 }}>{source.status === 'ready' ? '本次沒有選取資料表。' : '資料表清單尚未載入。'}</div>}
+                {!failed && sourceTables.length === 0 && <div style={{ marginTop: 6, color: 'var(--muted, var(--muted))', fontSize: 13 }}>{source.status === 'ready' ? '本次沒有選取資料表。' : '資料表清單尚未載入。'}</div>}
               </section>
             );
           })}

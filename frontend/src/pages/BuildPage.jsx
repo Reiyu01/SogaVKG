@@ -716,9 +716,9 @@ async function startBuild() {
   return (
     <div className="build-wizard">
       <div className="build-wizard-inner">
-        {hasRestoredDraft && <div role="status" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 16, padding: '10px 12px', border: '1px solid #b2ddff', borderRadius: 8, background: '#eff8ff', color: '#1849a9', fontSize: 13 }}>
+        {hasRestoredDraft && <div role="status" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 16, padding: '10px 12px', border: '1px solid color-mix(in srgb, var(--accent) 28%, var(--surface))', borderRadius: 8, background: 'var(--accent-soft)', color: 'var(--accent-strong)', fontSize: 13 }}>
           <span>已恢復此專案上次的建置草稿；切換步驟或離開頁面後再回來，設定仍會保留。</span>
-          <button onClick={clearBuildDraft} style={{ flexShrink: 0, border: '1px solid #84adff', borderRadius: 6, padding: '5px 9px', color: '#1849a9', background: '#fff', cursor: 'pointer' }}>清除草稿</button>
+          <button onClick={clearBuildDraft} style={{ flexShrink: 0, border: '1px solid var(--accent)', borderRadius: 6, padding: '5px 9px', color: 'var(--accent-strong)', background: 'var(--surface)', cursor: 'pointer' }}>清除草稿</button>
         </div>}
 
         <ol className="wizard-stepper" aria-label="設定步驟">

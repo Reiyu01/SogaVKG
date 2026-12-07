@@ -16,7 +16,18 @@ export function Notice({ error, children, onRetry }) {
   return <div className={`notice ${error ? 'notice-error' : ''}`} role={error ? 'alert' : 'status'}><span className="notice-message">{error || children}</span>{onRetry && <button type="button" onClick={onRetry}>重試</button>}</div>;
 }
 export function Loading({ text = '正在載入…' }) {
-  return <div className="loading-state" role="status"><span className="spinner" />{text}</div>;
+  return <div className="loading-state skeleton-loading" role="status" aria-live="polite">
+    <span className="loading-label"><span className="spinner" />{text}</span>
+    <span className="skeleton-line" aria-hidden="true" /><span className="skeleton-line short" aria-hidden="true" /><span className="skeleton-line" aria-hidden="true" />
+  </div>;
+}
+// Grey outline of a page while its code or data loads.
+export function PageSkeleton({ variant = 'page' }) {
+  if (variant === 'graph') return <div className="page-skeleton graph" role="status" aria-label="正在載入圖譜"><div className="skeleton-toolbar"><span className="skeleton-block w-30" /><span className="skeleton-block w-20" /></div><div className="skeleton-canvas" /></div>;
+  return <div className="page page-skeleton" role="status" aria-label="正在載入頁面">
+    <span className="skeleton-block w-40 tall" /><span className="skeleton-block w-60" />
+    <div className="skeleton-grid">{[0, 1, 2].map((index) => <div className="skeleton-card" key={index}><span className="skeleton-block w-40" /><span className="skeleton-block w-80" /><span className="skeleton-block w-60" /></div>)}</div>
+  </div>;
 }
 export function Empty({ title, children, action }) {
   return <section className="empty-state"><span className="empty-symbol" aria-hidden="true"><svg viewBox="0 0 40 40" fill="none"><path d="m20 5 13 7.2v15.6L20 35l-13-7.2V12.2L20 5Z" /><path d="m7 12.2 13 7.4 13-7.4M20 19.6V35" /><path d="M14.5 9 27.8 16.5" /></svg></span><h3>{title}</h3><p>{children}</p>{action}</section>;
@@ -40,18 +51,33 @@ export function NotFoundPage() {
 export function MoreMenu({ label, items }) {
   const [open, setOpen] = useState(false);
   const root = useRef(null);
+  const trigger = useRef(null);
   const menuId = useId();
   useEffect(() => {
     if (!open) return undefined;
+    const menuItems = () => [...(root.current?.querySelectorAll('[role="menuitem"]:not(:disabled)') || [])];
+    menuItems()[0]?.focus();
     const close = (event) => { if (!root.current?.contains(event.target)) setOpen(false); };
-    const escape = (event) => { if (event.key === 'Escape') setOpen(false); };
+    const keys = (event) => {
+      if (event.key === 'Escape') { setOpen(false); trigger.current?.focus(); return; }
+      if (event.key === 'Tab') { setOpen(false); return; }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      const list = menuItems();
+      if (!list.length) return;
+      event.preventDefault();
+      const index = list.indexOf(document.activeElement);
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? list.length - 1
+        : event.key === 'ArrowDown' ? (index + 1) % list.length : (index - 1 + list.length) % list.length;
+      list[next].focus();
+    };
     document.addEventListener('pointerdown', close);
-    document.addEventListener('keydown', escape);
-    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape); };
+    document.addEventListener('keydown', keys);
+    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', keys); };
   }, [open]);
   return <div className="more-menu" ref={root}>
-    <button type="button" className="icon-button" aria-label={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined} onClick={() => setOpen((value) => !value)}><span aria-hidden="true">⋯</span></button>
-    {open && <div className="more-menu-list" role="menu" id={menuId}>{items.filter(Boolean).map((item) => <button key={item.label} type="button" role="menuitem" className={item.danger ? 'danger' : ''} disabled={item.disabled} onClick={() => { setOpen(false); item.onSelect(); }}>{item.label}</button>)}</div>}
+    <button ref={trigger} type="button" className="icon-button" aria-label={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined} onClick={() => setOpen((value) => !value)}
+      onKeyDown={(event) => { if (event.key === 'ArrowDown' && !open) { event.preventDefault(); setOpen(true); } }}><span aria-hidden="true">⋯</span></button>
+    {open && <div className="more-menu-list" role="menu" id={menuId} aria-label={label}>{items.filter(Boolean).map((item) => <button key={item.label} type="button" role="menuitem" className={item.danger ? 'danger' : ''} disabled={item.disabled} onClick={() => { setOpen(false); trigger.current?.focus(); item.onSelect(); }}>{item.label}</button>)}</div>}
   </div>;
 }
 

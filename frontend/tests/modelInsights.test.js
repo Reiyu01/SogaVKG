@@ -18,3 +18,15 @@ test('version diff detects modifications to id properties and ignores only proje
   assert.deepEqual(modelDiff(before, [{ entity: 'Item', properties: { id: { column: 'id' } } }]), []);
   assert.deepEqual(modelDiff(before, [{ entity: 'Other' }]).map((item) => item.change), ['移除', '新增']);
 });
+test('suggestions include counting and grouping questions without duplicates', () => {
+  const mappings = [
+    { entity: 'Asset', label: '資產', properties: { status: { column: 'status', label: '狀態' } } },
+    { entity: 'Room', label: '教室' },
+  ];
+  const questions = suggestedQuestions(mappings);
+  assert.ok(questions.includes('資產 共有幾筆資料？'));
+  assert.ok(questions.includes('依「狀態」統計 資產 的筆數。'));
+  assert.ok(questions.includes('列出 教室 的資料。'));
+  assert.equal(new Set(questions).size, questions.length);
+  assert.ok(questions.length <= 6);
+});

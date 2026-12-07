@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Badge, Empty, Loading, PageHeader } from '../ui';
+import { toast } from '../feedback';
 import { authenticatedFetch, formatApiError, useResource } from '../api';
 import { apiUrl } from '../config';
 import { suggestedQuestions } from '../modelInsights';
@@ -46,7 +47,31 @@ function compactResponse(response) {
     translated_query: response.translated_query ? { tool_calls: (response.translated_query.tool_calls || []).slice(0, 20) } : undefined,
   };
 }
-function Answer({ item }) {
+function answerText(item) {
+  const data = item.response || {};
+  const rows = data.result?.data || [];
+  const fields = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+  const table = rows.length ? `\n\n${fields.join('\t')}\n${rows.map((row) => fields.map((field) => cellText(row[field])).join('\t')).join('\n')}` : '';
+  return `${data.reply || item.error || ''}${table}`.trim();
+}
+function AnswerSources({ data }) {
+  const sources = [...new Map((data?.adaptive_summaries || []).filter((step) => step.entity || step.source)
+    .map((step) => [`${step.entity || ''}|${step.source || ''}`, step])).values()].slice(0, 6);
+  if (!sources.length) return null;
+  return <div className="answer-sources" aria-label="資料出處"><span>資料出處</span>{sources.map((step) => <span className="answer-source" key={`${step.entity}|${step.source}`} title={step.source || ''}>{step.entity || '資料'}{step.source ? <small> · {step.source}</small> : null}</span>)}</div>;
+}
+function AnswerActions({ item, question, onRetry, disabled }) {
+  const [copied, setCopied] = useState(false);
+  async function copy() {
+    try { await navigator.clipboard.writeText(answerText(item)); setCopied(true); setTimeout(() => setCopied(false), 1800); }
+    catch { toast('無法存取剪貼簿，請手動選取文字複製。', 'error'); }
+  }
+  return <div className="answer-actions">
+    <button type="button" className="toolbar-button" onClick={copy}>{copied ? '已複製 ✓' : '複製答案'}</button>
+    {question && <button type="button" className="toolbar-button" disabled={disabled} onClick={() => onRetry(question)}>重新查詢</button>}
+  </div>;
+}
+function Answer({ item, question, onRetry, busy }) {
   if (item.loading) return <><Loading text={item.activity || 'AI 正在查詢資料…'} />{item.trace?.length > 0 && <ol className="step-list">{item.trace.map((step, index) => <li key={index}><span className="step-number">{step.error ? '!' : step.done ? '✓' : '…'}</span><div><strong>{step.entity || step.tool}</strong><div className="muted">{step.source || '正在選擇資料來源'}{step.done ? ` · ${step.count ?? 0} 筆${step.hasMore ? ' · 還有後續資料' : step.complete ? ' · 本次結果完整' : ''}` : ''}</div>{step.error && <small>{step.error}</small>}</div></li>)}</ol>}</>;
   const data = item.response;
   const rows = data?.result?.data || [];
@@ -77,6 +102,8 @@ function Answer({ item }) {
     {data?.verified_aggregations?.filter((item) => item.aggregation?.operation === 'group_count' && !(aggregation?.operation === 'group_count' && data.result?.entity === item.entity && aggregation.group_by === item.aggregation.group_by)).map((item, index) => <section className="card" style={{ marginTop: 14 }} key={`${item.entity}-${item.aggregation.group_by}-${index}`}><strong>系統精確分組統計 · {item.entity} · {item.aggregation.group_by}</strong><small style={{ display: 'block', marginTop: 5 }}>共統計 {item.aggregation.total_record_count} 筆有效資料{item.display_truncated ? `；以下顯示前 ${item.data.length} 個分組` : ''}</small><div className="table-scroll" style={{ marginTop: 10 }}><table><thead><tr><th>{item.aggregation.group_by}</th><th>筆數</th></tr></thead><tbody>{(item.data || []).map((group, groupIndex) => <tr key={`${String(group.value)}-${groupIndex}`}><td>{cellText(group.value)}</td><td>{group.count}</td></tr>)}</tbody></table></div></section>)}
     {data?.adaptive_summaries?.length > 0 && <details style={{ marginTop: 16 }}><summary>工具查詢紀錄 · {data.adaptive_summaries.length} 次</summary><ol className="step-list">{data.adaptive_summaries.map((step, index) => <li key={step.step_id || index}><span className="step-number">{step.error ? '!' : '✓'}</span><div><strong>{step.entity || step.tool}</strong><div className="muted">{step.source || '來源未提供'} · {step.operation === 'count' ? `精確計數 ${step.result_count} 筆` : `${step.result_count ?? 0} 筆`}{Number.isFinite(step.duration_ms) ? ` · ${step.duration_ms} ms` : ''}</div>{step.error && <small>{step.error}</small>}</div></li>)}</ol></details>}
     {data?.translated_query && <details style={{ marginTop: 12 }}><summary>技術細節</summary><pre>{JSON.stringify(data.translated_query, null, 2)}</pre></details>}
+    <AnswerSources data={data} />
+    <AnswerActions item={item} question={question} onRetry={onRetry} disabled={busy} />
   </>;
 }
 
@@ -94,9 +121,9 @@ export default function AskPage({ projectId }) {
   useEffect(() => setMessages(turnsToMessages(readTurns(projectId))), [projectId]);
   useEffect(() => () => controller.current?.abort(), []);
   useEffect(() => { if (history.current) history.current.scrollTop = history.current.scrollHeight; }, [messages]);
-  async function submit(event) {
-    event.preventDefault();
-    const text = question.trim();
+  async function submit(event, override) {
+    event?.preventDefault();
+    const text = (override ?? question).trim();
     if (!text || controller.current) return;
     const previousTurns = readTurns(projectId);
     const current = new AbortController();
@@ -186,10 +213,10 @@ export default function AskPage({ projectId }) {
     <PageHeader title="AI 查詢" description="可以接續前一題追問；需要最新資料時，AI 會重新查詢來源。" actions={<button disabled={busy || !messages.length} onClick={() => { try { sessionStorage.removeItem(memoryKey(projectId)); } catch { /* Storage is optional. */ } setMessages([]); }}>清除對話</button>} />
     <div className="chat-history" ref={history}>
       {!messages.length && <><Empty title="從你的資料開始提問">可描述要查詢的資料類型、條件與希望取得的欄位；跨來源問題需要已設定的資料關係。</Empty>
-        {!!suggestedQuestions(mappings.data?.mappings).length && <div className="chat-suggestions" aria-label="建議問題">{suggestedQuestions(mappings.data?.mappings).map((text) => <button key={text} onClick={() => setQuestion(text)}>{text}<span aria-hidden="true">↗</span></button>)}</div>}
+        {!!suggestedQuestions(mappings.data?.mappings).length && <div className="chat-suggestions" aria-label="建議問題">{suggestedQuestions(mappings.data?.mappings).map((text) => <button type="button" key={text} onClick={() => text.includes('請填入') ? setQuestion(text) : submit(null, text)}>{text}<span aria-hidden="true">↗</span></button>)}</div>}
         {mappings.data && !mappings.data.mappings?.length && <Link to={`/projects/${projectId}/build`}>先設定資料模型 →</Link>}
       </>}
-      {messages.map((item) => <article className={`chat-message ${item.user ? 'chat-user' : ''}`} key={item.id}>{item.user ? <div style={{ whiteSpace: 'pre-wrap' }}>{item.user}</div> : <Answer item={item} />}</article>)}
+      {messages.map((item, index) => <article className={`chat-message ${item.user ? 'chat-user' : ''}`} key={item.id}>{item.user ? <div style={{ whiteSpace: 'pre-wrap' }}>{item.user}</div> : <Answer item={item} question={messages[index - 1]?.user} busy={busy} onRetry={(text) => submit(null, text)} />}</article>)}
     </div>
     <form className="chat-composer" onSubmit={submit}>
       <textarea aria-label="查詢問題" placeholder="輸入問題，例如：列出指定資料類型的資料…" value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form.requestSubmit(); } }} />

@@ -84,12 +84,12 @@ export function SourceStep({ addHttpOpenApiResource, buildSources, fixedProjectI
                     background:
                     sourceType === type
                         ? 'var(--accent-soft)'
-                        : '#fff',
+                        : 'var(--surface)',
 
                     color:
                     sourceType === type
-                        ? 'var(--accent)'
-                        : '#444',
+                        ? 'var(--accent-strong)'
+                        : 'var(--text)',
 
                     borderRadius: 8,
                     padding: '9px 14px',
@@ -222,7 +222,7 @@ export function SourceStep({ addHttpOpenApiResource, buildSources, fixedProjectI
                 style={{
                 marginTop: 14,
                 padding: 12,
-                background: '#eaf7ef',
+                background: 'var(--success-soft)',
                 borderRadius: 8,
                 fontSize: 13,
                 }}
@@ -255,14 +255,14 @@ export function TableSelectionStep({ buildSources, entities, existingMappings, m
             </div>
         )}
 
-        {mappingTemplates.length > 0 && <label style={{ display: 'block', marginBottom: 16, padding: 12, borderRadius: 8, background: '#f5f8fc', fontSize: 13 }}>
+        {mappingTemplates.length > 0 && <label style={{ display: 'block', marginBottom: 16, padding: 12, borderRadius: 8, background: 'var(--surface-subtle)', fontSize: 13 }}>
           套用語意範本（選用）
           <select value={selectedTemplateId} onChange={(event) => {
             const id = event.target.value;
             setSelectedTemplateId(id);
             const template = mappingTemplates.find((item) => item.id === id);
             if (template) setEntities((current) => applyMappingTemplate(current, template, existingMappings));
-          }} style={{ display: 'block', width: '100%', marginTop: 6, padding: 9, border: '1px solid var(--border-strong)', borderRadius: 7, background: '#fff' }}>
+          }} style={{ display: 'block', width: '100%', marginTop: 6, padding: 9, border: '1px solid var(--border-strong)', borderRadius: 7, background: 'var(--surface)' }}>
             <option value="">選擇範本…</option>
             {mappingTemplates.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
           </select>
@@ -281,7 +281,7 @@ export function TableSelectionStep({ buildSources, entities, existingMappings, m
                 borderRadius: 10,
                 padding: 16,
                 marginBottom: 16,
-                background: '#fff',
+                background: 'var(--surface)',
             }}
             >
             {table._first && <h4>{table._sourceName}</h4>}
@@ -306,7 +306,7 @@ export function TableSelectionStep({ buildSources, entities, existingMappings, m
                 <div
                     style={{
                     fontSize: 12,
-                    color: '#888',
+                    color: 'var(--subtle)',
                     marginTop: 3,
                     }}
                 >
@@ -324,7 +324,7 @@ export function TableSelectionStep({ buildSources, entities, existingMappings, m
                       return itemDefinition ? applyEntityTemplate(item, itemDefinition, activeTemplate.relations, [...updated, ...existingMappings]) : item;
                     });
                   });
-                }} style={{ marginTop: 8, padding: 6, maxWidth: '100%', border: '1px solid var(--border-strong)', borderRadius: 6, background: '#fff', fontSize: 12 }}>
+                }} style={{ marginTop: 8, padding: 6, maxWidth: '100%', border: '1px solid var(--border-strong)', borderRadius: 6, background: 'var(--surface)', fontSize: 12 }}>
                   <option value="">選擇語意類型…</option>
                   {mappingTemplates.find((item) => item.id === selectedTemplateId)?.entities.filter((item) => !usedTemplateEntities.has(item.entity) || item.entity === currentMappedEntity?.entity).map((item) => <option key={item.entity} value={item.entity}>{item.entity} · {item.label}</option>)}
                 </select>}
@@ -792,7 +792,7 @@ export function EntityFieldsStep({ buildSources, entities, generatingDescription
                         <div
                         style={{
                             textAlign: 'center',
-                            color: '#999',
+                            color: 'var(--subtle)',
                         }}
                         >
                         →
@@ -845,7 +845,7 @@ export function EntityFieldsStep({ buildSources, entities, generatingDescription
                             border:
                             '1px solid var(--border)',
                             borderRadius: 7,
-                            background: '#fff',
+                            background: 'var(--surface)',
                         }}
                         >
                         <option value="string">
@@ -942,7 +942,7 @@ export function RelationsStep({ entities, existingMappings, selectedTables, setE
                 <span
                     style={{
                     fontWeight: 400,
-                    color: '#888',
+                    color: 'var(--subtle)',
                     fontSize: 12,
                     marginLeft: 8,
                     }}
@@ -959,7 +959,7 @@ export function RelationsStep({ entities, existingMappings, selectedTables, setE
                     }];
                     setEntities(next);
                   }}
-                  style={{ float: 'right', border: '1px solid var(--accent)', borderRadius: 7, padding: '6px 9px', color: 'var(--accent)', background: '#fff', cursor: 'pointer', fontSize: 12 }}
+                  style={{ float: 'right', border: '1px solid var(--accent)', borderRadius: 7, padding: '6px 9px', color: 'var(--accent)', background: 'var(--surface)', cursor: 'pointer', fontSize: 12 }}
                 >
                   ＋ 新增關係
                 </button>
@@ -979,7 +979,7 @@ export function RelationsStep({ entities, existingMappings, selectedTables, setE
                         background: 'var(--surface-subtle)',
                     }}
                     >
-                    <div style={{ position: 'relative', marginBottom: 12, padding: '10px 36px 10px 12px', borderRadius: 7, background: '#eef6ff', color: 'var(--text)', fontSize: 13 }}>
+                    <div style={{ position: 'relative', marginBottom: 12, padding: '10px 36px 10px 12px', borderRadius: 7, background: 'var(--accent-soft)', color: 'var(--text)', fontSize: 13 }}>
                       <strong>目前的對應：</strong> {entity.entity}.<code>{relation.foreignKey || '來源欄位'}</code> → {relation.targetEntity || '目標資料類型'}.<code>{relation.targetKey || '唯一編號欄位'}</code>
                       <button
                         onClick={() => {
@@ -1112,7 +1112,7 @@ export function RelationsStep({ entities, existingMappings, selectedTables, setE
                             padding: '9px 11px',
                             border: '1px solid var(--border)',
                             borderRadius: 7,
-                            background: '#fff',
+                            background: 'var(--surface)',
                             }}
                         >
                             {relationTargets.map(
@@ -1182,7 +1182,7 @@ export function RelationsStep({ entities, existingMappings, selectedTables, setE
                         marginTop: 14,
                         padding: 12,
                         borderRadius: 8,
-                        background: '#fff',
+                        background: 'var(--surface)',
                         fontSize: 13,
                         }}
                     >
@@ -1200,7 +1200,7 @@ export function RelationsStep({ entities, existingMappings, selectedTables, setE
                         <div
                         style={{
                             marginTop: 4,
-                            color: '#999',
+                            color: 'var(--subtle)',
                             fontSize: 12,
                         }}
                         >
@@ -1309,7 +1309,7 @@ export function ReviewStep({ entities, selectedTables }) {
                     style={{
                     marginTop: 10,
                     paddingTop: 8,
-                    borderTop: '1px solid #cbdceb',
+                    borderTop: '1px solid var(--border-strong)',
                     fontSize: 12,
                     color: 'var(--muted)',
                     }}
@@ -1338,7 +1338,7 @@ export function ReviewStep({ entities, selectedTables }) {
             ) && (
             <div
                 style={{
-                color: '#888',
+                color: 'var(--subtle)',
                 fontSize: 13,
                 }}
             >
@@ -1366,7 +1366,7 @@ export function ReviewStep({ entities, selectedTables }) {
                     {entity.entity}
                     </strong>
 
-                    <span style={{ color: '#888' }}>
+                    <span style={{ color: 'var(--subtle)' }}>
                     ──[
                     {relation.relationshipType}
                     ]──→
@@ -1379,7 +1379,7 @@ export function ReviewStep({ entities, selectedTables }) {
                     <span
                     style={{
                         marginLeft: 'auto',
-                        color: '#999',
+                        color: 'var(--subtle)',
                         fontSize: 12,
                     }}
                     >
@@ -1647,14 +1647,14 @@ export function PublishStep({ buildError, entities, fixedProjectId, job, knowled
             </div>
         </div>
 
-        {fixedProjectId && <div style={{ marginBottom: 18, padding: 14, border: '1px solid #d8dee8', borderRadius: 8 }}>
+        {fixedProjectId && <div style={{ marginBottom: 18, padding: 14, border: '1px solid var(--border)', borderRadius: 8 }}>
           <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start' }}>
             <input type="checkbox" checked={saveToResourceLibrary} onChange={(event) => setSaveToResourceLibrary(event.target.checked)} />
             <span><strong>同時保存至資源庫</strong><small style={{ display: 'block', color: 'var(--muted)', marginTop: 3 }}>保存 Mapping 和不含密碼的來源描述，稍後可套用到其他專案。</small></span>
           </label>
           {saveToResourceLibrary && <label style={{ display: 'block', margin: '12px 0 0 27px' }}>可見範圍<select value={resourceVisibilityScope} onChange={(event) => setResourceVisibilityScope(event.target.value)} style={{ display: 'block', marginTop: 5 }}><option value="private">私人（只有我和管理者）</option><option value="project">此專案成員</option><option value="organization">組織內所有登入使用者</option></select></label>}
         </div>}
-        {resourceSaveError && <div role="alert" style={{ marginBottom: 12, color: '#993c1d' }}>{resourceSaveError} <button onClick={async () => { try { await savePublishedResource(); } catch (error) { setResourceSaveError(`保存失敗：${error.message}`); } }}>重試保存</button></div>}
+        {resourceSaveError && <div role="alert" style={{ marginBottom: 12, color: 'var(--danger)' }}>{resourceSaveError} <button onClick={async () => { try { await savePublishedResource(); } catch (error) { setResourceSaveError(`保存失敗：${error.message}`); } }}>重試保存</button></div>}
 
         <div
             style={{
@@ -1674,7 +1674,7 @@ export function PublishStep({ buildError, entities, fixedProjectId, job, knowled
                 background:
                 job?.status === 'running' ||
                 job?.status === 'pending'
-                    ? '#aaa'
+                    ? 'var(--subtle)'
                     : 'var(--accent)',
 
                 color: 'white',
@@ -1701,8 +1701,8 @@ export function PublishStep({ buildError, entities, fixedProjectId, job, knowled
         {buildError && (
             <div
             style={{
-                background: '#faece7',
-                color: '#993c1d',
+                background: 'var(--danger-soft)',
+                color: 'var(--danger)',
                 padding: 12,
                 borderRadius: 8,
                 marginBottom: 14,
@@ -1712,13 +1712,13 @@ export function PublishStep({ buildError, entities, fixedProjectId, job, knowled
             </div>
         )}
         {validation && (
-          <div style={{ marginBottom: 16, padding: 12, borderRadius: 8, background: validation.valid ? '#eaf7ef' : '#faece7', color: validation.valid ? '#0f6e56' : '#993c1d', fontSize: 13 }}>
+          <div style={{ marginBottom: 16, padding: 12, borderRadius: 8, background: validation.valid ? 'var(--surface-subtle)' : 'var(--danger-soft)', color: validation.valid ? 'var(--success)' : 'var(--danger)', fontSize: 13 }}>
             <strong>{validation.valid ? '✓ Mapping 驗證通過' : 'Mapping 驗證失敗'}</strong>
             {validation.errors?.map((item) => <div key={item}>• {item}</div>)}
-            {validation.warnings?.map((item) => <div key={item} style={{ color: '#8a5a00' }}>⚠ {item}</div>)}
+            {validation.warnings?.map((item) => <div key={item} style={{ color: 'var(--warning)' }}>⚠ {item}</div>)}
           </div>
         )}
-        {preview && <div style={{ marginBottom: 16, padding: 12, border: '1px solid var(--border)', borderRadius: 8, fontSize: 13 }}><strong>投影預覽</strong>{preview.entities.map((item) => { const duplicates = item.duplicate_primary_keys; const hasQualityIssues = item.missing_primary_key_samples.length > 0 || item.relations.some((relation) => relation.unmatched_samples.length) || duplicates?.duplicate_key_count; return <div key={item.entity} style={{ marginTop: 8 }}><b>{item.entity}</b>：可投影 {item.nodes} 節點，跳過 {item.skipped_missing_primary_key}；{duplicates?.duplicate_key_count > 0 && <span style={{ color: '#8a5a00' }}> ⚠ 重複主鍵 {duplicates.duplicate_key_count} 組（多出 {duplicates.duplicate_row_count} 筆）</span>}{item.relations.map((relation) => <span key={relation.name}> {relation.name} {relation.matched}/{relation.candidates}（未匹配 {relation.unmatched}）</span>)}{hasQualityIssues && <details><summary>查看資料品質問題樣本</summary><pre style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify({ missing_primary_key: item.missing_primary_key_samples, duplicate_primary_keys: duplicates?.samples || [], unmatched_relations: item.relations.filter((relation) => relation.unmatched_samples.length).map((relation) => ({ relation: relation.name, rows: relation.unmatched_samples })) }, null, 2)}</pre></details>}</div>; })}</div>}
+        {preview && <div style={{ marginBottom: 16, padding: 12, border: '1px solid var(--border)', borderRadius: 8, fontSize: 13 }}><strong>投影預覽</strong>{preview.entities.map((item) => { const duplicates = item.duplicate_primary_keys; const hasQualityIssues = item.missing_primary_key_samples.length > 0 || item.relations.some((relation) => relation.unmatched_samples.length) || duplicates?.duplicate_key_count; return <div key={item.entity} style={{ marginTop: 8 }}><b>{item.entity}</b>：可投影 {item.nodes} 節點，跳過 {item.skipped_missing_primary_key}；{duplicates?.duplicate_key_count > 0 && <span style={{ color: 'var(--warning)' }}> ⚠ 重複主鍵 {duplicates.duplicate_key_count} 組（多出 {duplicates.duplicate_row_count} 筆）</span>}{item.relations.map((relation) => <span key={relation.name}> {relation.name} {relation.matched}/{relation.candidates}（未匹配 {relation.unmatched}）</span>)}{hasQualityIssues && <details><summary>查看資料品質問題樣本</summary><pre style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify({ missing_primary_key: item.missing_primary_key_samples, duplicate_primary_keys: duplicates?.samples || [], unmatched_relations: item.relations.filter((relation) => relation.unmatched_samples.length).map((relation) => ({ relation: relation.name, rows: relation.unmatched_samples })) }, null, 2)}</pre></details>}</div>; })}</div>}
 
         {job && (
             <>
@@ -1729,10 +1729,10 @@ export function PublishStep({ buildError, entities, fixedProjectId, job, knowled
                 borderRadius: 8,
                 background:
                     job.status === 'done'
-                    ? '#eaf7ef'
+                    ? 'var(--success-soft)'
                     : job.status === 'failed'
-                    ? '#faece7'
-                    : '#eef4fb',
+                    ? 'var(--danger-soft)'
+                    : 'var(--accent-soft)',
                 }}
             >
                 Status：
@@ -1786,12 +1786,12 @@ export function PublishStep({ buildError, entities, fixedProjectId, job, knowled
             )}
 
             {job.status === 'done' && job.result && (
-                <div style={{ marginTop: 14, padding: 14, border: '1px solid #b7dfc5', borderRadius: 8, fontSize: 13 }}>
+                <div style={{ marginTop: 14, padding: 14, border: '1px solid var(--border-strong)', borderRadius: 8, fontSize: 13 }}>
                     <strong>發布報告（{job.result.mode === 'projection' ? '唯讀圖譜投影' : job.result.mode}）</strong>
                     {job.result.data_quality_note && <div className="muted" style={{ marginTop: 6 }}>{job.result.data_quality_note}</div>}
                     {job.result.entities?.map((item) => <div key={item.entity} style={{ marginTop: 7 }}>{item.entity}：新增 {item.created}，更新 {item.updated}，未變更 {item.unchanged}，跳過 {item.skipped_missing_primary_key}{item.deletion_candidates ? `，清理候選 ${item.deletion_candidates}` : ''}</div>)}
                     {job.result.relations?.map((item, index) => <div key={`${item.entity}-${item.relation}-${index}`} style={{ marginTop: 4, color: 'var(--muted)' }}>{item.entity}.{item.relation}：處理 {item.processed} 筆</div>)}
-                    {job.result.data_quality?.filter((item) => item.duplicate_primary_keys?.duplicate_key_count).map((item) => <div key={item.entity} style={{ marginTop: 4, color: '#8a5a00' }}>⚠ {item.entity}：重複主鍵 {item.duplicate_primary_keys.duplicate_key_count} 組（多出 {item.duplicate_primary_keys.duplicate_row_count} 筆）</div>)}
+                    {job.result.data_quality?.filter((item) => item.duplicate_primary_keys?.duplicate_key_count).map((item) => <div key={item.entity} style={{ marginTop: 4, color: 'var(--warning)' }}>⚠ {item.entity}：重複主鍵 {item.duplicate_primary_keys.duplicate_key_count} 組（多出 {item.duplicate_primary_keys.duplicate_row_count} 筆）</div>)}
                 </div>
             )}
 
@@ -1800,9 +1800,9 @@ export function PublishStep({ buildError, entities, fixedProjectId, job, knowled
                 style={{
                     marginTop: 14,
                     padding: 14,
-                    background: '#eaf7ef',
+                    background: 'var(--surface-subtle)',
                     borderRadius: 8,
-                    color: '#23633c',
+                    color: 'var(--success)',
                 }}
                 >
                 ✓ Mapping 已發布，可前往知識圖譜探索資料
@@ -1814,9 +1814,9 @@ export function PublishStep({ buildError, entities, fixedProjectId, job, knowled
                 style={{
                     marginTop: 14,
                     padding: 14,
-                    background: '#faece7',
+                    background: 'var(--danger-soft)',
                     borderRadius: 8,
-                    color: '#993c1d',
+                    color: 'var(--danger)',
                 }}
                 >
                 ✕ Mapping 發布失敗

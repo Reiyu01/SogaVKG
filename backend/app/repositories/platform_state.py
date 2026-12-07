@@ -1654,6 +1654,19 @@ class PlatformStateRepository:
             rows = connection.execute("SELECT project_id, COUNT(*) FROM source_profiles WHERE project_id IS NOT NULL GROUP BY project_id").fetchall()
         return {row[0]: row[1] for row in rows}
 
+    def latest_activity_by_project(self) -> dict[str, str]:
+        """Newest change per project across sources, relation rules and published versions (ISO timestamps)."""
+        query = """
+            SELECT project_id, MAX(ts) FROM (
+                SELECT project_id, updated_at AS ts FROM source_profiles WHERE project_id IS NOT NULL
+                UNION ALL SELECT project_id, updated_at FROM relation_rules
+                UNION ALL SELECT project_id, created_at FROM mapping_versions
+            ) GROUP BY project_id
+        """
+        with self._connection() as connection:
+            rows = connection.execute(query).fetchall()
+        return {row[0]: row[1] for row in rows if row[1]}
+
     def count_sources(self, project_id: str) -> int:
         with self._connection() as connection:
             return connection.execute("SELECT COUNT(*) FROM source_profiles WHERE project_id=?", (project_id,)).fetchone()[0]
