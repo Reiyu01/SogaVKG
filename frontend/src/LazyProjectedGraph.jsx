@@ -6,7 +6,13 @@ import { request, useUnsavedChanges } from './api';
 import GraphSourceLegend from './GraphSourceLegend';
 
 const stateKey = (projectId) => `sogavkg:graph-view:${projectId}`;
-const palette = ['#185fa5', '#13734d', '#8056b3', '#a26419', '#247f8c', '#a44572'];
+// Data-type colors: the brand teal first, then hues that stay distinguishable on white.
+const palette = ['#087e8b', '#3b6fd8', '#8056b3', '#b4691b', '#13734d', '#b8456f', '#5f6f2a', '#2f8fb0'];
+function paletteColor(key) {
+  let hash = 0;
+  for (const character of String(key || '')) hash = (hash * 31 + character.codePointAt(0)) >>> 0;
+  return palette[hash % palette.length];
+}
 const escapeXml = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character]);
 function graphNodeColor(node, metadata) {
   const color = metadata[node.data.entity]?.color;
@@ -28,7 +34,7 @@ function createGraphExportSvg(nodes, edges, metadata) {
   const graphWidth = Math.max(1, maxX - minX);
   const graphHeight = Math.max(1, maxY - minY);
   const width = Math.ceil(graphWidth + padding * 2);
-  const sourceNames = [...new Map(Object.values(metadata).map((item) => [item.name, item])).values()];
+  const sourceNames = [...new Map(Object.entries(metadata).map(([entity, item]) => [item.label || entity, { name: item.label || entity, color: item.color }])).values()];
   const legendColumns = Math.max(1, Math.floor((width - padding * 2) / 240));
   const legendRows = Math.ceil(sourceNames.length / legendColumns);
   const footerHeight = Math.max(62, legendRows * 22 + 24);
@@ -72,7 +78,7 @@ function displayNode(node) {
   const subtitle = node.data.kind === 'group'
     ? `${node.data.group.kind === 'drive' ? 'Drive · ' : node.data.group.kind === 'sheets' ? 'Sheets · ' : ''}${node.data.memberCount} 個概念`
     : `${node.data.kind === 'entity' ? '資料類型' : node.data.entity} · ${node.data.sourceName || '來源未標示'}`;
-  return { ...node, sourcePosition: 'right', targetPosition: 'left', data: { ...node.data, label: <div><strong>{node.data.displayName || node.data.entity}</strong><div style={{ fontSize: 11, color: '#64748b' }}>{subtitle}</div></div> } };
+  return { ...node, sourcePosition: 'right', targetPosition: 'left', data: { ...node.data, label: <div className={`graph-node-label kind-${node.data.kind}`}><strong>{node.data.displayName || node.data.entity}</strong><div className="graph-node-subtitle">{subtitle}</div></div> } };
 }
 function writeSnapshot(projectId, snapshot) {
   if (!snapshot) return;
@@ -84,19 +90,19 @@ function groupNode(group, index) {
   return displayNode({
     id: `group:${group.id}`, position: { x: 70 + index % 4 * 245, y: 70 + Math.floor(index / 4) * 125 },
     data: { kind: 'group', group, displayName: group.label, memberCount: group.member_count },
-    style: { width: 210, border: '2px solid #185fa5', borderRadius: 12, background: '#eef6ff' },
+    style: { width: 210, border: '1.5px solid #087e8b', borderLeft: '6px solid #087e8b', borderRadius: 12, background: '#effafa', boxShadow: '0 2px 8px rgba(23, 44, 59, .08)' },
   });
 }
 
 function conceptNodes(page, position, offset) {
   return page.nodes.map((entity, index) => {
-    const color = palette[entity.source_name.length % palette.length];
+    const color = paletteColor(entity.id);
     return displayNode({
       id: `entity:${entity.id}`,
       position: { x: position.x + ((offset + index) % 4) * 245, y: position.y + Math.floor((offset + index) / 4) * 125 },
       data: { kind: 'entity', entity: entity.id, displayName: entity.label, groupId: page.group.id,
         sourceName: entity.source_name, color, relations: page.edges.filter((edge) => edge.source === entity.id) },
-      style: { width: 210, border: `2px solid ${color}`, borderRadius: 12, background: '#f7fbff' },
+      style: { width: 210, border: `1.5px solid ${color}`, borderLeft: `6px solid ${color}`, borderRadius: 12, background: '#fff', boxShadow: '0 2px 8px rgba(23, 44, 59, .08)' },
     });
   });
 }
@@ -302,7 +308,8 @@ function LazyProjectedGraph({ projectId }) {
   const groupListRequest = useRef(null);
   const lifecycle = useRef(null);
   const metadata = useMemo(() => Object.fromEntries(nodes.filter((node) => node.data.kind === 'entity')
-    .map(({ data }) => [data.entity, { name: data.sourceName, color: data.color }])), [nodes]);
+    .map(({ data }) => [data.entity, { name: data.sourceName, label: data.displayName || data.entity, color: data.color }])), [nodes]);
+  const typeLegend = useMemo(() => Object.fromEntries(Object.entries(metadata).map(([entity, item]) => [entity, { name: item.label || entity, color: item.color }])), [metadata]);
   const visibleEdges = useMemo(() => {
     const visible = new Set(nodes.map((node) => node.id));
     const concepts = nodes.filter((node) => node.data.kind === 'entity');
@@ -493,7 +500,7 @@ function LazyProjectedGraph({ projectId }) {
         const known = new Set(remaining.map((item) => item.id));
         const additions = graph.nodes.filter((item) => { if (known.has(item.id)) return false; known.add(item.id); return true; });
         const baseY = remaining.reduce((value, item) => Math.max(value, item.position.y), 0) + 150;
-        return [...remaining, ...additions.map((item, index) => displayNode({ id: item.id, position: { x: node.position.x + (index % 3) * 245, y: baseY + Math.floor(index / 3) * 130 }, data: { ...item, kind: 'record', groupId: node.data.groupId, displayName: item.label, sourceName: metadata[item.entity]?.name }, style: { width: 210, border: `2px solid ${metadata[item.entity]?.color || palette[0]}`, borderRadius: 10, background: '#fff' } }))];
+        return [...remaining, ...additions.map((item, index) => displayNode({ id: item.id, position: { x: node.position.x + (index % 3) * 245, y: baseY + Math.floor(index / 3) * 130 }, data: { ...item, kind: 'record', groupId: node.data.groupId, displayName: item.label, sourceName: metadata[item.entity]?.name }, style: { width: 210, border: `1px solid ${metadata[item.entity]?.color || palette[0]}`, borderLeft: `4px solid ${metadata[item.entity]?.color || palette[0]}`, borderRadius: 10, background: '#fff' } }))];
       });
       const relationEdges = graph.edges.map((edge) => ({ ...edge, label: edge.type, type: 'default' }));
       if (isEntity) relationEdges.push(...graph.nodes.map((item) => ({ id: `${node.id}:${item.id}`, source: node.id, target: item.id, label: '實例' })));
@@ -642,14 +649,20 @@ function LazyProjectedGraph({ projectId }) {
   const selectedGroupPage = groupPaging[lastGroup];
   const groupNodes = nodes.filter((node) => node.data.kind === 'group');
   return <div className="graph-workspace" aria-busy={!ready} style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: 0 }}>
-    <div className="graph-toolbar" style={{ padding: '12px 18px', background: '#fff', borderBottom: '1px solid #e1e7ef' }}>
-      <div className="row-between"><div><strong>知識圖譜</strong><small style={{ marginLeft: 12 }}>目前載入 {nodes.length} 個節點 · {visibleEdges.length} 條連線</small></div><div className="actions">
-        {[['network', '網路'], ['tree', '分層'], ['radial', '環狀']].map(([value, label]) => <button key={value} aria-pressed={activeLayout === value} className={activeLayout === value ? 'primary' : ''} onClick={() => arrange(value)}>{label}</button>)}
-        <button disabled={!Object.keys(metadata).length && !tableOpen} onClick={() => { setTableOpen(!tableOpen); if (!tableEntity) setTableEntity(Object.keys(metadata)[0] || ''); }}>實例列表</button>
-        {vocabularyEnabled && <button onClick={() => setVocabularyOpen(true)}>詞彙表</button>}
-        <button onClick={() => flow?.fitView({ padding: .25 })}>適合視窗</button><button onClick={downloadGraphPng} disabled={!ready || !nodes.length || exporting}>{exporting ? '產生中…' : '下載 PNG'}</button><button onClick={reset}>重新載入</button>
-      </div></div>
-      {!!groupNodes.length && <div className="actions" style={{ marginTop: 8 }}>
+    <div className="graph-toolbar">
+      <div className="graph-toolbar-row">
+        <div className="graph-toolbar-title"><h1>知識圖譜</h1><small>{nodes.length} 個節點 · {visibleEdges.length} 條連線</small></div>
+        <div className="graph-toolbar-actions">
+          <div className="segmented" role="group" aria-label="圖譜版面">{[['network', '網路'], ['tree', '分層'], ['radial', '環狀']].map(([value, label]) => <button key={value} type="button" aria-pressed={activeLayout === value} className={activeLayout === value ? 'active' : ''} onClick={() => arrange(value)}>{label}</button>)}</div>
+          <span className="toolbar-divider" aria-hidden="true" />
+          <button type="button" className="toolbar-button" aria-pressed={tableOpen} disabled={!Object.keys(metadata).length && !tableOpen} onClick={() => { setTableOpen(!tableOpen); if (!tableEntity) setTableEntity(Object.keys(metadata)[0] || ''); }}>實例列表</button>
+          {vocabularyEnabled && <button type="button" className="toolbar-button" onClick={() => setVocabularyOpen(true)}>詞彙表</button>}
+          <button type="button" className="toolbar-button" onClick={() => flow?.fitView({ padding: .25 })}>適合視窗</button>
+          <button type="button" className="toolbar-button" onClick={downloadGraphPng} disabled={!ready || !nodes.length || exporting}>{exporting ? '產生中…' : '下載 PNG'}</button>
+          <button type="button" className="toolbar-button" onClick={reset}>重新載入</button>
+        </div>
+      </div>
+      {!!groupNodes.length && <div className="graph-toolbar-row graph-group-row">
         <select aria-label="選擇圖譜分組" value={lastGroup || ''} onChange={(event) => setLastGroup(event.target.value || null)}>
           <option value="">選擇分組</option>
           {groupNodes.map((node) => <option key={node.id} value={node.data.group.id}>{node.data.displayName}</option>)}
@@ -661,15 +674,16 @@ function LazyProjectedGraph({ projectId }) {
         {moreGroups && <button type="button" disabled={groupsLoading} onClick={loadMoreGroups}>{groupsLoading ? '載入分組中…' : '載入更多分組'}</button>}
         {(groupsError || selectedGroupPage?.error) && <small role="alert">{groupsError || selectedGroupPage?.error}</small>}
       </div>}
-      <div className="row-between" style={{ marginTop: 8 }}><small role="status">{status}</small><div className="actions"><select aria-label="定位節點" value={locate} onChange={(event) => { setLocate(event.target.value); const node = nodes.find((item) => item.id === event.target.value); if (node) flow?.fitView({ nodes: [node], maxZoom: 1.3, padding: .5 }); }}><option value="">定位節點…</option>{nodes.map((node) => <option key={node.id} value={node.id}>{node.data.displayName} · {node.data.kind === 'group' ? '分組' : node.data.entity}</option>)}</select></div></div>
-      <form onSubmit={searchGraph} className="actions" style={{ marginTop: 10, alignItems: 'center' }} aria-label="搜尋圖譜實例" aria-busy={searchBusy}>
-        <input aria-label="搜尋圖譜實例" placeholder="搜尋未載入的實例…" value={graphSearch} onChange={(event) => setGraphSearch(event.target.value)} />
-        <select aria-label="搜尋資料類型" value={searchEntity} onChange={(event) => setSearchEntity(event.target.value)}><option value="">所有資料類型</option>{Object.keys(metadata).map((entity) => <option key={entity} value={entity}>{entity}</option>)}</select>
-        <button type="submit" disabled={searchBusy}>{searchBusy ? '搜尋中…' : '搜尋圖譜'}</button>
-        {searchMessage && <small role="status">{searchMessage}</small>}
-      </form>
+      <div className="graph-toolbar-row graph-search-row">
+        <form onSubmit={searchGraph} className="graph-search" aria-label="搜尋圖譜實例" aria-busy={searchBusy}>
+          <input aria-label="搜尋圖譜實例" placeholder="搜尋未載入的實例…" value={graphSearch} onChange={(event) => setGraphSearch(event.target.value)} />
+          <select aria-label="搜尋資料類型" value={searchEntity} onChange={(event) => setSearchEntity(event.target.value)}><option value="">所有資料類型</option>{Object.keys(metadata).map((entity) => <option key={entity} value={entity}>{entity}</option>)}</select>
+          <button type="submit" className="toolbar-button" disabled={searchBusy}>{searchBusy ? '搜尋中…' : '搜尋'}</button>
+        </form>
+        <div className="graph-locate"><select aria-label="定位節點" value={locate} onChange={(event) => { setLocate(event.target.value); const node = nodes.find((item) => item.id === event.target.value); if (node) flow?.fitView({ nodes: [node], maxZoom: 1.3, padding: .5 }); }}><option value="">定位節點…</option>{nodes.map((node) => <option key={node.id} value={node.id}>{node.data.displayName} · {node.data.kind === 'group' ? '分組' : node.data.entity}</option>)}</select></div>
+      </div>
+      <div className="graph-status-row"><small role="status">{searchMessage || status}</small><GraphSourceLegend key={projectId} metadata={typeLegend} /></div>
       {!!searchResults.length && <div className="actions" style={{ marginTop: 8, flexWrap: 'wrap' }} aria-label="圖譜搜尋結果">{searchResults.map((item) => <button type="button" key={item.id} onClick={() => openSearchResult(item)}>{item.label} <small>· {item.group?.label || '未分組'} / {item.entity}</small></button>)}</div>}
-      <GraphSourceLegend key={projectId} metadata={metadata} />
       {error && <Notice error={error} onRetry={reset} />}
     </div>
     <div className="graph-canvas-workspace" style={{ flex: 1, minHeight: 160 }}>

@@ -9,7 +9,7 @@
 | 模組 | 契約 |
 | --- | --- |
 | 啟動與路由 | `main.jsx` 透過 `createRoot` 在 React StrictMode 中掛載 `App` 並匯入 `index.css`。後者匯入 `workspace.css`。`App` 建立 `BrowserRouter`、`AuthProvider` 與頁面路由。 `[main.jsx:createRoot]` `[index.css:@import]` `[App.jsx:App]` |
-| 樣式 | `index.css` 定義全站色彩與字型變數，`workspace.css` 定義工作區及專案標籤列的版面。 `[index.css::root]` `[workspace.css:.workspace]` `[workspace.css:.project-tabs]` |
+| 樣式 | `index.css` 的單一 `:root` 定義色彩、圓角、陰影、字級與控制項高度等設計變數，檔尾的 Layout v2 區段定義專案頂列、精簡頁首、精靈專注模式、操作選單與圖譜工具列。`workspace.css` 保留各頁面版面。新樣式請使用變數，不要再寫死色碼。 `[index.css::root]` `[index.css:.project-header]` `[workspace.css:.workspace]` |
 | 登入 | `AuthProvider` 提供 `user`、`loading`、`login(payload, registering)` 與 `logout()`。`useAuth()` 讀取 Context。 `[auth.jsx:AuthProvider]` `[auth.jsx:useAuth]` |
 | URL 與 HTTP | `API_BASE_URL` 移除基底網址尾端的一個斜線。`apiUrl(path)` 接受帶前導斜線的 API 路徑。`authenticatedFetch` 提供原生 `Response`，`request` 解析 JSON 並透過 `formatApiError` 轉換錯誤。 `[config.js:API_BASE_URL]` `[config.js:apiUrl]` `[api.js:authenticatedFetch]` `[api.js:request]` `[api.js:formatApiError]` |
 | 資源與分頁 | `useResource(path, { keepData, timeoutMs })` 回傳 `data`、`loading`、`error` 與 `reload`。`useProjectList` 額外提供搜尋與 offset 分頁，呼叫端提供已含查詢字串的路徑。 `[api.js:useResource]` `[api.js:useProjectList]` |
@@ -17,7 +17,7 @@
 | 導覽 | `Sidebar` 管理全站導覽、行動版選單、未讀通知及登出。管理員選項依 `user.role` 顯示。 `[Sidebar.jsx:Sidebar]` |
 | 圖譜 | `LazyProjectedGraph({ projectId })` 透過 React Flow 呈現概念與實例，支援分批載入、搜尋、資料表、記錄編輯及 PNG 匯出。`GraphSourceLegend({ metadata })` 以來源名稱與顏色呈現分頁圖例。 `[LazyProjectedGraph.jsx:LazyProjectedGraph]` `[GraphSourceLegend.jsx:GraphSourceLegend]` |
 | 模型摘要 | `suggestedQuestions(mappings)` 根據模型的欄位與關聯產生提問。`modelDiff(current, target)` 依 Entity 比較版本。 `[modelInsights.js:suggestedQuestions]` `[modelInsights.js:modelDiff]` |
-| 共用狀態元件 | `PageHeader`、`Notice`、`Loading`、`Empty`、`Badge` 與 `NotFoundPage` 提供頁首、錯誤或重試、載入、空內容、狀態標籤與 404 顯示。 `[ui.jsx:PageHeader]` `[ui.jsx:Notice]` `[ui.jsx:Loading]` `[ui.jsx:Empty]` `[ui.jsx:Badge]` `[ui.jsx:NotFoundPage]` |
+| 共用狀態元件 | `PageHeader`、`Notice`、`Loading`、`Empty`、`Badge`、`MoreMenu` 與 `NotFoundPage` 提供頁首、錯誤或重試、載入、空內容、狀態標籤、次要／危險操作選單與 404 顯示。`PageHeader` 在 `WorkspaceContext` 為真（專案工作區內）時只顯示一列說明與操作按鈕，標題改為螢幕閱讀器專用。 `[ui.jsx:PageHeader]` `[ui.jsx:MoreMenu]` `[workspaceContext.js:WorkspaceContext]` `[ui.jsx:Notice]` `[ui.jsx:Loading]` `[ui.jsx:Empty]` `[ui.jsx:Badge]` `[ui.jsx:NotFoundPage]` |
 
 - [頁面與工作區](./pages/README.md)負責操作流程與後端資源。 `[App.jsx:RoutedApp]`
 - [Markdown 元件](./ui/README.md)渲染 AI 查詢文字。 `[pages/AskPage.jsx:Answer]`

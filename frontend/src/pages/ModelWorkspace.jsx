@@ -3,7 +3,7 @@ import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom';
 import BuildPage from './BuildPage';
 import IdentityMappingsPage from './IdentityMappingsPage';
 import MappingVersionsPage from './MappingVersionsPage';
-import { Badge, Empty, Loading, Notice, PageHeader } from '../ui';
+import { Badge, Empty, Loading, MoreMenu, Notice } from '../ui';
 import { invalidateProjectView, request, useProjectList, useResource, useUnsavedChanges } from '../api';
 import { ProjectListPagination, ProjectListSearch } from './ProjectListPagination';
 
@@ -88,8 +88,14 @@ export default function ModelWorkspace() {
   const relationState = relationModel.keyword ? '找不到符合的資料關聯' : '尚未設定資料關聯';
 
   return <div className="page">
-    <PageHeader eyebrow="Data model" title="資料模型" description="以共用模型管理資料類型、關聯與概念對齊，適用於你的任何資料領域。" actions={<Link className="button primary" to="?tab=configure">新增／連接資料</Link>} />
-    <nav className="sub-tabs" aria-label="資料模型功能">{tabs.map(([value, label]) => <Link key={value} className={tab === value ? 'active' : ''} to={`?tab=${value}`}>{label}</Link>)}{tab === 'configure' && <Link className="active" to="?tab=configure">來源與欄位設定</Link>}</nav>
+    {tab === 'configure' ? <div className="focus-bar">
+      <Link className="focus-back" to="?tab=entities"><span aria-hidden="true">←</span> 返回資料模型</Link>
+      <h1 className="focus-title">新增／連接資料</h1>
+    </div> : <div className="sub-tabs-bar">
+      <h1 className="visually-hidden">資料模型</h1>
+      <nav className="sub-tabs" aria-label="資料模型功能">{tabs.map(([value, label]) => <Link key={value} className={tab === value ? 'active' : ''} aria-current={tab === value ? 'page' : undefined} to={`?tab=${value}`}>{label}</Link>)}</nav>
+      <Link className="button primary" to="?tab=configure">＋ 新增／連接資料</Link>
+    </div>}
     <Notice error={error || resource.error || sources.error || relationError} onRetry={resource.error || sources.error || relationError ? () => { resource.reload(); sources.reload(); relationOptions.reload(); sourceDetail.reload(); targetDetail.reload(); } : undefined} /><Notice>{notice}</Notice>
     {tab === 'entities' && <ProjectListSearch list={entityPage} label="搜尋資料類型或資料表" />}
     {tab === 'relations' && <ProjectListSearch list={relationModel} label="搜尋關係來源資料類型" />}
@@ -101,14 +107,14 @@ export default function ModelWorkspace() {
           {mapping.description && <p className="muted">{mapping.description}</p>}
           <p className="muted">圖譜實例名稱：{mapping.display_property || (mapping.properties?.name ? 'name（自動）' : mapping.properties?.title ? 'title（自動）' : mapping.properties?.label ? 'label（自動）' : '主鍵（預設）')}</p>
           <div className="actions">{Object.keys(mapping.properties || {}).slice(0, 6).map((field) => <Badge key={field}>{field}</Badge>)}</div>
-          <div className="actions data-model-entity-actions" style={{ marginTop: 20 }}><button disabled={busy} onClick={() => { setEditingBaseline(JSON.stringify(mapping)); setEditing(structuredClone(mapping)); }}>編輯欄位設定</button><Link to="?tab=relations">管理關係</Link><button className="danger" disabled={busy} onClick={() => {
+          <div className="actions data-model-entity-actions"><button disabled={busy} onClick={() => { setEditingBaseline(JSON.stringify(mapping)); setEditing(structuredClone(mapping)); }}>編輯欄位設定</button><Link className="button ghost" to="?tab=relations">管理關係</Link><MoreMenu label={`資料類型「${mapping.label || mapping.entity}」更多操作`} items={[{ label: '移除資料類型', danger: true, disabled: busy, onSelect: () => {
             if (!window.confirm(`移除資料類型「${mapping.label || mapping.entity}」？系統會移除其 Mapping、相關關係與概念對齊；原始來源資料不會刪除。`)) return;
             perform(async () => {
               await request(`/builder/mapping/${encodeURIComponent(mapping.entity)}?project_id=${encodeURIComponent(projectId)}`, { method: 'DELETE' });
               invalidateProjectView(projectId, { clearDraft: true }); resource.reload(); setValidation(null);
               setNotice(`已移除「${mapping.label || mapping.entity}」資料類型 Mapping；原始資料未刪除。`);
             });
-          }}>移除資料類型</button></div>
+          } }]} /></div>
         </article>)}</div>}
         <ProjectListPagination list={entityPage} />
         {editing && <section className="card"><h3>編輯 {editing.entity}</h3><form onSubmit={(event) => { event.preventDefault(); perform(async () => { await saveMapping(editing); setEditing(null); }); }}>
@@ -151,7 +157,7 @@ export default function ModelWorkspace() {
       {tab === 'publish' && <section className="card"><h3>驗證模型與關係</h3><p className="muted">{changedEntities.size ? `檢查本次異動（${[...changedEntities].join('、')}）及其直接關聯來源的欄位；不掃描無關來源或全表資料。` : '檢查專案內 Entity、欄位 Mapping、關聯與概念對齊設定；不重新掃描來源資料。'}發布會保存設定版本。</p>
           <div className="actions"><button disabled={busy || !mappings.length} onClick={() => perform(async () => { const result = await request(`/builder/projects/${projectId}/validate-mappings`, { method: 'POST', body: JSON.stringify(buildRequest()) }); setValidation(result); })}>{busy ? '處理中…' : '執行檢查'}</button>
           <button className="primary" disabled={busy || !validation?.valid} onClick={() => perform(async () => { const result = await request('/builder/build', { method: 'POST', body: JSON.stringify(buildRequest()) }); invalidateProjectView(projectId); setNotice(`已發布 v${result.mapping_version.version}，可前往版本紀錄檢視。`); setValidation(null); setChangedEntities(new Set()); })}>發布版本</button>
-        </div>{validation && <><Notice error={!validation.valid ? '模型尚未通過檢查，請修正下列問題。' : undefined}>{validation.valid ? '設定檢查通過，可以發布。' : null}</Notice><ul>{validation.errors?.map((text) => <li key={text} style={{ color: '#b42318' }}>{text}</li>)}{validation.warnings?.map((text) => <li key={text} style={{ color: '#926310' }}>{text}</li>)}</ul></>}
+        </div>{validation && <><Notice error={!validation.valid ? '模型尚未通過檢查，請修正下列問題。' : undefined}>{validation.valid ? '設定檢查通過，可以發布。' : null}</Notice><ul>{validation.errors?.map((text) => <li key={text} style={{ color: 'var(--danger)' }}>{text}</li>)}{validation.warnings?.map((text) => <li key={text} style={{ color: '#926310' }}>{text}</li>)}</ul></>}
       </section>}
     </>}
   </div>;

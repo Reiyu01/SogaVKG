@@ -47,7 +47,7 @@ export default function ResourceLibraryPage() {
   }, [resources.data, projectNames, search]);
 
   return <main className="page resource-catalog-page">
-    <PageHeader eyebrow="物件管理庫" title="資源庫" description="依資源區或專案瀏覽可存取的資料物件。" />
+    <PageHeader title="資源庫" description="依資源區或專案瀏覽可存取的資料物件。" />
     {(resources.loading || projects.loading) ? <Loading text="載入物件目錄…" /> : resources.error ? <Notice error={resources.error} onRetry={resources.reload} /> : <>
       <label className="resource-catalog-search"><span>搜尋物件</span><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="輸入物件名稱、Entity 或來源資料表" /></label>
       {groups.length ? <div className="resource-catalog-groups">

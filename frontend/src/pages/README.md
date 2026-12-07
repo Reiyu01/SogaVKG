@@ -11,10 +11,10 @@
 | 帳號 | `LoginPage` 登入或註冊並承接邀請。`AdminPage` 管理帳號角色、啟用狀態、密碼及專案擁有者。 `[AccountPages.jsx:LoginPage]` `[AccountPages.jsx:AdminPage]` |
 | 專案列表 | `ProjectsPage` 列出、建立與刪除專案，管理使用者及團隊分享。 `[ProjectsPage.jsx:ProjectsPage]` |
 | 團隊 | `TeamsPage` 建立團隊、寄送或撤銷邀請、接受邀請，並管理成員及團隊。 `[TeamsPage.jsx:TeamsPage]` |
-| 工作區 | `ProjectWorkspace` 提供專案切換、標籤頁、子路由 Context，並在 `graph` 子路徑延遲掛載圖譜。`ProjectOverviewPage` 使用 Context 顯示專案統計、設定進度與近期版本。 `[ProjectWorkspace.jsx:ProjectWorkspace]` `[ProjectOverviewPage.jsx:ProjectOverviewPage]` |
+| 工作區 | `ProjectWorkspace` 在同一列提供專案切換、版本與標籤頁，以 `WorkspaceContext` 讓子頁使用精簡頁首，並提供子路由 Context，並在 `graph` 子路徑延遲掛載圖譜。`ProjectOverviewPage` 使用 Context 顯示專案統計、設定進度與近期版本。 `[ProjectWorkspace.jsx:ProjectWorkspace]` `[ProjectOverviewPage.jsx:ProjectOverviewPage]` |
 | 路由包裝元件 | `ProjectAskPage` 將路由的 `projectId` 交給 `AskPage`。`ProjectBuildPage` 與 `ProjectGraphPage` 也匯出同型的包裝元件，目前路由分別透過 `ModelWorkspace` 與 `ProjectWorkspace` 掛載對應實作。 `[ProjectAskPage.jsx:ProjectAskPage]` `[ProjectBuildPage.jsx:ProjectBuildPage]` `[ProjectGraphPage.jsx:ProjectGraphPage]` `[../App.jsx:RoutedApp]` |
 | 資料來源 | `SourcesPage` 列出來源及其 Mapping 綁定，提供變更設定、連線檢查、啟停與移除。 `[SourcesPage.jsx:SourcesPage]` |
-| 模型工作區 | `ModelWorkspace` 依 `tab` 掛載資料類型、關係、概念對齊、檢查與發布、版本或建置流程。`ModelRedirect` 將舊入口導至指定的模型標籤頁。 `[ModelWorkspace.jsx:ModelWorkspace]` `[ModelWorkspace.jsx:ModelRedirect]` |
+| 模型工作區 | `ModelWorkspace` 依 `tab` 掛載資料類型、關係、概念對齊、檢查與發布、版本或建置流程。子分頁與「新增／連接資料」按鈕同列；`tab=configure` 進入專注模式，以「返回資料模型」連結與步驟條取代子分頁。`ModelRedirect` 將舊入口導至指定的模型標籤頁。 `[ModelWorkspace.jsx:ModelWorkspace]` `[ModelWorkspace.jsx:ModelRedirect]` |
 | 建置流程 | `BuildPage({ projectId, initialSourceId })` 可從指定來源或瀏覽器草稿開始，讀取來源 Schema、套用範本、配置欄位及關係，並送出建置。 `[BuildPage.jsx:BuildPage]` `[BuildPage.jsx:loadSchema]` `[BuildPage.jsx:applyMappingTemplate]` `[BuildPage.jsx:startBuild]` |
 | 概念對齊 | `IdentityMappingsPage` 選擇兩個不同 Entity 及比對欄位，預覽一對一比對，儲存或移除對齊設定並顯示稽核事件。 `[IdentityMappingsPage.jsx:IdentityMappingsPage]` `[IdentityMappingsPage.jsx:previewAlignment]` |
 | 版本 | `MappingVersionsPage` 載入特定快照，預覽與現行 Mapping 的差異，以及概念對齊的筆數變化，並提供還原。 `[MappingVersionsPage.jsx:MappingVersionsPage]` `[../modelInsights.js:modelDiff]` `[MappingVersionsPage.jsx:restore]` |

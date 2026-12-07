@@ -104,7 +104,7 @@ export default function TeamsPage() {
   }
 
   return <main className="page teams-page">
-    <PageHeader eyebrow="協作管理" title="團隊與共享" description="建立團隊、邀請成員，再由專案擁有者決定哪些專案可以共享。" />
+    <PageHeader title="團隊與共享" description="建立團隊、邀請成員，再由專案擁有者決定哪些專案可以共享。" />
     <Notice error={error || teams.error || detail.error} onRetry={() => { teams.reload(); detail.reload(); }} />
     {message && <p className="teams-feedback" role="status">{message}</p>}
     {busy && inviteToken && <Loading text="正在確認團隊邀請…" />}

@@ -119,7 +119,7 @@ export default function DocumentPipelinesPage() {
   const loadError = resource.error || mappingsResource.error || target.error;
 
   return <div className="page pipeline-page">
-    <PageHeader eyebrow="Document workflow" title="文件處理流程" description="用流程圖定義文件如何解析與抽取。每次執行都保留候選結果，經人工審核後才加入專案資料模型。" actions={<button className="primary" onClick={createDraft}>新增流程</button>} />
+    <PageHeader title="文件處理流程" description="用流程圖定義文件如何解析與抽取。每次執行都保留候選結果，經人工審核後才加入專案資料模型。" actions={<button className="primary" onClick={createDraft}>新增流程</button>} />
     <Notice error={error || loadError} onRetry={loadError ? () => { resource.reload(); mappingsResource.reload(); target.reload(); } : undefined}>{notice}</Notice>
     <div className="pipeline-layout">
       <aside className="card pipeline-list"><h3>專案流程</h3>{resource.loading && <p className="muted">載入流程…</p>}{!resource.loading && !resource.error && !items.length && <p className="muted">尚未建立流程</p>}{items.map((item) => <button key={item.id} className={selectedId === item.id ? 'pipeline-list-active' : ''} onClick={() => loadPipeline(item)}><strong>{item.name}</strong><small>{item.definition.nodes.length} 個步驟</small></button>)}</aside>

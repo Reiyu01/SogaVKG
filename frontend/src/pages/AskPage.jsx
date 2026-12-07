@@ -67,7 +67,7 @@ function Answer({ item }) {
           : `目前結果 ${rows.length} 筆`;
   return <>
     <Badge tone={item.error || partial || data?.success === false ? 'warning' : 'good'}>{status}</Badge>
-    {(item.error || data?.error) && <p role="alert" style={{ color: '#b42318', marginTop: 12 }}>{item.error || data.error}</p>}
+    {(item.error || data?.error) && <p role="alert" style={{ color: 'var(--danger)', marginTop: 12 }}>{item.error || data.error}</p>}
     {item.timedOut && item.activity && <p className="muted">最後進度 · {item.activity}</p>}
     {data?.reply && <Markdown source={data.reply} className="chat-answer-markdown markdown-body" />}
     {data?.notice && <p className="muted">{data.notice}</p>}
@@ -183,7 +183,7 @@ export default function AskPage({ projectId }) {
     }
   }
   return <section className="chat-page">
-    <PageHeader eyebrow="AI query" title="AI 查詢" description="可以接續前一題追問；需要最新資料時，AI 會重新查詢來源。" actions={<button disabled={busy || !messages.length} onClick={() => { try { sessionStorage.removeItem(memoryKey(projectId)); } catch { /* Storage is optional. */ } setMessages([]); }}>清除對話</button>} />
+    <PageHeader title="AI 查詢" description="可以接續前一題追問；需要最新資料時，AI 會重新查詢來源。" actions={<button disabled={busy || !messages.length} onClick={() => { try { sessionStorage.removeItem(memoryKey(projectId)); } catch { /* Storage is optional. */ } setMessages([]); }}>清除對話</button>} />
     <div className="chat-history" ref={history}>
       {!messages.length && <><Empty title="從你的資料開始提問">可描述要查詢的資料類型、條件與希望取得的欄位；跨來源問題需要已設定的資料關係。</Empty>
         {!!suggestedQuestions(mappings.data?.mappings).length && <div className="chat-suggestions" aria-label="建議問題">{suggestedQuestions(mappings.data?.mappings).map((text) => <button key={text} onClick={() => setQuestion(text)}>{text}<span aria-hidden="true">↗</span></button>)}</div>}

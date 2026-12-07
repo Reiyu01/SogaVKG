@@ -13,7 +13,7 @@ function sourceLabel(name) {
 
 export default function GraphSourceLegend({ metadata }) {
   const sources = useMemo(() => [
-    ...new Map(Object.values(metadata).map((item) => [item.name || '來源未標示', item.color])),
+    ...new Map(Object.values(metadata).map((item) => [item.name || '未命名', item.color])),
   ], [metadata]);
   const container = useRef(null);
   const [width, setWidth] = useState(0);
@@ -43,8 +43,8 @@ export default function GraphSourceLegend({ metadata }) {
   }
 
   if (!hasSources) return null;
-  return <div className="graph-source-legend" ref={container} role="group" aria-label="來源圖例">
-    {hasControls && <button type="button" className="graph-source-legend-arrow" aria-label="上一組來源"
+  return <div className="graph-source-legend" ref={container} role="group" aria-label="資料類型圖例">
+    {hasControls && <button type="button" className="graph-source-legend-arrow" aria-label="上一組資料類型"
       aria-disabled={first === 0} onClick={() => move(-1)}><span aria-hidden="true">‹</span></button>}
     <div className="graph-source-legend-viewport">
       <div key={first} className="graph-source-legend-items" data-direction={direction}>
@@ -59,10 +59,10 @@ export default function GraphSourceLegend({ metadata }) {
         })}
       </div>
     </div>
-    {hasControls && <button type="button" className="graph-source-legend-arrow" aria-label="下一組來源"
+    {hasControls && <button type="button" className="graph-source-legend-arrow" aria-label="下一組資料類型"
       aria-disabled={first + pageSize >= sources.length} onClick={() => move(1)}><span aria-hidden="true">›</span></button>}
     {hasControls && <span className="graph-source-legend-sr" aria-live="polite">
-      第 {first + 1} 至 {first + visibleSources.length} 個來源，共 {sources.length} 個
+      第 {first + 1} 至 {first + visibleSources.length} 個資料類型，共 {sources.length} 個
     </span>}
   </div>;
 }

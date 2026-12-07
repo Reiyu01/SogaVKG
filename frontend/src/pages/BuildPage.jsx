@@ -150,7 +150,7 @@ function HelpTip({ children }) {
       onMouseLeave={() => setOpen(false)}
       style={{ position: 'relative', display: 'inline-flex', marginLeft: 5, verticalAlign: 'middle' }}
     >
-      <span aria-label="說明" style={{ width: 15, height: 15, borderRadius: '50%', background: '#667085', color: '#fff', fontSize: 11, lineHeight: '15px', textAlign: 'center', cursor: 'help' }}>?</span>
+      <span aria-label="說明" style={{ width: 15, height: 15, borderRadius: '50%', background: 'var(--muted)', color: '#fff', fontSize: 11, lineHeight: '15px', textAlign: 'center', cursor: 'help' }}>?</span>
       {open && <span role="tooltip" style={{ position: 'absolute', zIndex: 5, top: 21, left: -8, width: 230, padding: '9px 10px', borderRadius: 7, background: '#1f2937', color: '#fff', fontSize: 12, fontWeight: 400, lineHeight: 1.45, boxShadow: '0 4px 12px rgba(0,0,0,.2)' }}>{children}</span>}
     </span>
   );
@@ -250,7 +250,7 @@ function BuildStatusOverview({ buildSources, schema, schemaError, schemaLoading,
     alignItems: 'center',
     borderRadius: 6,
     padding: '2px 8px',
-    color: tone === 'danger' ? 'var(--danger, #b42318)' : tone === 'success' ? 'var(--success, #16734a)' : 'var(--muted, #617389)',
+    color: tone === 'danger' ? 'var(--danger, var(--danger))' : tone === 'success' ? 'var(--success, #16734a)' : 'var(--muted, #617389)',
     background: tone === 'danger' ? '#fef3f2' : tone === 'success' ? '#ecfdf3' : '#f2f4f7',
     fontSize: 12,
     fontWeight: 600,
@@ -260,13 +260,13 @@ function BuildStatusOverview({ buildSources, schema, schemaError, schemaLoading,
     <section aria-label="本次資料來源與表格狀態" aria-live="polite" style={{ marginBottom: 18, padding: 14, border: '1px solid var(--border, #e0e7ef)', borderRadius: 12, background: 'var(--surface, #fff)' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12, flexWrap: 'wrap', marginBottom: 10 }}>
         <strong>本次資料狀態</strong>
-        {failedCount > 0 && <span style={{ color: 'var(--danger, #b42318)', fontSize: 13 }}>{failedCount} 個來源需要處理</span>}
+        {failedCount > 0 && <span style={{ color: 'var(--danger, var(--danger))', fontSize: 13 }}>{failedCount} 個來源需要處理</span>}
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 }}>
         <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>來源狀態</div><strong>{connectedCount}/{overviewSources.length} 可用</strong>{loadingCount > 0 && <small style={{ display: 'block', color: 'var(--muted, #617389)' }}>{loadingCount} 個讀取中</small>}{pendingCount > 0 && <small style={{ display: 'block', color: 'var(--muted, #617389)' }}>{pendingCount} 個待檢查</small>}</div>
         <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>已選取資料表</div><strong>{selectedCount}/{tables.length}</strong></div>
         <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>Mapping 草稿</div><strong>{mappedCount}/{selectedCount}</strong></div>
-        <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>模型驗證</div><strong style={{ color: validation ? (validation.valid ? 'var(--success, #16734a)' : 'var(--danger, #b42318)') : 'inherit' }}>{validation ? (validation.valid ? '通過' : `需修正 · ${validation.errors?.length || 0} 項`) : '尚未檢查'}</strong></div>
+        <div style={metricStyle}><div style={{ color: 'var(--muted, #617389)', fontSize: 12 }}>模型驗證</div><strong style={{ color: validation ? (validation.valid ? 'var(--success, #16734a)' : 'var(--danger, var(--danger))') : 'inherit' }}>{validation ? (validation.valid ? '通過' : `需修正 · ${validation.errors?.length || 0} 項`) : '尚未檢查'}</strong></div>
       </div>
       <details style={{ marginTop: 10 }}>
         <summary style={{ cursor: 'pointer', color: 'var(--accent, #1769aa)', fontSize: 13, fontWeight: 600 }}>查看來源與資料表明細</summary>
@@ -280,7 +280,7 @@ function BuildStatusOverview({ buildSources, schema, schemaError, schemaLoading,
                   <div><strong>{source.name}</strong><span style={{ marginLeft: 8, color: 'var(--muted, #617389)', fontSize: 12 }}>{sourceTypeLabel(source.type)}</span></div>
                   <span style={statusStyle(failed ? 'danger' : source.status === 'ready' ? 'success' : 'muted')}>{failed ? '讀取失敗' : source.status === 'ready' ? `${source.type === 'uploaded_file' ? '檔案已讀取' : '來源可讀取'} · ${sourceTables.length} 張表` : source.status === 'loading' ? '讀取中…' : '待檢查'}</span>
                 </div>
-                {failed && <div role="alert" style={{ marginTop: 6, color: 'var(--danger, #b42318)', fontSize: 13 }}>{source.error || '請回到來源設定重新驗證。'}</div>}
+                {failed && <div role="alert" style={{ marginTop: 6, color: 'var(--danger, var(--danger))', fontSize: 13 }}>{source.error || '請回到來源設定重新驗證。'}</div>}
                 {sourceTables.length > 0 && <div style={{ display: 'grid', gap: 5, marginTop: 8 }}>
                   {sourceTables.map((table) => {
                     const key = mappingKey({ sourceId: table.sourceId, sourceTable: table.name });
@@ -1045,7 +1045,7 @@ async function startBuild() {
                   <option value="">新增或本次臨時使用資料來源</option>
                   {sources.filter((source) => source.active).map((source) => <option key={source.id} value={source.id}>{source.name}（{source.source_type === 'uploaded_file' ? '系統上傳檔' : source.source_type === 'prepared_dataset' ? '已整理資料集' : source.source_type === 'http_json' ? 'HTTP JSON API' : source.source_type}）</option>)}
                 </select>
-                <div style={{ marginTop: 5, color: '#667085', fontSize: 12 }}>選擇後按「連線並讀取結構」，再選擇要建模的資料表。</div>
+                <div style={{ marginTop: 5, color: 'var(--muted)', fontSize: 12 }}>選擇後按「連線並讀取結構」，再選擇要建模的資料表。</div>
               </label>
             )}
 
@@ -1081,17 +1081,17 @@ async function startBuild() {
                 style={{
                     border:
                     sourceType === type
-                        ? '1px solid #185fa5'
+                        ? '1px solid var(--accent)'
                         : '1px solid #ddd',
 
                     background:
                     sourceType === type
-                        ? '#e6f1fb'
+                        ? 'var(--accent-soft)'
                         : '#fff',
 
                     color:
                     sourceType === type
-                        ? '#185fa5'
+                        ? 'var(--accent)'
                         : '#444',
 
                     borderRadius: 8,
@@ -1122,8 +1122,7 @@ async function startBuild() {
             />
             <button
                 onClick={saveSourceProfile}
-                disabled={sourceSaving || !sourcePath.trim()}
-                style={{ marginTop: -4, marginBottom: 16, border: '1px solid #185fa5', borderRadius: 8, padding: '8px 12px', color: '#185fa5', background: '#fff', cursor: 'pointer' }}
+                disabled={sourceSaving || !sourcePath.trim()} className="wizard-inline-action"
             >
                 {sourceSaving ? '儲存中...' : '儲存為資料來源'}
             </button>
@@ -1137,8 +1136,8 @@ async function startBuild() {
             <Input label="Username" value={postgresConfig.username} onChange={(value) => setPostgresConfig({ ...postgresConfig, username: value })} />
             <Input label="Credential reference（後端環境變數名稱）" help="填變數名稱，不是資料庫密碼，例如 SOGAVKG_POSTGRES_PASSWORD。若在下方輸入密碼或已保存密碼，這欄請留白。" value={postgresConfig.credential_ref} onChange={(value) => setPostgresConfig({ ...postgresConfig, credential_ref: value })} />
             <Input label="PostgreSQL 密碼" type="password" value={postgresConfig.password} onChange={(value) => setPostgresConfig({ ...postgresConfig, password: value })} />
-            <p style={{ marginTop: -6, color: '#667085', fontSize: 12 }}>密碼會由平台加密後儲存於資料庫，API 不會回傳密碼。若已選取既有來源且不更換密碼，可留白。</p>
-            <button onClick={saveSourceProfile} disabled={sourceSaving || !postgresConfig.host || !postgresConfig.database || !postgresConfig.username || (!postgresConfig.credential_ref && !postgresConfig.password && !sourceId)} style={{ marginTop: -4, marginBottom: 16, border: '1px solid #185fa5', borderRadius: 8, padding: '8px 12px', color: '#185fa5', background: '#fff', cursor: 'pointer' }}>{sourceSaving ? '儲存中...' : sourceId ? '更新資料來源' : '儲存為資料來源'}</button>
+            <p style={{ marginTop: -6, color: 'var(--muted)', fontSize: 12 }}>密碼會由平台加密後儲存於資料庫，API 不會回傳密碼。若已選取既有來源且不更換密碼，可留白。</p>
+            <button onClick={saveSourceProfile} disabled={sourceSaving || !postgresConfig.host || !postgresConfig.database || !postgresConfig.username || (!postgresConfig.credential_ref && !postgresConfig.password && !sourceId)} className="wizard-inline-action">{sourceSaving ? '儲存中...' : sourceId ? '更新資料來源' : '儲存為資料來源'}</button>
             </>}
 
             {sourceType === 'google_sheets' && <>
@@ -1160,8 +1159,8 @@ async function startBuild() {
             </>}
             {googleSheetsConfig.service_account_json && <p className="credential-upload-status" role="status">Service Account JSON 已讀取；按「儲存為資料來源」或「連線並讀取結構」後，系統會加密保存並用它連線。</p>}
             {!googleSheetsConfig.service_account_json && sourceId && sources.find((item) => item.id === sourceId)?.credential_configured && <p className="credential-upload-status" role="status">此來源已設定憑證；系統會使用已保存的憑證或有效的後端環境變數。</p>}
-            <p style={{ marginTop: -6, color: '#667085', fontSize: 12 }}>憑證會加密儲存於平台資料庫。支援原生 Google 試算表與 Drive Excel；請將檔案分享給 Service Account 的 email。</p>
-            <button onClick={saveSourceProfile} disabled={sourceSaving || !googleSheetsConfig.spreadsheet_id || (!googleSheetsConfig.credential_ref && !googleSheetsConfig.service_account_json && !googleSheetsConfig.credential_source_id && !sourceId)} style={{ marginTop: -4, marginBottom: 16, border: '1px solid #185fa5', borderRadius: 8, padding: '8px 12px', color: '#185fa5', background: '#fff', cursor: 'pointer' }}>{sourceSaving ? '儲存中...' : sourceId ? '更新資料來源' : '儲存為資料來源'}</button>
+            <p style={{ marginTop: -6, color: 'var(--muted)', fontSize: 12 }}>憑證會加密儲存於平台資料庫。支援原生 Google 試算表與 Drive Excel；請將檔案分享給 Service Account 的 email。</p>
+            <button onClick={saveSourceProfile} disabled={sourceSaving || !googleSheetsConfig.spreadsheet_id || (!googleSheetsConfig.credential_ref && !googleSheetsConfig.service_account_json && !googleSheetsConfig.credential_source_id && !sourceId)} className="wizard-inline-action">{sourceSaving ? '儲存中...' : sourceId ? '更新資料來源' : '儲存為資料來源'}</button>
             </>}
 
             {sourceType === 'http_json' && <>
@@ -1174,8 +1173,8 @@ async function startBuild() {
               <label style={{ display: 'block', marginBottom: 14, fontSize: 13, color: '#555' }}>匯入 OpenAPI 3.0／3.1 規格（選填）<input type="file" accept=".json,.yaml,.yml,application/json,text/yaml" onChange={(event) => importHttpOpenApi(event.target.files?.[0])} style={{ display: 'block', marginTop: 6 }} /></label>
               {httpOpenApiOperations.some((item) => item.can_list !== false) && <div style={{ display: 'flex', gap: 8, alignItems: 'end', marginBottom: 14, flexWrap: 'wrap' }}><label style={{ flex: '1 1 280px', fontSize: 13, color: '#555' }}>選擇 GET 端點<select value={httpOpenApiPath} onChange={(event) => setHttpOpenApiPath(event.target.value)} style={{ display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 6, padding: '9px 11px', border: '1px solid #d8d8d8', borderRadius: 7 }}><option value="">選擇規格中的端點</option>{httpOpenApiOperations.filter((operation) => operation.can_list !== false).map((operation) => <option key={`${operation.path}:${operation.operation_id}`} value={operation.path}>{operation.summary} · {operation.path}</option>)}</select></label><button type="button" disabled={!httpOpenApiPath} onClick={addHttpOpenApiResource}>加入 GET 端點</button></div>}
               <label style={{ display: 'block', marginBottom: 14, fontSize: 13, color: '#555' }}>API 資源設定（JSON；每個資源會成為一張資料表）<textarea rows="12" value={httpJsonConfig.resources_json} onChange={(event) => setHttpJsonConfig((current) => ({ ...current, resources_json: event.target.value }))} placeholder={'[{"name":"assets","path":"/v1/assets","records_path":"data.items","pagination":{"type":"offset","page_size":100,"max_pages":20},"filter_params":{"asset_code":"code"}}]'} style={{ display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 6, padding: '10px 12px', border: '1px solid #d8d8d8', borderRadius: 7, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }} /></label>
-              <p style={{ marginTop: -4, color: '#667085', fontSize: 12 }}>只呼叫唯讀 GET。Token、API Key 與密碼會加密保存，不會寫進 Mapping 或瀏覽器草稿。可在資源 JSON 設定 records_path、分頁、固定參數及欄位查詢參數。</p>
-              <button onClick={saveSourceProfile} disabled={sourceSaving || !httpJsonConfig.base_url.trim() || !httpJsonConfig.resources_json.trim()} style={{ marginTop: -4, marginBottom: 16, border: '1px solid #185fa5', borderRadius: 8, padding: '8px 12px', color: '#185fa5', background: '#fff', cursor: 'pointer' }}>{sourceSaving ? '儲存中...' : sourceId ? '更新資料來源' : '儲存為資料來源'}</button>
+              <p style={{ marginTop: -4, color: 'var(--muted)', fontSize: 12 }}>只呼叫唯讀 GET。Token、API Key 與密碼會加密保存，不會寫進 Mapping 或瀏覽器草稿。可在資源 JSON 設定 records_path、分頁、固定參數及欄位查詢參數。</p>
+              <button onClick={saveSourceProfile} disabled={sourceSaving || !httpJsonConfig.base_url.trim() || !httpJsonConfig.resources_json.trim()} className="wizard-inline-action">{sourceSaving ? '儲存中...' : sourceId ? '更新資料來源' : '儲存為資料來源'}</button>
             </>}
 
             {/* 尚未支援的資料來源 */}
@@ -1211,24 +1210,7 @@ async function startBuild() {
                 schemaLoading ||
                 !(sourceType === 'sqlite' || sourceType === 'postgresql' || sourceType === 'google_sheets' || sourceType === 'http_json' || sourceType === 'uploaded_file' || sourceType === 'prepared_dataset')
             }
-            style={{
-                background:
-                sourceType === 'sqlite' || sourceType === 'postgresql' || sourceType === 'google_sheets' || sourceType === 'http_json' || sourceType === 'uploaded_file' || sourceType === 'prepared_dataset'
-                    ? '#185fa5'
-                    : '#aaa',
-
-                color: '#fff',
-                border: 'none',
-                borderRadius: 8,
-                padding: '10px 16px',
-
-                cursor:
-                sourceType === 'sqlite' || sourceType === 'postgresql' || sourceType === 'google_sheets' || sourceType === 'http_json' || sourceType === 'uploaded_file' || sourceType === 'prepared_dataset'
-                    ? 'pointer'
-                    : 'not-allowed',
-
-                fontWeight: 600,
-            }}
+            className="primary wizard-inline-action"
             >
             {schemaLoading
                 ? '讀取中...'
@@ -1236,7 +1218,7 @@ async function startBuild() {
             </button>
 
             {buildSources.length > 0 && <section aria-label="本次建置的資料來源"><h4>本次建置的資料來源</h4><ul>{buildSources.map((item) => <li key={item.id}>{item.name} · {item.status === 'error' ? `連線失敗：${item.error}` : `已連線（${item.schema?.tables?.length || 0} 張表）`} <button type="button" onClick={() => { const source = sources.find((entry) => entry.id === item.id); if (!source) return; setSourceId(source.id); setSourceType(source.source_type); setSourcePath(source.config.path || ''); setSchema(item.schema); setSchemaError(item.error || null); if (source.source_type === 'postgresql') setPostgresConfig({ host: source.config.host || '', port: String(source.config.port || 5432), database: source.config.database || '', username: source.config.username || '', credential_ref: source.config.credential_ref || '', password: '' }); if (source.source_type === 'google_sheets') setGoogleSheetsConfig({ spreadsheet_id: source.config.spreadsheet_id || '', credential_ref: source.config.credential_ref || '', service_account_json: '' }); if (source.source_type === 'http_json') setHttpJsonConfig({ name: source.name, base_url: source.config.base_url || '', auth_type: source.config.auth_type || 'none', api_key_header: source.config.api_key_header || 'X-API-Key', api_token: '', api_username: '', api_password: '', resources_json: JSON.stringify(source.config.resources || [], null, 2) }); }}>編輯／重新驗證</button> <button type="button" onClick={() => { setBuildSources((current) => current.filter((source) => source.id !== item.id)); if (sourceId === item.id) { setSourceId(null); setSchema(null); setSchemaError(null); setSourcePath(''); setPostgresConfig({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '' }); setGoogleSheetsConfig({ spreadsheet_id: '', credential_ref: '', credential_source_id: '', service_account_json: '' }); setHttpJsonConfig({ name: '', base_url: '', auth_type: 'none', api_key_header: 'X-API-Key', api_token: '', api_username: '', api_password: '', resources_json: JSON.stringify([{ name: 'records', path: '/v1/records', records_path: 'data', pagination: { type: 'auto', page_size: 50, max_pages: 100 }, params: {}, filter_params: {}, api_parameters: [] }], null, 2) }); } setEntities((current) => current.filter((entity) => entity.sourceId !== item.id)); setSelectedTables((current) => current.filter((key) => !key.startsWith(`${item.id}::`))); }}>移除</button></li>)}</ul></section>}
-            <button type="button" onClick={() => { setSourceId(null); setSchema(null); setSchemaError(null); setSourcePath(''); setPostgresConfig({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '' }); setGoogleSheetsConfig({ spreadsheet_id: '', credential_ref: googleSheetsConfig.credential_ref, credential_source_id: sourceType === 'google_sheets' ? sourceId : '', service_account_json: '' }); setHttpJsonConfig({ name: '', base_url: '', auth_type: 'none', api_key_header: 'X-API-Key', api_token: '', api_username: '', api_password: '', resources_json: JSON.stringify([{ name: 'records', path: '/v1/records', records_path: 'data', pagination: { type: 'auto', page_size: 50, max_pages: 100 }, params: {}, filter_params: {}, api_parameters: [] }], null, 2) }); }}>{sourceType === 'google_sheets' ? '＋ 新增試算表' : '＋ 新增資料來源'}</button>
+            <button type="button" className="wizard-inline-action" onClick={() => { setSourceId(null); setSchema(null); setSchemaError(null); setSourcePath(''); setPostgresConfig({ host: '', port: '5432', database: '', username: '', credential_ref: '', password: '' }); setGoogleSheetsConfig({ spreadsheet_id: '', credential_ref: googleSheetsConfig.credential_ref, credential_source_id: sourceType === 'google_sheets' ? sourceId : '', service_account_json: '' }); setHttpJsonConfig({ name: '', base_url: '', auth_type: 'none', api_key_header: 'X-API-Key', api_token: '', api_username: '', api_password: '', resources_json: JSON.stringify([{ name: 'records', path: '/v1/records', records_path: 'data', pagination: { type: 'auto', page_size: 50, max_pages: 100 }, params: {}, filter_params: {}, api_parameters: [] }], null, 2) }); }}>{sourceType === 'google_sheets' ? '＋ 新增試算表' : '＋ 新增資料來源'}</button>
             {/* 成功 */}
             {schema && (
             <div
@@ -1287,7 +1269,7 @@ async function startBuild() {
             <option value="">選擇範本…</option>
             {mappingTemplates.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
           </select>
-          <span style={{ display: 'block', marginTop: 6, color: '#667085' }}>{mappingTemplates.find((item) => item.id === selectedTemplateId)?.description || '範本只提供語意名稱與欄位對應建議；實際資料表與欄位仍由你確認，可在後續步驟修改。'}</span>
+          <span style={{ display: 'block', marginTop: 6, color: 'var(--muted)' }}>{mappingTemplates.find((item) => item.id === selectedTemplateId)?.description || '範本只提供語意名稱與欄位對應建議；實際資料表與欄位仍由你確認，可在後續步驟修改。'}</span>
         </label>}
 
         {(buildSources.length ? buildSources.flatMap((source) => (source.schema?.tables || []).map((table, index) => ({ ...table, _sourceId: source.id, _sourceName: source.name, _first: index === 0 }))) : (schema?.tables || []).map((table) => ({ ...table, _sourceId: sourceId }))).map((table) => {
@@ -1805,7 +1787,7 @@ async function startBuild() {
                             style={{
                                 marginLeft: 6,
                                 fontSize: 11,
-                                color: '#185fa5',
+                                color: 'var(--accent)',
                             }}
                             >
                             PK
@@ -1982,13 +1964,13 @@ async function startBuild() {
                     }];
                     setEntities(next);
                   }}
-                  style={{ float: 'right', border: '1px solid #185fa5', borderRadius: 7, padding: '6px 9px', color: '#185fa5', background: '#fff', cursor: 'pointer', fontSize: 12 }}
+                  style={{ float: 'right', border: '1px solid var(--accent)', borderRadius: 7, padding: '6px 9px', color: 'var(--accent)', background: '#fff', cursor: 'pointer', fontSize: 12 }}
                 >
                   ＋ 新增關係
                 </button>
                 </div>
 
-                {entity.relations?.length === 0 && <div style={{ padding: 12, borderRadius: 7, background: '#f7f7f7', color: '#667085', fontSize: 13 }}>尚未設定關係。若這個資料類型需要連到其他資料，請按右上角「新增關係」。</div>}
+                {entity.relations?.length === 0 && <div style={{ padding: 12, borderRadius: 7, background: '#f7f7f7', color: 'var(--muted)', fontSize: 13 }}>尚未設定關係。若這個資料類型需要連到其他資料，請按右上角「新增關係」。</div>}
 
                 {entity.relations?.map(
                 (relation, relationIndex) => (
@@ -2012,7 +1994,7 @@ async function startBuild() {
                         }}
                         aria-label="刪除這個關係"
                         title="刪除這個關係"
-                        style={{ position: 'absolute', top: 7, right: 7, width: 24, height: 24, border: 0, borderRadius: '50%', color: '#b42318', background: 'transparent', cursor: 'pointer', fontSize: 19, lineHeight: '22px' }}
+                        style={{ position: 'absolute', top: 7, right: 7, width: 24, height: 24, border: 0, borderRadius: '50%', color: 'var(--danger)', background: 'transparent', cursor: 'pointer', fontSize: 19, lineHeight: '22px' }}
                       >
                         ×
                       </button>
@@ -2294,15 +2276,15 @@ async function startBuild() {
                 style={{
                     minWidth: 160,
                     padding: 14,
-                    border: '1px solid #185fa5',
+                    border: '1px solid var(--accent)',
                     borderRadius: 10,
-                    background: '#e6f1fb',
+                    background: 'var(--accent-soft)',
                 }}
                 >
                 <div
                     style={{
                     fontWeight: 700,
-                    color: '#185fa5',
+                    color: 'var(--accent)',
                     }}
                 >
                     {entity.entity}
@@ -2673,7 +2655,7 @@ async function startBuild() {
         {fixedProjectId && <div style={{ marginBottom: 18, padding: 14, border: '1px solid #d8dee8', borderRadius: 8 }}>
           <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start' }}>
             <input type="checkbox" checked={saveToResourceLibrary} onChange={(event) => setSaveToResourceLibrary(event.target.checked)} />
-            <span><strong>同時保存至資源庫</strong><small style={{ display: 'block', color: '#667085', marginTop: 3 }}>保存 Mapping 和不含密碼的來源描述，稍後可套用到其他專案。</small></span>
+            <span><strong>同時保存至資源庫</strong><small style={{ display: 'block', color: 'var(--muted)', marginTop: 3 }}>保存 Mapping 和不含密碼的來源描述，稍後可套用到其他專案。</small></span>
           </label>
           {saveToResourceLibrary && <label style={{ display: 'block', margin: '12px 0 0 27px' }}>可見範圍<select value={resourceVisibilityScope} onChange={(event) => setResourceVisibilityScope(event.target.value)} style={{ display: 'block', marginTop: 5 }}><option value="private">私人（只有我和管理者）</option><option value="project">此專案成員</option><option value="organization">組織內所有登入使用者</option></select></label>}
         </div>}
@@ -2698,7 +2680,7 @@ async function startBuild() {
                 job?.status === 'running' ||
                 job?.status === 'pending'
                     ? '#aaa'
-                    : '#185fa5',
+                    : 'var(--accent)',
 
                 color: 'white',
                 border: 'none',
@@ -2852,63 +2834,23 @@ async function startBuild() {
     }
   }
   return (
-    <div
-      style={{
-        flex: 1,
-        height: '100vh',
-        overflowY: 'auto',
-        background: '#fafafa',
-      }}
-    >
-      <div
-        style={{
-          maxWidth: 980,
-          margin: '0 auto',
-          padding: '30px 28px 60px',
-        }}
-      >
-        <div style={{ marginBottom: 24 }}>
-          <h1 style={{ margin: 0, fontSize: 24 }}>來源與欄位設定</h1>
-          <div style={{ color: '#777', marginTop: 6, fontSize: 14 }}>
-            連接來源、選擇資料，再定義你的資料類型與欄位。
-          </div>
-        </div>
-
+    <div className="build-wizard">
+      <div className="build-wizard-inner">
         {hasRestoredDraft && <div role="status" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 16, padding: '10px 12px', border: '1px solid #b2ddff', borderRadius: 8, background: '#eff8ff', color: '#1849a9', fontSize: 13 }}>
           <span>已恢復此專案上次的建置草稿；切換步驟或離開頁面後再回來，設定仍會保留。</span>
           <button onClick={clearBuildDraft} style={{ flexShrink: 0, border: '1px solid #84adff', borderRadius: 6, padding: '5px 9px', color: '#1849a9', background: '#fff', cursor: 'pointer' }}>清除草稿</button>
         </div>}
 
-        <div
-          style={{
-            display: 'flex',
-            gap: 8,
-            marginBottom: 24,
-            flexWrap: 'wrap',
-          }}
-        >
+        <ol className="wizard-stepper" aria-label="設定步驟">
           {steps.map((label, index) => (
-            <button
-              key={label}
-              onClick={() => goToStep(index)}
-              style={{
-                border:
-                  step === index
-                    ? '1px solid #185fa5'
-                    : '1px solid #ddd',
-                background:
-                  step === index ? '#e6f1fb' : '#fff',
-                color: step === index ? '#185fa5' : '#555',
-                borderRadius: 20,
-                padding: '7px 12px',
-                cursor: 'pointer',
-                fontSize: 13,
-              }}
-            >
-              {index + 1}. {label}
-            </button>
+            <li key={label} className={step === index ? 'current' : index < step ? 'done' : ''}>
+              <button type="button" onClick={() => goToStep(index)} aria-current={step === index ? 'step' : undefined}>
+                <span className="wizard-step-index" aria-hidden="true">{index < step ? '✓' : index + 1}</span>
+                <span className="wizard-step-label">{label}</span>
+              </button>
+            </li>
           ))}
-        </div>
+        </ol>
 
         <BuildStatusOverview
           buildSources={buildSources}
@@ -2929,43 +2871,22 @@ async function startBuild() {
 
         {renderStep()}
 
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            marginTop: 12,
-          }}
-        >
-          <button
-            onClick={() => goToStep(Math.max(0, step - 1))}
-            disabled={step === 0}
-            style={{
-              border: '1px solid #ddd',
-              background: '#fff',
-              borderRadius: 8,
-              padding: '9px 15px',
-              cursor: step === 0 ? 'default' : 'pointer',
-            }}
-          >
+        <div className="wizard-footer">
+          <button type="button" onClick={() => goToStep(Math.max(0, step - 1))} disabled={step === 0}>
             上一步
           </button>
-
-          {step < steps.length - 1 && (
+          <span className="wizard-footer-progress">第 {step + 1} / {steps.length} 步</span>
+          {step < steps.length - 1 ? (
             <button
+              type="button"
+              className="primary"
               disabled={(step === 0 && !buildSources.some((item) => item.status !== 'error')) || (step === 1 && !selectedTables.length)}
+              title={step === 0 && !buildSources.some((item) => item.status !== 'error') ? '請先連線至少一個可用的資料來源' : step === 1 && !selectedTables.length ? '請先勾選至少一張資料表' : undefined}
               onClick={() => goToStep(Math.min(steps.length - 1, step + 1))}
-              style={{
-                border: 'none',
-                background: '#185fa5',
-                color: 'white',
-                borderRadius: 8,
-                padding: '9px 16px',
-                cursor: 'pointer',
-              }}
             >
               下一步
             </button>
-          )}
+          ) : <span />}
         </div>
       </div>
     </div>
