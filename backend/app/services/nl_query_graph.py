@@ -22,6 +22,8 @@ from app.services.project_vocabulary import ProjectVocabularyService
 logger = logging.getLogger(__name__)
 
 MAX_ROWS_PER_TOOL = 500
+MODEL_TIMEOUT_SECONDS = 60.0
+AGENT_RECURSION_LIMIT = 32
 ALLOWED_OPERATORS = {"=", "!=", "IN", "LIKE", ">", ">=", "<", "<="}
 FILTER_INTENT_TERMS = (
     "尚未", "未完成", "未結案", "未解決", "進行中", "待規劃", "已完成", "已結案", "逾期", "過期",
@@ -142,6 +144,8 @@ class NLQueryGraph:
             model=os.environ["MY_MODEL_NAME"],
             base_url=os.environ["MY_MODEL_BASE_URL"],
             api_key=os.environ.get("MY_MODEL_API_KEY", "not-needed"),
+            timeout=MODEL_TIMEOUT_SECONDS,
+            max_retries=0,
         )
 
     def _make_agent(self, trace: list[dict[str, Any]], results: list[dict[str, Any]], question: str = "", schema_context: str = "", schema_trace: list[dict[str, Any]] | None = None):
@@ -646,6 +650,7 @@ class NLQueryGraph:
         trace: list[dict[str, Any]] = []
         results: list[dict[str, Any]] = []
         schema_trace: list[dict[str, Any]] = []
+        yield {"type": "tool_call", "tool": "schema_navigation", "query": question}
         schema_started = perf_counter()
         initial_schema = self.schema_navigation.search(self._navigation_query(question, history)) if self.schema_navigation else {"schemas": []}
         initial_schema_ms = round((perf_counter() - schema_started) * 1000)
@@ -653,7 +658,6 @@ class NLQueryGraph:
         schema_trace.append({"tool": "schema_navigation", "query": question, "result_count": initial_schema.get("count", 0),
                              "retrieval": initial_schema.get("retrieval"), "entities": [item["entity"] for item in initial_schema.get("schemas", [])],
                              "duration_ms": initial_schema_ms})
-        yield {"type": "tool_call", "tool": "schema_navigation", "query": question}
         yield {"type": "tool_result", "tool": "schema_navigation", "source": "、".join(item["entity"] for item in initial_schema.get("schemas", [])) or "Schema index", "count": initial_schema.get("count", 0)}
         agent = self._make_agent(trace, results, question, schema_context, schema_trace)
         latest_reply = ""
@@ -661,7 +665,7 @@ class NLQueryGraph:
         agent_started = perf_counter()
         for update in agent.stream(
             {"messages": self._messages(question, history)},
-            config={"recursion_limit": 1_000_000_000},
+            config={"recursion_limit": AGENT_RECURSION_LIMIT},
             stream_mode="updates",
         ):
             for node_update in update.values():
@@ -669,7 +673,7 @@ class NLQueryGraph:
                     calls = getattr(message, "tool_calls", []) or []
                     for call in calls:
                         args = call.get("args", {})
-                        yield {"type": "tool_call", "tool": call.get("name"), "entity": args.get("entity"), "query": args.get("query")}
+                        yield {"type": "tool_call", "call_id": call.get("id"), "tool": call.get("name"), "entity": args.get("entity"), "query": args.get("query")}
                     if getattr(message, "type", "") == "tool":
                         try:
                             observed = json.loads(_message_text(message))
@@ -681,6 +685,7 @@ class NLQueryGraph:
                             reported_entries.add(id(matching))
                         yield {
                             "type": "tool_result",
+                            "call_id": getattr(message, "tool_call_id", None),
                             "tool": getattr(message, "name", None),
                             "entity": observed.get("entity"),
                             "source": observed.get("source") or matching.get("source") or "、".join(matching.get("entities", [])) or None,
@@ -700,7 +705,7 @@ class NLQueryGraph:
         yield {"type": "complete", "response": response}
 
     def run(self, question: str, expand_identity_mappings: bool = False, history: list[dict[str, str]] | None = None) -> dict[str, Any]:
-        """Run until the agent returns a final message; no product-level step/time cutoff is applied."""
+        """Run the agent with the same model and step limits as streaming queries."""
         query_started = perf_counter()
         trace: list[dict[str, Any]] = []
         results: list[dict[str, Any]] = []
@@ -716,7 +721,7 @@ class NLQueryGraph:
         agent_started = perf_counter()
         result = agent.invoke(
             {"messages": self._messages(question, history)},
-            config={"recursion_limit": 1_000_000_000},
+            config={"recursion_limit": AGENT_RECURSION_LIMIT},
         )
         agent_runtime_ms = round((perf_counter() - agent_started) * 1000)
         messages = result.get("messages", [])

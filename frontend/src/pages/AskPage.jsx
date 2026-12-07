@@ -68,6 +68,7 @@ function Answer({ item }) {
   return <>
     <Badge tone={item.error || partial || data?.success === false ? 'warning' : 'good'}>{status}</Badge>
     {(item.error || data?.error) && <p role="alert" style={{ color: '#b42318', marginTop: 12 }}>{item.error || data.error}</p>}
+    {item.timedOut && item.activity && <p className="muted">最後進度 · {item.activity}</p>}
     {data?.reply && <Markdown source={data.reply} className="chat-answer-markdown markdown-body" />}
     {data?.notice && <p className="muted">{data.notice}</p>}
     {performance && <details style={{ marginTop: 12 }}><summary>效能摘要 · {performance.total_ms ?? '—'} ms</summary><div className="muted" style={{ marginTop: 8 }}>Schema 檢索 {performance.initial_schema_ms ?? '—'} ms · AI 與工具流程 {performance.agent_runtime_ms ?? '—'} ms · 來源讀取 {performance.source_read_ms ?? '—'} ms · 工具 {performance.tool_calls ?? 0} 次 · 掃描 {performance.source_rows_scanned ?? 0} 列 / {performance.source_cells_read ?? 0} 格</div></details>}
@@ -105,8 +106,18 @@ export default function AskPage({ projectId }) {
     const id = globalThis.crypto?.randomUUID?.()
       || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     controller.current = current; setBusy(true); setQuestion('');
-    setMessages((items) => [...items, { id: `${id}-user`, user: text }, { id, loading: true }]);
+    setMessages((items) => [...items, { id: `${id}-user`, user: text }, { id, loading: true, activity: '正在連線至 AI 查詢服務…' }]);
     const update = (values) => setMessages((items) => items.map((item) => item.id === id ? { ...item, ...values, loading: false } : item));
+    let idleTimer;
+    let timedOut = false;
+    const resetIdleTimer = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        timedOut = true;
+        current.abort();
+      }, 120_000);
+    };
+    resetIdleTimer();
     try {
       const response = await authenticatedFetch(apiUrl('/query/ask/stream'), { method: 'POST', signal: current.signal, credentials: 'include', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify({ question: text, project_id: projectId, conversation_history: turnsToHistory(previousTurns) }) });
       if (!response.ok) {
@@ -120,16 +131,26 @@ export default function AskPage({ projectId }) {
       let finalResponse = null;
       const onEvent = (event) => {
         if (!event?.type) return;
-        if (event.type === 'tool_call') {
-          const entity = event.entity || (String(event.tool || '').includes('schema') ? '相關資料類型 Schema' : '資料');
-          setMessages((items) => items.map((item) => item.id === id ? { ...item, activity: `正在查詢 ${entity}…`, trace: [...(item.trace || []), { tool: event.tool, entity, query: event.query }] } : item));
+        resetIdleTimer();
+        if (event.type === 'stage' && event.stage === 'prepare') {
+          setMessages((items) => items.map((item) => item.id === id ? { ...item, activity: '正在載入專案設定與資料模型…' } : item));
+        } else if (event.type === 'tool_call') {
+          const schemaTool = String(event.tool || '').includes('schema');
+          const entity = event.entity || (schemaTool ? '相關概念' : event.tool === 'search_vocabulary' ? '詞彙索引' : '資料');
+          const activity = schemaTool ? '正在檢索相關概念…' : `正在查詢 ${entity}…`;
+          setMessages((items) => items.map((item) => item.id === id ? { ...item, activity, trace: [...(item.trace || []), { callId: event.call_id, tool: event.tool, entity, query: event.query }] } : item));
         } else if (event.type === 'tool_result') {
           setMessages((items) => items.map((item) => {
             if (item.id !== id) return item;
-            const trace = [...(item.trace || [])];
-            const pending = [...trace].reverse().find((step) => !step.done);
-            if (pending) Object.assign(pending, { done: true, source: event.source, count: event.count, hasMore: event.has_more, complete: event.complete, error: event.error });
-            return { ...item, activity: 'AI 正在整理查詢結果…', trace };
+            const previous = item.trace || [];
+            const finished = previous.findIndex((step) => !step.done && (event.call_id
+              ? step.callId === event.call_id : step.tool === event.tool));
+            const trace = previous.map((step, index) => index === finished
+              ? { ...step, done: true, source: event.source, count: event.count, hasMore: event.has_more, complete: event.complete, error: event.error } : step);
+            const pending = trace.find((step) => !step.done);
+            let activity = event.tool === 'schema_navigation' ? 'AI 正在選擇概念與查詢方式…' : 'AI 正在判斷下一步或整理結果…';
+            if (pending) activity = `正在查詢 ${pending.entity}…`;
+            return { ...item, activity, trace };
           }));
         } else if (event.type === 'complete') finalResponse = event.response;
         else if (event.type === 'error') throw new Error(event.message || '查詢失敗');
@@ -153,8 +174,13 @@ export default function AskPage({ projectId }) {
       }
       else if (!current.signal.aborted) throw new Error('查詢串流提前結束，沒有收到完成結果。');
     } catch (error) {
-      update(current.signal.aborted ? { cancelled: true, error: '已停止等待此回應；伺服器端的查詢可能仍在執行。' } : { error: error.message });
-    } finally { if (controller.current === current) controller.current = null; setBusy(false); }
+      if (timedOut) update({ timedOut: true, error: 'AI 查詢已超過 120 秒未回報進度，請稍後重試。' });
+      else update(current.signal.aborted ? { cancelled: true, error: '已停止等待此回應；伺服器端的查詢可能仍在執行。' } : { error: error.message });
+    } finally {
+      clearTimeout(idleTimer);
+      if (controller.current === current) controller.current = null;
+      setBusy(false);
+    }
   }
   return <section className="chat-page">
     <PageHeader eyebrow="AI query" title="AI 查詢" description="可以接續前一題追問；需要最新資料時，AI 會重新查詢來源。" actions={<button disabled={busy || !messages.length} onClick={() => { try { sessionStorage.removeItem(memoryKey(projectId)); } catch { /* Storage is optional. */ } setMessages([]); }}>清除對話</button>} />

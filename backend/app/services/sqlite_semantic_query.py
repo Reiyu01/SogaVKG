@@ -7,7 +7,7 @@ execution uses SourceAdapter rather than constructing source-specific SQL.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from app.adapters.source_adapter import SQLiteSourceAdapter, SourceAdapter
 from app.schemas.semantic_query import SemanticQuery
@@ -17,8 +17,15 @@ from app.services.federated_join import FederatedJoinExecutor
 
 
 class SemanticQueryService:
-    def __init__(self, mapper: SemanticMapper, sources: SourceAdapter | dict[str, SourceAdapter] | Path | dict[str, Path]):
+    def __init__(
+        self,
+        mapper: SemanticMapper,
+        sources: SourceAdapter | dict[str, SourceAdapter] | Path | dict[str, Path],
+        *,
+        source_resolver: Callable[[str], SourceAdapter] | None = None,
+    ):
         self.mapper = mapper
+        self._source_resolver = source_resolver
         if isinstance(sources, Path):
             adapter = SQLiteSourceAdapter(sources)
             self.sources = {entity: adapter for entity in mapper.mappings}
@@ -32,6 +39,8 @@ class SemanticQueryService:
             self.sources = {entity: sources for entity in mapper.mappings}
 
     def source_for_entity(self, entity: str) -> SourceAdapter:
+        if entity not in self.sources and self._source_resolver is not None:
+            self.sources[entity] = self._source_resolver(entity)
         return self.sources[entity]
 
     def validate(self, query: SemanticQuery) -> None:

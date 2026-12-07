@@ -1,7 +1,9 @@
 """Resolve the source adapter used by each mapped entity in a project."""
 
+from functools import cache
 from pathlib import Path
-from typing import Any
+from threading import Lock
+from typing import Any, Callable
 
 from app.adapters.source_adapter import SourceAdapter, create_source_adapter
 from app.services.runtime_credentials import source_config_with_runtime_password
@@ -34,35 +36,27 @@ def source_profile_tables(source: dict[str, Any]) -> set[str]:
         raise ValueError(f"Could not inspect source profile {name!r}: {error}") from error
 
 
-def resolve_entity_source_adapters(mapper: SemanticMapper, sources: list[dict[str, Any]], entities: set[str] | None = None) -> dict[str, SourceAdapter]:
-    """Return one readable source adapter per entity.
+def entity_source_resolver(mapper: SemanticMapper, sources: list[dict[str, Any]]) -> Callable[[str], SourceAdapter]:
+    """Resolve a mapped entity on demand, reusing adapters within a request.
 
     New mappings select ``ingestion.source_id`` explicitly. Older mappings keep
     working by selecting the first enabled project source containing their table.
     """
     usable = [source for source in sources if source.get("active", True)]
     by_id = {source["id"]: source for source in usable}
-    adapters: dict[str, SourceAdapter] = {}
     adapter_cache: dict[str, SourceAdapter] = {}
-    table_cache: dict[str, set[str]] = {}
+    adapter_lock = Lock()
 
     def adapter_for(source: dict[str, Any]) -> SourceAdapter:
         source_id = source["id"]
-        if source_id not in adapter_cache:
-            adapter_cache[source_id] = create_source_adapter(source["source_type"], source_config_with_runtime_password(source))
-        return adapter_cache[source_id]
+        with adapter_lock:
+            if source_id not in adapter_cache:
+                adapter_cache[source_id] = create_source_adapter(source["source_type"], source_config_with_runtime_password(source))
+            return adapter_cache[source_id]
 
-    def tables_for(source: dict[str, Any]) -> set[str]:
-        source_id = source["id"]
-        if source_id not in table_cache:
-            try:
-                table_cache[source_id] = {item["name"] for item in adapter_for(source).inspect_schema()["tables"]}
-            except Exception as error:
-                name = source.get("name") or source_id
-                raise ValueError(f"Could not inspect source profile {name!r}: {error}") from error
-        return table_cache[source_id]
-    selected_mappings = mapper.mappings.items() if entities is None else ((name, mapper.get_entity(name)) for name in entities if name in mapper.mappings)
-    for entity, mapping in selected_mappings:
+    @cache
+    def resolve(entity: str) -> SourceAdapter:
+        mapping = mapper.get_entity(entity)
         table = mapping_table(mapping)
         if not table:
             raise ValueError(f"{entity} has no source table")
@@ -77,34 +71,38 @@ def resolve_entity_source_adapters(mapper: SemanticMapper, sources: list[dict[st
             # table directly keeps validation/build reads proportional to the
             # Mapping, rather than the size of the entire spreadsheet.
             try:
-                adapter_for(source).table_columns(table)
+                adapter = adapter_for(source)
+                adapter.table_columns(table)
             except Exception as error:
                 name = source.get("name") or selected_id
                 raise ValueError(
                     f"{entity} is mapped to table {table!r}, but source profile {name!r} "
                     f"(id {selected_id}) cannot read that table: {error}"
                 ) from error
-            adapters[entity] = adapter_for(source)
-            continue
+            return adapter
         declared_type = mapping.get("ingestion", {}).get("source_type")
         candidates = [item for item in usable if not declared_type or item.get("source_type") == declared_type]
-        source = None
         inspect_errors = []
         for candidate in candidates:
             try:
                 adapter = adapter_for(candidate)
                 adapter.table_columns(table)
-                source = candidate
-                break
+                return adapter
             except (KeyError, ValueError):
                 continue
             except Exception as error:
                 inspect_errors.append(f"{candidate.get('name') or candidate['id']}: {error}")
-        if source is None:
-            detail = f" ({'; '.join(inspect_errors)})" if inspect_errors else ""
-            raise ValueError(f"No enabled source contains {entity}.{table}{detail}")
-        adapters[entity] = adapter_for(source)
-    return adapters
+        detail = f" ({'; '.join(inspect_errors)})" if inspect_errors else ""
+        raise ValueError(f"No enabled source contains {entity}.{table}{detail}")
+
+    return resolve
+
+
+def resolve_entity_source_adapters(mapper: SemanticMapper, sources: list[dict[str, Any]], entities: set[str] | None = None) -> dict[str, SourceAdapter]:
+    """Resolve all selected entities for callers that need eager validation."""
+    resolve = entity_source_resolver(mapper, sources)
+    selected = mapper.mappings if entities is None else entities
+    return {entity: resolve(entity) for entity in selected if entity in mapper.mappings}
 
 
 def resolve_entity_source_paths(mapper: SemanticMapper, sources: list[dict[str, Any]]) -> dict[str, Path]:

@@ -1,5 +1,7 @@
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from langgraph.errors import GraphRecursionError
+from openai import APITimeoutError
 from pydantic import BaseModel, Field
 import logging
 import os
@@ -24,7 +26,7 @@ from app.services.project_graph_schema import project_graph_groups, project_grap
 from app.services.sqlite_semantic_query import SQLiteSemanticQueryService
 from app.services.schema_navigation import SchemaNavigationService
 from app.services.project_vocabulary import ProjectVocabularyService
-from app.services.source_resolution import resolve_entity_source_adapters
+from app.services.source_resolution import entity_source_resolver, resolve_entity_source_adapters
 from app.services.mapping_relations import mapping_relations, migrate_legacy_relations, represented_legacy_relation_ids
 from app.services.mapping_service import MappingService
 from app.services.source_diagnostics import source_error_http_exception
@@ -126,24 +128,25 @@ def required_environment(*names: str) -> dict[str, str]:
     return values  # type: ignore[return-value]
 
 
-def get_service(project_id: str) -> SQLiteSemanticQueryService:
-    projection = get_projection_service(project_id)
-    mapper = get_mapper(project_id)
-    return SQLiteSemanticQueryService(mapper, projection.sources)
-
-
 def get_nl_graph(project_id: str) -> NLQueryGraph:
     required_environment("MY_MODEL_BASE_URL", "MY_MODEL_NAME")
+    if state_repository.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    sources = [source for source in state_repository.list_sources(project_id) if source["active"]]
+    if not sources:
+        raise HTTPException(status_code=400, detail="請先為此專案新增並啟用資料來源。")
     mapper = get_mapper(project_id)
     relations = mapping_relations(mapper)
     alignments = state_repository.list_entity_alignments(project_id)
     return NLQueryGraph(
-        mapper=mapper, query_service=get_service(project_id), project_id=project_id,
+        mapper=mapper,
+        query_service=SQLiteSemanticQueryService(mapper, {}, source_resolver=entity_source_resolver(mapper, sources)),
+        project_id=project_id,
         schema_navigation=SchemaNavigationService(
             state_repository, project_id, mapper, relations, alignments,
         ),
         vocabulary_service=ProjectVocabularyService(state_repository, project_id),
-        source_profiles=[{key: source.get(key) for key in ("id", "name", "source_type")} for source in state_repository.list_sources(project_id)],
+        source_profiles=[{key: source.get(key) for key in ("id", "name", "source_type")} for source in sources],
     )
 
 
@@ -207,12 +210,23 @@ class GraphRecordUpdateRequest(BaseModel):
     expected: dict[str, Any] = Field(default_factory=dict)
 
 
+@contextmanager
+def _ai_query_errors():
+    try:
+        yield
+    except APITimeoutError as error:
+        raise HTTPException(status_code=504, detail="AI 模型回應逾時，請稍後重試。") from error
+    except GraphRecursionError as error:
+        raise HTTPException(status_code=504, detail="AI 已達查詢步驟上限，請縮小問題範圍後重試。") from error
+
+
 @router.post("/ask")
 def ask(
     request: NLQueryRequest,
 ):
     started = monotonic()
-    response = get_nl_graph(request.project_id).run(request.question, request.expand_identity_mappings, request.conversation_history)
+    with _ai_query_errors():
+        response = get_nl_graph(request.project_id).run(request.question, request.expand_identity_mappings, request.conversation_history)
     audit_query(request.project_id, "ai", started, response)
     return response
 
@@ -222,15 +236,17 @@ def ask_stream(request: NLQueryRequest):
     started = monotonic()
 
     def events():
+        yield 'data: {"type":"stage","stage":"prepare"}\n\n'
         try:
-            graph = get_nl_graph(request.project_id)
-            for event in graph.stream_events(request.question, request.conversation_history):
-                if event.get("type") == "complete":
-                    audit_query(request.project_id, "ai", started, event["response"])
-                yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
+            with _ai_query_errors():
+                graph = get_nl_graph(request.project_id)
+                for event in graph.stream_events(request.question, request.conversation_history):
+                    if event.get("type") == "complete":
+                        audit_query(request.project_id, "ai", started, event["response"])
+                    yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
         except Exception as error:
             logger.exception("Streaming AI query failed for project %s", request.project_id)
-            payload = {"type": "error", "message": str(error)}
+            payload = {"type": "error", "message": str(error.detail) if isinstance(error, HTTPException) else str(error)}
             yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(
@@ -244,7 +260,8 @@ def ask_stream(request: NLQueryRequest):
 def external_ai_query(project_id: str, body: ExternalNLQueryRequest, request: Request):
     authenticate_project_api_key(request, project_id, "query:ai")
     started = monotonic()
-    response = get_nl_graph(project_id).run(body.question, body.expand_identity_mappings)
+    with _ai_query_errors():
+        response = get_nl_graph(project_id).run(body.question, body.expand_identity_mappings)
     audit_query(project_id, "external_ai", started, response)
     return response
 
