@@ -67,25 +67,24 @@ class UploadedTableAdapter(SourceAdapter):
         raise UploadedTableParseError("unsupported_format", "Supported tabular uploads are CSV, TSV, and XLSX")
 
     @staticmethod
-    def _load_delimited(path: Path, table_name: str | None, suffix: str) -> tuple[dict[str, pd.DataFrame], dict[str, list[str]]]:
+    def _detect_encoding(path: Path) -> tuple[str, str]:
+        """Return the first supported text encoding and a decoded sample."""
         encodings = ("utf-8-sig", "utf-8", "cp950", "big5", "utf-16")
-        sample = ""
-        encoding = None
         last_decode_error = None
         for candidate in encodings:
             try:
                 with path.open("r", encoding=candidate, newline="") as handle:
-                    sample = handle.read(64 * 1024)
-                encoding = candidate
-                break
+                    return candidate, handle.read(64 * 1024)
             except UnicodeDecodeError as error:
                 last_decode_error = error
-        if encoding is None:
-            raise UploadedTableParseError(
-                "unsupported_encoding",
-                "CSV/TSV text encoding is not supported; use UTF-8, Big5/CP950, or UTF-16 with a byte-order mark.",
-            ) from last_decode_error
+        raise UploadedTableParseError(
+            "unsupported_encoding",
+            "CSV/TSV text encoding is not supported; use UTF-8, Big5/CP950, or UTF-16 with a byte-order mark.",
+        ) from last_decode_error
 
+    @staticmethod
+    def _load_delimited(path: Path, table_name: str | None, suffix: str) -> tuple[dict[str, pd.DataFrame], dict[str, list[str]]]:
+        encoding, sample = UploadedTableAdapter._detect_encoding(path)
         delimiter = "\t" if suffix == ".tsv" else UploadedTableAdapter._detect_delimiter(sample)
         try:
             with path.open("r", encoding=encoding, newline="") as handle:
