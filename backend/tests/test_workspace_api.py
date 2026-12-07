@@ -50,6 +50,20 @@ class WorkspaceAPITests(unittest.TestCase):
         self.assertEqual(listed[0]["id"], "p")
         self.assertEqual(builder._latest_timestamp(None, "2026-01-02T00:00:00+00:00", "bad", "2026-01-01T00:00:00Z"), "2026-01-02T00:00:00+00:00")
 
+    def test_sample_project_is_created_with_its_own_database_copy_and_published(self):
+        user = {"id": "u1", "role": "user"}
+        with patch.object(builder, "PROJECT_IMPORT_ROOT", self.root / "imports"):
+            project = builder.create_sample_project(SimpleNamespace(state=SimpleNamespace(user=user)))
+        sources = self.state.list_sources(project["id"])
+        self.assertEqual(len(sources), 1)
+        database = Path(sources[0]["config"]["path"])
+        self.assertTrue(database.is_file())
+        self.assertNotEqual(database.resolve(), builder.SAMPLE_DATABASE.resolve())
+        self.assertTrue(database.is_relative_to(self.root / "imports" / project["id"]))
+        self.assertEqual(builder.get_mappings(project["id"])["count"], len(builder.SAMPLE_MAPPINGS))
+        self.assertEqual(len(self.state.list_mapping_versions(project["id"])), 1)
+        self.assertEqual(self.state.project_role(project["id"], "u1"), "owner")
+
     def test_lightweight_project_context_and_paginated_lists(self):
         request = SimpleNamespace(state=SimpleNamespace(user={"id": "admin", "role": "admin"}))
         with patch.object(builder, "_project_mapping_catalog", side_effect=AssertionError("context must not read Mapping")):

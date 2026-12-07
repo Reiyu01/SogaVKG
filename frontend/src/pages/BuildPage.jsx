@@ -106,7 +106,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
 
   useEffect(() => {
     authenticatedFetch(apiUrl('/builder/templates'))
-      .then((response) => response.ok ? response.json() : Promise.reject(new Error('無法載入 Mapping 範本')))
+      .then((response) => response.ok ? response.json() : Promise.reject(new Error('無法載入對應設定範本')))
       .then((data) => setMappingTemplates(data.templates || []))
       .catch(() => setMappingTemplates([]));
   }, []);
@@ -505,7 +505,7 @@ async function recommendVocabularyFields() {
     return;
   }
   setVocabularyRecommendationBusy(true);
-  setVocabularyRecommendationMessage('AI 正在參照本次選取的資料表與既有 Mapping 分析詞彙欄位…');
+  setVocabularyRecommendationMessage('AI 正在參照本次選取的資料表與既有對應設定分析詞彙欄位…');
   try {
     const results = [];
     for (let offset = 0; offset < tables.length; offset += 20) {
@@ -580,8 +580,8 @@ async function startBuild() {
       }
     }
 
-    // Mapping 必須在驗證與預覽之前儲存；並以本次選取的資料表完整
-    // 取代舊 draft，避免切換資料來源後留下過期的 table Mapping。
+    // 對應設定必須在驗證與預覽之前儲存；並以本次選取的資料表完整
+    // 取代舊 draft，避免切換資料來源後留下過期的資料表對應設定。
     const mappings = selectedEntities.map((entity) => ({
         project_id: projectId,
         entity: entity.entity,
@@ -624,7 +624,7 @@ async function startBuild() {
     });
 
     if (!mappingRes.ok) {
-      throw new Error(`儲存 Mapping 失敗：${await mappingRes.text() || `HTTP ${mappingRes.status}`}`);
+      throw new Error(`儲存對應設定失敗：${await mappingRes.text() || `HTTP ${mappingRes.status}`}`);
     }
 
     const validationRes = await authenticatedFetch(apiUrl(`/builder/projects/${projectId}/validate-mappings`), {
@@ -632,12 +632,12 @@ async function startBuild() {
       body: JSON.stringify({ source_path: sourcePath || null, source_id: activeSourceId, project_id: projectId, validation_scope: 'affected', entity_names: selectedEntities.map((entity) => entity.entity) }),
     });
     if (!validationRes.ok) {
-      throw new Error(await validationRes.text() || `驗證 Mapping 失敗（HTTP ${validationRes.status}）`);
+      throw new Error(await validationRes.text() || `驗證對應設定失敗（HTTP ${validationRes.status}）`);
     }
     const validationResult = await validationRes.json();
     setValidation(validationResult);
     if (!validationRes.ok || !validationResult.valid) {
-      throw new Error('Mapping 驗證失敗，請先修正錯誤。');
+      throw new Error('對應設定驗證失敗，請先修正錯誤。');
     }
     const previewRes = await authenticatedFetch(apiUrl(`/builder/projects/${projectId}/build-preview`), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },

@@ -17,7 +17,7 @@ function relativeTime(value) {
   return new Date(value).toLocaleDateString('zh-TW');
 }
 
-function GettingStarted({ onCreate }) {
+function GettingStarted({ onCreate, onSample, sampleBusy }) {
   const steps = [
     ['建立專案', '替一個主題建立專案，例如「校園資產」或「庫存管理」。'],
     ['連接資料', '上傳 Excel／CSV，或連接 Google 試算表、資料庫。'],
@@ -26,7 +26,8 @@ function GettingStarted({ onCreate }) {
   return <section className="getting-started">
     <div><h3>三個步驟開始使用</h3><p className="muted">還沒有專案。照著以下步驟，大約十分鐘就能用自己的資料提問。</p></div>
     <ol>{steps.map(([title, detail], index) => <li key={title}><span className="getting-started-index" aria-hidden="true">{index + 1}</span><strong>{title}</strong><span>{detail}</span></li>)}</ol>
-    <div className="actions"><button type="button" className="primary" onClick={onCreate}>＋ 建立第一個專案</button><Link className="button ghost" to="/guide">看使用教學</Link></div>
+    <div className="actions"><button type="button" className="primary" onClick={onCreate}>＋ 建立第一個專案</button><button type="button" disabled={sampleBusy} onClick={onSample}>{sampleBusy ? '正在準備範例…' : '先用範例資料試試'}</button><Link className="button ghost" to="/guide">看使用教學</Link></div>
+    <p className="getting-started-sample muted">範例是一份校園設備資料（設備、位置、借用與維修紀錄），已經設定好，可以直接看圖譜和問 AI。</p>
   </section>;
 }
 
@@ -65,6 +66,17 @@ export default function ProjectsPage() {
       toast(`已建立「${project.name}」。`);
       navigate(`/projects/${project.id}?welcome=1`);
     } catch (e) { setFailure(e.message); } finally { setCreating(false); pending.current = false; }
+  }
+  const [sampleBusy, setSampleBusy] = useState(false);
+  async function createSample() {
+    if (pending.current) return;
+    pending.current = true; setSampleBusy(true); setFailure('');
+    try {
+      const project = await request('/builder/sample-projects', { method: 'POST' });
+      toast(`已建立範例專案「${project.name}」，可以直接探索。`);
+      setCreateOpen(false);
+      navigate(`/projects/${project.id}/graph`);
+    } catch (e) { setFailure(e.message); } finally { setSampleBusy(false); pending.current = false; }
   }
   useEffect(() => {
     if (!openMenu) return undefined;
@@ -158,6 +170,7 @@ export default function ProjectsPage() {
         <label>專案名稱<input autoFocus required maxLength={120} value={name} onChange={(event) => setName(event.target.value)} placeholder="例如：校園資產管理" /></label>
         <label>用途說明（選填）<textarea rows={3} maxLength={500} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="這個專案要協助解答什麼問題？" /></label>
         <Notice error={failure} />
+        <p className="project-create-sample">不確定從哪裡開始？<button type="button" className="link-button" disabled={creating || sampleBusy} onClick={createSample}>{sampleBusy ? '正在準備範例…' : '改用範例資料建立'}</button></p>
         <div className="actions project-create-actions"><button type="button" disabled={creating} onClick={() => setCreateOpen(false)}>取消</button><button className="primary" disabled={creating || !name.trim()} title={!name.trim() ? '請先輸入專案名稱' : undefined}>{creating ? '建立中…' : '建立並進入專案'}</button></div>
       </form>
     </div>}
@@ -175,7 +188,7 @@ export default function ProjectsPage() {
       </dl>}
       {project.project_scope !== 'personal' && <div className="project-access-meta"><span>權限：{{ manager: '管理者', editor: '編輯者', viewer: '檢視者', member: '編輯者' }[project.access_role] || '檢視者'}</span>{project.access_teams?.map((team) => <span key={team.id}>{team.name}</span>)}</div>}
       <div className="row-between project-card-footer"><small title={`建立於 ${new Date(project.created_at).toLocaleString()}`}>最後活動 {relativeTime(project.last_activity_at || project.updated_at || project.created_at)}</small><Link className="button ghost" to={`/projects/${project.id}`}>開啟 →</Link></div>
-    </article>)}</div> : (search || scope === 'team' ? <Empty title={search ? '沒有符合的專案' : '目前沒有團隊共享專案'}>{search ? '試試其他搜尋字詞。' : '加入團隊或接受專案分享後，會顯示在這裡。'}</Empty> : <GettingStarted onCreate={() => { setFailure(''); setCreateOpen(true); }} />))}
+    </article>)}</div> : (search || scope === 'team' ? <Empty title={search ? '沒有符合的專案' : '目前沒有團隊共享專案'}>{search ? '試試其他搜尋字詞。' : '加入團隊或接受專案分享後，會顯示在這裡。'}</Empty> : <GettingStarted onSample={createSample} sampleBusy={sampleBusy} onCreate={() => { setFailure(''); setCreateOpen(true); }} />))}
     {shareProject && <div className="dialog project-share-dialog" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !shareBusy) setShareProject(null); }}><section role="dialog" aria-modal="true" aria-labelledby="project-share-title"><div className="row-between"><div><div className="eyebrow">專案權限</div><h2 id="project-share-title">分享「{shareProject.name}」</h2></div><button type="button" aria-label="關閉分享設定" disabled={shareBusy} onClick={() => setShareProject(null)}>×</button></div><p className="muted">團隊成員只會取得這個專案的權限；加入團隊不會自動開放其他專案。</p><Notice error={shareError || shareInfo.error} onRetry={shareInfo.reload} />{shareMessage && <p role="status" className="teams-feedback">{shareMessage}</p>}
       <form className="share-form" onSubmit={shareWithTeam}><label>分享給團隊<select required value={shareTeamId} onChange={(event) => setShareTeamId(event.target.value)}><option value="">選擇你加入的團隊</option>{shareInfo.data?.teams?.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label><label>權限<select value={shareRole} onChange={(event) => setShareRole(event.target.value)}><option value="viewer">檢視者：查看圖譜與 AI 查詢</option><option value="editor">編輯者：修改專案資料模型</option><option value="manager">管理者：管理成員與分享</option></select></label><button className="primary" disabled={shareBusy || !shareTeamId}>{shareBusy ? '儲存中…' : '分享給團隊'}</button></form>
       <form className="share-form" onSubmit={shareWithUser}><label>直接分享給已註冊使用者<input type="email" required value={shareEmail} onChange={(event) => setShareEmail(event.target.value)} placeholder="name@example.com" /></label><label>權限<select value={shareRole} onChange={(event) => setShareRole(event.target.value)}><option value="viewer">檢視者</option><option value="editor">編輯者</option><option value="manager">管理者</option></select></label><button disabled={shareBusy || !shareEmail.trim()}>直接分享</button></form>
@@ -184,7 +197,7 @@ export default function ProjectsPage() {
     {deleteTarget && <div className="dialog project-delete-dialog" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !deleting) setDeleteTarget(null); }}>
       <section role="dialog" aria-modal="true" aria-labelledby="project-delete-title" aria-describedby="project-delete-description" onKeyDown={(event) => { if (event.key === 'Escape' && !deleting) setDeleteTarget(null); }}>
         <div className="row-between"><div><div className="eyebrow">永久刪除</div><h2 id="project-delete-title">刪除「{deleteTarget.name}」？</h2></div><button type="button" aria-label="關閉刪除確認" disabled={deleting} onClick={() => setDeleteTarget(null)}>×</button></div>
-        <p id="project-delete-description">此操作無法復原。系統會刪除這個專案的設定、Mapping、金鑰、流程紀錄、通知，以及已上傳至本系統的檔案。</p>
+        <p id="project-delete-description">此操作無法復原。系統會刪除這個專案的設定、對應設定、金鑰、流程紀錄、通知，以及已上傳至本系統的檔案。</p>
         <div className="project-delete-notice"><strong>不會刪除外部來源資料</strong><span>Google 試算表、PostgreSQL 或 SQLite 中的原始資料不會被修改。已分享給其他專案或使用者的共用資源也會保留。</span></div>
         <form onSubmit={deleteProject}>
           <label>輸入專案名稱以確認<input autoFocus autoComplete="off" value={deleteConfirmation} onChange={(event) => setDeleteConfirmation(event.target.value)} placeholder={deleteTarget.name} /></label>

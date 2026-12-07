@@ -311,7 +311,7 @@ async def auth_scope_middleware(request: Request, call_next):
     if path == "/builder/projects" and request.method == "GET":
         request.state.user = user
         return await call_next(request)
-    if path == "/builder/projects" and request.method == "POST":
+    if path in {"/builder/projects", "/builder/sample-projects"} and request.method == "POST":
         request.state.user = user
         return await call_next(request)
     if not project_id and request.method in {"POST", "PUT", "PATCH"}:

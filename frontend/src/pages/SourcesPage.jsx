@@ -84,7 +84,7 @@ export default function SourcesPage() {
           { label: '移除來源', danger: true, disabled: !!busy || !usage.data, onSelect: async () => {
             const entities = usedBy(source.id);
             if (!(await confirmDialog({ title: `移除「${source.name}」？`, message: `會一併移除使用這個來源的 ${entities.length} 個資料類型設定，以及相關的關係與概念對齊。原始資料不會刪除。`, confirmLabel: '移除來源', danger: true }))) return;
-            action(source.id, () => mutate(`/builder/sources/${source.id}`, { method: 'DELETE' }, `來源已移除，並清理 ${entities.length} 個資料類型 Mapping；原始資料未刪除。`));
+            action(source.id, () => mutate(`/builder/sources/${source.id}`, { method: 'DELETE' }, `來源已移除，並清理 ${entities.length} 個資料類型對應設定；原始資料未刪除。`));
           } },
         ]} />
       </div>
