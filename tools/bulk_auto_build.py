@@ -491,6 +491,9 @@ def process_run(state: dict[str, Any], state_path: Path, timeout: int) -> int:
             return 2
         include_samples = bool(entry.get("include_samples", False))
         body: dict[str, Any] = {"sources": sources, "include_samples": include_samples, "confirmed_relation_ids": []}
+        topic = str(entry.get("topic") or "").strip()
+        if topic and topic != "未分類":
+            body["graph_group"] = {"kind": "sheets", "key": topic, "label": topic}
         auto_relations = state.get("build_mode") == "auto_relations"
         if auto_relations:
             body["build_mode"] = "auto_relations"

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Background, Controls, ReactFlow, useEdgesState, useNodesState } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { Badge, Empty, Loading, Notice } from './ui';
@@ -69,16 +69,36 @@ function createGraphExportSvg(nodes, edges, metadata) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs><marker id="arrow" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><path d="M0,0 L9,3.5 L0,7 z" fill="#94a3b8"/></marker><style>text{font-family:Arial,"Noto Sans TC",sans-serif}.heading{font-size:21px;font-weight:700;fill:#172b4d}.meta{font-size:12px;fill:#64748b}.title{font-size:14px;font-weight:700;fill:#1e293b}.subtitle{font-size:10px;fill:#64748b}.edge-label{font-size:10px;fill:#475569;paint-order:stroke;stroke:#fff;stroke-width:5px;stroke-linejoin:round}.legend{font-size:11px;fill:#475569}</style></defs><rect width="100%" height="100%" fill="#f7fafb"/><text x="${padding}" y="36" class="heading">知識圖譜</text><text x="${padding}" y="58" class="meta">${nodes.length} 個節點 · ${edges.length} 條連線 · 僅包含目前已載入資料</text><g>${edgeSvg}</g><g>${nodesSvg}</g>${sourceLegend}</svg>`;
 }
 function displayNode(node) {
-  const subtitle = node.data.kind === 'vocabulary'
-    ? `專案詞彙表 · ${node.data.term_count || 0} 個詞`
+  const subtitle = node.data.kind === 'group'
+    ? `${node.data.group.kind === 'drive' ? 'Drive · ' : node.data.group.kind === 'sheets' ? 'Sheets · ' : ''}${node.data.memberCount} 個概念`
     : `${node.data.kind === 'entity' ? '資料類型' : node.data.entity} · ${node.data.sourceName || '來源未標示'}`;
   return { ...node, sourcePosition: 'right', targetPosition: 'left', data: { ...node.data, label: <div><strong>{node.data.displayName || node.data.entity}</strong><div style={{ fontSize: 11, color: '#64748b' }}>{subtitle}</div></div> } };
 }
 function writeSnapshot(projectId, snapshot) {
   if (!snapshot) return;
   try {
-    sessionStorage.setItem(stateKey(projectId), JSON.stringify({ ...snapshot, nodes: snapshot.nodes.map(({ id, position, data, style }) => ({ id, position, style, data: { ...data, label: undefined } })) }));
+    sessionStorage.setItem(stateKey(projectId), JSON.stringify(snapshot));
   } catch { /* The graph remains usable when storage is unavailable. */ }
+}
+function groupNode(group, index) {
+  return displayNode({
+    id: `group:${group.id}`, position: { x: 70 + index % 4 * 245, y: 70 + Math.floor(index / 4) * 125 },
+    data: { kind: 'group', group, displayName: group.label, memberCount: group.member_count },
+    style: { width: 210, border: '2px solid #185fa5', borderRadius: 12, background: '#eef6ff' },
+  });
+}
+
+function conceptNodes(page, position, offset) {
+  return page.nodes.map((entity, index) => {
+    const color = palette[entity.source_name.length % palette.length];
+    return displayNode({
+      id: `entity:${entity.id}`,
+      position: { x: position.x + ((offset + index) % 4) * 245, y: position.y + Math.floor((offset + index) / 4) * 125 },
+      data: { kind: 'entity', entity: entity.id, displayName: entity.label, groupId: page.group.id,
+        sourceName: entity.source_name, color, relations: page.edges.filter((edge) => edge.source === entity.id) },
+      style: { width: 210, border: `2px solid ${color}`, borderRadius: 12, background: '#f7fbff' },
+    });
+  });
 }
 function InstancePanel({ node, projectId, onClose, onSave }) {
   const [draft, setDraft] = useState({});
@@ -263,7 +283,13 @@ function LazyProjectedGraph({ projectId }) {
   const [activeLayout, setActiveLayout] = useState('network');
   const [reload, setReload] = useState(0);
   const [revision, setRevision] = useState('');
-  const [metadata, setMetadata] = useState({});
+  const [groupPaging, setGroupPaging] = useState({});
+  const [groupsOffset, setGroupsOffset] = useState(0);
+  const [moreGroups, setMoreGroups] = useState(false);
+  const [groupsLoading, setGroupsLoading] = useState(false);
+  const [groupsError, setGroupsError] = useState('');
+  const [lastGroup, setLastGroup] = useState(null);
+  const [vocabularyEnabled, setVocabularyEnabled] = useState(false);
   const [entityPaging, setEntityPaging] = useState({});
   const [graphSearch, setGraphSearch] = useState('');
   const [searchEntity, setSearchEntity] = useState('');
@@ -271,35 +297,94 @@ function LazyProjectedGraph({ projectId }) {
   const [searchBusy, setSearchBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [searchMessage, setSearchMessage] = useState('');
-  const snapshot = useRef(null);
-  const expanding = useRef(new Set());
+  const expanding = useRef(new Map());
+  const groupRequests = useRef(new Map());
+  const groupListRequest = useRef(null);
   const lifecycle = useRef(null);
-  useEffect(() => {
-    const controller = new AbortController(); lifecycle.current = controller;
-    const pending = expanding.current;
-    setReady(false); setError(''); setSelected(null); setConceptDetails(null); setVocabularyOpen(false);
-    request(`/query/graph?project_id=${projectId}`, { signal: controller.signal }).then((graph) => {
-      if (controller.signal.aborted) return;
-      const sourceNames = [...new Set(graph.nodes.map((item) => item.source_name))];
-      const meta = Object.fromEntries(graph.nodes.map((item) => [item.id, { name: item.source_name, kind: item.kind || 'entity', color: palette[sourceNames.indexOf(item.source_name) % palette.length] }]));
-      setMetadata(meta); setRevision(graph.model_revision);
-      let saved;
-      try { saved = JSON.parse(sessionStorage.getItem(stateKey(projectId))); } catch { /* Ignore corrupt cache. */ }
-      if (saved?.revision === graph.model_revision && saved.nodes?.length) {
-        setNodes(saved.nodes.map(displayNode)); setEdges(saved.edges || []); setViewport(saved.viewport); setActiveLayout(saved.activeLayout || 'network'); setTableEntity(saved.tableEntity || ''); setTableOpen(!!saved.tableOpen);
-        setEntityPaging(saved.entityPaging || {});
-        setStatus('已還原展開狀態。右鍵概念節點可查看詳細資訊與 Mapping YAML。');
-      } else {
-        setNodes(graph.nodes.map((entity, index) => displayNode({ id: `entity:${entity.id}`, position: { x: 70 + index % 4 * 245, y: 70 + Math.floor(index / 4) * 150 }, data: { ...entity, kind: entity.kind || 'entity', entity: entity.id, displayName: entity.label, sourceName: meta[entity.id].name }, style: { width: 210, border: `2px solid ${meta[entity.id].color}`, borderRadius: 12, background: entity.kind === 'vocabulary' ? '#fff8e8' : '#f7fbff' } })));
-        setEdges(graph.edges.map((edge, index) => ({ id: `schema:${index}`, source: `entity:${edge.source}`, target: `entity:${edge.target}`, label: edge.label, style: { stroke: '#94a3b8', strokeDasharray: edge.identity_mapping ? '5 4' : undefined } })));
-        setViewport(null); setTableEntity(''); setTableOpen(false); setActiveLayout('network');
-        setEntityPaging({});
-        setStatus('點選資料類型展開實例；右鍵概念節點查看詳細資訊與 Mapping YAML。');
+  const metadata = useMemo(() => Object.fromEntries(nodes.filter((node) => node.data.kind === 'entity')
+    .map(({ data }) => [data.entity, { name: data.sourceName, color: data.color }])), [nodes]);
+  const visibleEdges = useMemo(() => {
+    const visible = new Set(nodes.map((node) => node.id));
+    const concepts = nodes.filter((node) => node.data.kind === 'entity');
+    const conceptEdges = concepts.flatMap((node) => [
+      { id: `member:${node.id}`, source: `group:${node.data.groupId}`, target: node.id, style: { stroke: '#cbd5e1' } },
+      ...node.data.relations.map((edge) => ({
+        id: `schema:${JSON.stringify(edge.id)}`, source: `entity:${edge.source}`, target: `entity:${edge.target}`,
+        label: edge.label, style: { stroke: '#94a3b8', strokeDasharray: edge.identity_mapping ? '5 4' : undefined },
+      })),
+    ]);
+    return [...conceptEdges, ...edges].filter((edge) => visible.has(edge.source) && visible.has(edge.target));
+  }, [nodes, edges]);
+
+  const loadGroup = useCallback(async (group, position, expectedRevision, offset = 0, entity) => {
+    const active = lifecycle.current;
+    if (!active || active.signal.aborted || groupRequests.current.has(group.id)) return null;
+    const controller = new AbortController();
+    groupRequests.current.set(group.id, controller);
+    setLastGroup(group.id);
+    setGroupPaging((current) => ({ ...current, [group.id]: { ...current[group.id], loading: true, error: '' } }));
+    const params = new URLSearchParams({ project_id: projectId, model_revision: expectedRevision, offset });
+    if (entity) params.set('entity', entity);
+    try {
+      const page = await request(`/query/graph/groups/${encodeURIComponent(group.id)}?${params}`, { signal: controller.signal });
+      if (controller.signal.aborted || active.signal.aborted || page.model_revision !== expectedRevision) return null;
+      const additions = conceptNodes(page, position, offset);
+      setNodes((current) => {
+        const known = new Set(current.map((node) => node.id));
+        return [...current, ...additions.filter((node) => !known.has(node.id))];
+      });
+      setGroupPaging((current) => ({
+        ...current, [group.id]: { ...current[group.id], loading: false, expanded: true,
+          ...(entity ? { more: current[group.id]?.more ?? true } : { nextOffset: page.next_offset, more: page.has_more }) },
+      }));
+      return additions[0] || null;
+    } catch (cause) {
+      if (!controller.signal.aborted && !active.signal.aborted) {
+        setGroupPaging((current) => ({ ...current, [group.id]: { ...current[group.id], loading: false, error: cause.message } }));
       }
+      return null;
+    } finally {
+      if (groupRequests.current.get(group.id) === controller) groupRequests.current.delete(group.id);
+    }
+  }, [projectId, setNodes]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    lifecycle.current = controller;
+    const pending = expanding.current;
+    const pendingGroups = groupRequests.current;
+    setReady(false); setError(''); setSelected(null); setConceptDetails(null); setVocabularyOpen(false);
+    setNodes([]); setEdges([]); setGroupPaging({}); setEntityPaging({}); setLastGroup(null);
+    setGroupsLoading(false); setGroupsError(''); setSearchResults([]); setSearchMessage(''); setSearchBusy(false);
+    setSearchEntity(''); setTableEntity(''); setTableOpen(false);
+    let saved;
+    try {
+      const raw = sessionStorage.getItem(stateKey(projectId));
+      if (raw && raw.length <= 2048) saved = JSON.parse(raw);
+    } catch { /* Ignore corrupt cache. */ }
+    const params = new URLSearchParams({ project_id: projectId });
+    if (saved?.lastGroup) params.set('selected_group', saved.lastGroup);
+    request(`/query/graph/groups?${params}`, { signal: controller.signal }).then((graph) => {
+      if (controller.signal.aborted) return;
+      const restore = saved?.revision === graph.model_revision;
+      const summaries = graph.groups.map(groupNode);
+      if (graph.selected_group && !summaries.some((item) => item.data.group.id === graph.selected_group.id)) {
+        summaries.push(groupNode(graph.selected_group, summaries.length));
+      }
+      setNodes(summaries); setRevision(graph.model_revision); setVocabularyEnabled(graph.vocabulary_enabled);
+      setGroupsOffset(graph.groups.length); setMoreGroups(graph.has_more);
+      setViewport(restore ? saved.viewport : null); setActiveLayout(restore ? saved.activeLayout || 'network' : 'network');
+      setStatus('點選分組查看概念，再點選概念展開實例。');
       setReady(true);
+      const selected = graph.selected_group && summaries.find((item) => item.data.group.id === graph.selected_group.id);
+      if (selected) void loadGroup(selected.data.group, { x: selected.position.x, y: selected.position.y + 125 }, graph.model_revision);
     }).catch((e) => { if (!controller.signal.aborted) { setError(e.message); setReady(true); } });
-    return () => { controller.abort(); pending.clear(); };
-  }, [projectId, reload, setNodes, setEdges]);
+    return () => {
+      controller.abort(); groupListRequest.current?.abort(); groupListRequest.current = null;
+      pending.forEach(({ controller: requestController }) => requestController.abort()); pending.clear();
+      pendingGroups.forEach((requestController) => requestController.abort()); pendingGroups.clear();
+    };
+  }, [projectId, reload, loadGroup, setNodes, setEdges]);
   useEffect(() => {
     if (!flow || !ready) return;
     if (viewport) flow.setViewport(viewport);
@@ -309,15 +394,8 @@ function LazyProjectedGraph({ projectId }) {
   }, [flow, ready]);
   useEffect(() => {
     if (!ready || !revision) return;
-    snapshot.current = { nodes, edges, viewport, activeLayout, tableOpen, tableEntity, entityPaging, revision };
-    const timer = setTimeout(() => writeSnapshot(projectId, snapshot.current), 400);
-    return () => clearTimeout(timer);
-  }, [nodes, edges, viewport, activeLayout, tableOpen, tableEntity, entityPaging, revision, ready, projectId]);
-  useEffect(() => () => {
-    const last = snapshot.current;
-    // Let the destination paint before serializing the expanded graph.
-    setTimeout(() => writeSnapshot(projectId, last), 0);
-  }, [projectId]);
+    writeSnapshot(projectId, { viewport, activeLayout, revision, lastGroup });
+  }, [viewport, activeLayout, revision, ready, projectId, lastGroup]);
   useEffect(() => {
     if (!tableOpen || !tableEntity) return;
     const controller = new AbortController(); setTableLoading(true); setTable({ data: [] });
@@ -330,6 +408,63 @@ function LazyProjectedGraph({ projectId }) {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [projectId, tableEntity, tableOpen, keyword]);
 
+  async function loadMoreGroups() {
+    if (groupListRequest.current) return;
+    const active = lifecycle.current;
+    const controller = new AbortController();
+    groupListRequest.current = controller;
+    setGroupsLoading(true); setGroupsError('');
+    try {
+      const params = new URLSearchParams({ project_id: projectId, model_revision: revision, offset: groupsOffset });
+      const page = await request(`/query/graph/groups?${params}`, { signal: controller.signal });
+      if (controller.signal.aborted || active.signal.aborted) return;
+      setNodes((current) => {
+        const known = new Set(current.map((node) => node.id));
+        return [...current, ...page.groups.map((group, index) => groupNode(group, groupsOffset + index)).filter((node) => !known.has(node.id))];
+      });
+      setGroupsOffset(groupsOffset + page.groups.length);
+      setMoreGroups(page.has_more);
+    } catch (cause) {
+      if (!controller.signal.aborted && !active.signal.aborted) setGroupsError(cause.message);
+    } finally {
+      if (groupListRequest.current === controller) {
+        groupListRequest.current = null;
+        setGroupsLoading(false);
+      }
+    }
+  }
+
+  async function expandGroup(node, offset = 0) {
+    const bottom = nodes.reduce((value, item) => Math.max(value, item.position.y), 0);
+    const first = await loadGroup(node.data.group, { x: node.position.x, y: bottom + 125 }, revision, offset);
+    if (first) flow?.setCenter(first.position.x + 105, first.position.y + 45, { zoom: flow.getZoom() });
+  }
+
+  function toggleGroup(node) {
+    const id = node.data.group.id;
+    const page = groupPaging[id];
+    if (!page?.expanded && !page?.loading) return expandGroup(node);
+    groupRequests.current.get(id)?.abort();
+    groupRequests.current.delete(id);
+    for (const [nodeId, pending] of expanding.current) {
+      if (pending.groupId === id) {
+        pending.controller.abort();
+        expanding.current.delete(nodeId);
+      }
+    }
+    const removed = new Set(nodes.filter((item) => item.data.groupId === id).map((item) => item.id));
+    setNodes((current) => current.filter((item) => item.data.groupId !== id));
+    setEdges((current) => current.filter((edge) => !removed.has(edge.source) && !removed.has(edge.target)));
+    setEntityPaging((current) => Object.fromEntries(Object.entries(current).filter(([entity]) => !removed.has(`entity:${entity}`))));
+    if (selected?.data.groupId === id) setSelected(null);
+    if (conceptDetails?.groupId === id) setConceptDetails(null);
+    if (removed.has(`entity:${tableEntity}`)) { setTableEntity(''); setTableOpen(false); }
+    if (removed.has(`entity:${searchEntity}`)) setSearchEntity('');
+    setGroupPaging((current) => ({ ...current, [id]: {} }));
+    setLastGroup(null);
+    setStatus(`已收合 ${node.data.displayName}。`);
+  }
+
   async function expandNode(node, loadNextBatch = false) {
     if (expanding.current.has(node.id)) return;
     const isEntity = node.data.kind === 'entity';
@@ -340,13 +475,16 @@ function LazyProjectedGraph({ projectId }) {
     }
     if (isEntity && loadNextBatch && pageState?.has_more === false) return;
     const offset = isEntity && loadNextBatch ? (pageState?.next_offset || 0) : 0;
-    expanding.current.add(node.id); setError(''); setStatus(`正在展開 ${node.data.displayName}…`);
+    const controller = new AbortController();
+    expanding.current.set(node.id, { controller, groupId: node.data.groupId });
+    setError(''); setStatus(`正在展開 ${node.data.displayName}…`);
     if (isEntity) setEntityPaging((current) => ({ ...current, [node.data.entity]: { ...(current[node.data.entity] || {}), loading: true } }));
     const params = new URLSearchParams({ project_id: projectId, entity: node.data.entity });
     if (isEntity) { params.set('limit', '50'); params.set('offset', String(offset)); }
     else params.set('source_id', node.data.source_id);
     try {
-      const graph = await request(`/query/graph/projection/${isEntity ? 'entity' : 'neighbors'}?${params}`, { signal: lifecycle.current.signal });
+      const graph = await request(`/query/graph/projection/${isEntity ? 'entity' : 'neighbors'}?${params}`, { signal: controller.signal });
+      if (controller.signal.aborted) return;
       const replacedNodeIds = new Set(loadNextBatch && isEntity
         ? nodes.filter((item) => item.data.kind === 'record' && item.data.entity === node.data.entity).map((item) => item.id)
         : []);
@@ -354,8 +492,8 @@ function LazyProjectedGraph({ projectId }) {
         const remaining = replacedNodeIds.size ? current.filter((item) => !replacedNodeIds.has(item.id)) : current;
         const known = new Set(remaining.map((item) => item.id));
         const additions = graph.nodes.filter((item) => { if (known.has(item.id)) return false; known.add(item.id); return true; });
-        const baseY = Math.max(0, ...remaining.map((item) => item.position.y)) + 150;
-        return [...remaining, ...additions.map((item, index) => displayNode({ id: item.id, position: { x: node.position.x + (index % 3) * 245, y: baseY + Math.floor(index / 3) * 130 }, data: { ...item, kind: 'record', displayName: item.label, sourceName: metadata[item.entity]?.name }, style: { width: 210, border: `2px solid ${metadata[item.entity]?.color || palette[0]}`, borderRadius: 10, background: '#fff' } }))];
+        const baseY = remaining.reduce((value, item) => Math.max(value, item.position.y), 0) + 150;
+        return [...remaining, ...additions.map((item, index) => displayNode({ id: item.id, position: { x: node.position.x + (index % 3) * 245, y: baseY + Math.floor(index / 3) * 130 }, data: { ...item, kind: 'record', groupId: node.data.groupId, displayName: item.label, sourceName: metadata[item.entity]?.name }, style: { width: 210, border: `2px solid ${metadata[item.entity]?.color || palette[0]}`, borderRadius: 10, background: '#fff' } }))];
       });
       const relationEdges = graph.edges.map((edge) => ({ ...edge, label: edge.type, type: 'default' }));
       if (isEntity) relationEdges.push(...graph.nodes.map((item) => ({ id: `${node.id}:${item.id}`, source: node.id, target: item.id, label: '實例' })));
@@ -376,21 +514,21 @@ function LazyProjectedGraph({ projectId }) {
         setStatus(`${loadNextBatch ? '已切換至' : '已載入'} ${graph.nodes.length} 筆 ${node.data.displayName} 實例${graph.pagination?.has_more ? '；可載入下一批。' : '，已到最後一批。'}`);
       } else setStatus(`已讀取 ${graph.nodes.length} 個節點、${graph.edges.length} 條資料關係。`);
     } catch (e) {
+      if (controller.signal.aborted) return;
       if (isEntity) setEntityPaging((current) => ({ ...current, [node.data.entity]: { ...(current[node.data.entity] || {}), loading: false } }));
       if (e.name !== 'AbortError') setError(e.message);
     }
-    finally { expanding.current.delete(node.id); }
+    finally { if (expanding.current.get(node.id)?.controller === controller) expanding.current.delete(node.id); }
   }
   async function click(_, node) {
-    if (node.data.kind === 'vocabulary') { setVocabularyOpen(true); return; }
+    if (node.data.kind === 'group') return toggleGroup(node);
     if (tableOpen) { setTableEntity(node.data.entity); setKeyword(''); }
     if (node.data.kind !== 'entity') setSelected(node);
     await expandNode(node);
   }
   function openConceptDetails(event, node) {
     event.preventDefault();
-    if (node.data.kind === 'vocabulary') { setVocabularyOpen(true); return; }
-    if (node.data.kind === 'entity') setConceptDetails({ entity: node.data.entity, label: node.data.displayName, sourceName: node.data.sourceName });
+    if (node.data.kind === 'entity') setConceptDetails({ entity: node.data.entity, label: node.data.displayName, sourceName: node.data.sourceName, groupId: node.data.groupId });
   }
   function loadNextEntityBatch(entity) {
     const node = nodes.find((item) => item.data.kind === 'entity' && item.data.entity === entity);
@@ -400,15 +538,18 @@ function LazyProjectedGraph({ projectId }) {
     event?.preventDefault();
     const query = graphSearch.trim();
     if (query.length < 2) { setSearchMessage('請輸入至少 2 個字元。'); setSearchResults([]); return; }
+    const active = lifecycle.current;
     setSearchBusy(true); setSearchMessage('');
     try {
-      const params = new URLSearchParams({ project_id: projectId, keyword: query, limit: '30' });
+      const params = new URLSearchParams({ project_id: projectId, keyword: query, limit: '30', include_group: 'true' });
       if (searchEntity) params.set('entity', searchEntity);
-      const result = await request(`/query/graph/projection/search?${params}`);
+      const result = await request(`/query/graph/projection/search?${params}`, { signal: active.signal });
+      if (active.signal.aborted) return;
+      if (result.model_revision !== revision) throw new Error('專案模型已變更，請重新載入圖譜。');
       setSearchResults(result.nodes || []);
       setSearchMessage(result.nodes?.length ? `找到 ${result.nodes.length} 筆；選取結果可載入並定位到圖譜。` : '沒有符合的實例；確認欄位已勾選「允許搜尋」，或試試其他關鍵字。');
-    } catch (e) { setSearchResults([]); setSearchMessage(e.message); }
-    finally { setSearchBusy(false); }
+    } catch (e) { if (!active.signal.aborted) { setSearchResults([]); setSearchMessage(e.message); } }
+    finally { if (!active.signal.aborted) setSearchBusy(false); }
   }
   async function openSearchResult(result) {
     const existing = nodes.find((node) => node.id === result.id);
@@ -419,9 +560,22 @@ function LazyProjectedGraph({ projectId }) {
       await expandNode(existing);
       return;
     }
-    const position = { x: 90 + (nodes.length % 4) * 245, y: 80 + Math.floor(nodes.length / 4) * 150 };
-    const item = displayNode({ id: result.id, position, data: { ...result, kind: 'record', displayName: result.label, sourceName: metadata[result.entity]?.name }, style: { width: 210, border: '3px solid #e17b16', boxShadow: '0 0 0 5px #fce6cb', borderRadius: 10, background: '#fff' } });
+    if (!result.group) { setSearchMessage('找不到這筆實例的分組，請重新載入圖譜。'); return; }
+    const active = lifecycle.current;
+    const group = nodes.find((node) => node.id === `group:${result.group.id}`) || groupNode(result.group, groupsOffset);
+    setNodes((current) => current.some((node) => node.id === group.id) ? current : [...current, group]);
+    setLastGroup(result.group.id);
+    let concept = nodes.find((node) => node.id === `entity:${result.entity}`);
+    if (!concept) {
+      const bottom = nodes.reduce((value, node) => Math.max(value, node.position.y), group.position.y);
+      concept = await loadGroup(result.group, { x: group.position.x, y: bottom + 125 }, revision, 0, result.entity);
+      if (!concept || active.signal.aborted) return;
+    }
+    const position = { x: concept.position.x + 245, y: concept.position.y };
+    const item = displayNode({ id: result.id, position, data: { ...result, kind: 'record', groupId: result.group.id, displayName: result.label, sourceName: concept.data.sourceName }, style: { width: 210, border: '3px solid #e17b16', boxShadow: '0 0 0 5px #fce6cb', borderRadius: 10, background: '#fff' } });
     setNodes((current) => current.some((node) => node.id === item.id) ? current : [...current, item]);
+    setEdges((current) => current.some((edge) => edge.source === concept.id && edge.target === item.id)
+      ? current : [...current, { id: `instance:${JSON.stringify([concept.id, item.id])}`, source: concept.id, target: item.id, label: '實例' }]);
     setSelected(item);
     flow?.setCenter(position.x + 105, position.y + 45, { zoom: 1.2, duration: 500 });
     await expandNode(item);
@@ -429,7 +583,7 @@ function LazyProjectedGraph({ projectId }) {
   function arrange(kind) {
     setActiveLayout(kind);
     setNodes((current) => current.map((node, index) => {
-      const level = node.data.kind === 'entity' ? 0 : 1;
+      const level = node.data.kind === 'group' ? 0 : node.data.kind === 'entity' ? 1 : 2;
       const angle = index / Math.max(current.length, 1) * Math.PI * 2;
       const position = kind === 'radial' ? { x: 500 + Math.cos(angle) * 380, y: 400 + Math.sin(angle) * 320 }
         : kind === 'tree' ? { x: 80 + level * 330, y: 50 + index * 110 } : { x: 70 + index % 4 * 245, y: 70 + Math.floor(index / 4) * 130 };
@@ -443,7 +597,6 @@ function LazyProjectedGraph({ projectId }) {
     setStatus('資料已儲存至原始來源。');
   }
   function reset() {
-    snapshot.current = null;
     try { sessionStorage.removeItem(stateKey(projectId)); } catch { /* Optional cache. */ }
     setEntityPaging({});
     setReady(false); setReload((value) => value + 1);
@@ -453,7 +606,7 @@ function LazyProjectedGraph({ projectId }) {
     setExporting(true); setStatus('正在產生圖譜 PNG…');
     let svgUrl;
     try {
-      const svg = createGraphExportSvg(nodes, edges, metadata);
+      const svg = createGraphExportSvg(nodes, visibleEdges, metadata);
       svgUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
       const image = new Image();
       await new Promise((resolve, reject) => {
@@ -477,7 +630,7 @@ function LazyProjectedGraph({ projectId }) {
       link.download = `knowledge-graph-${new Date().toISOString().replace(/[:.]/g, '-')}.png`;
       document.body.appendChild(link); link.click(); link.remove();
       setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
-      setStatus(`已下載圖譜 PNG（${nodes.length} 個節點、${edges.length} 條連線）。`);
+      setStatus(`已下載圖譜 PNG（${nodes.length} 個節點、${visibleEdges.length} 條連線）。`);
     } catch (cause) {
       setStatus(`下載失敗：${cause.message || '無法產生圖譜 PNG。'}`);
     } finally {
@@ -485,31 +638,48 @@ function LazyProjectedGraph({ projectId }) {
       setExporting(false);
     }
   }
+  const selectedGroup = nodes.find((node) => node.id === `group:${lastGroup}`);
+  const selectedGroupPage = groupPaging[lastGroup];
+  const groupNodes = nodes.filter((node) => node.data.kind === 'group');
   return <div className="graph-workspace" aria-busy={!ready} style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: 0 }}>
     <div className="graph-toolbar" style={{ padding: '12px 18px', background: '#fff', borderBottom: '1px solid #e1e7ef' }}>
-      <div className="row-between"><div><strong>知識圖譜</strong><small style={{ marginLeft: 12 }}>目前載入 {nodes.length} 個節點 · {edges.length} 條連線</small></div><div className="actions">
+      <div className="row-between"><div><strong>知識圖譜</strong><small style={{ marginLeft: 12 }}>目前載入 {nodes.length} 個節點 · {visibleEdges.length} 條連線</small></div><div className="actions">
         {[['network', '網路'], ['tree', '分層'], ['radial', '環狀']].map(([value, label]) => <button key={value} aria-pressed={activeLayout === value} className={activeLayout === value ? 'primary' : ''} onClick={() => arrange(value)}>{label}</button>)}
-        <button onClick={() => { setTableOpen(!tableOpen); if (!tableEntity) setTableEntity(nodes[0]?.data.entity || ''); }}>實例列表</button><button onClick={() => flow?.fitView({ padding: .25 })}>適合視窗</button><button onClick={downloadGraphPng} disabled={!ready || !nodes.length || exporting}>{exporting ? '產生中…' : '下載 PNG'}</button><button onClick={reset}>重新載入</button>
+        <button disabled={!Object.keys(metadata).length && !tableOpen} onClick={() => { setTableOpen(!tableOpen); if (!tableEntity) setTableEntity(Object.keys(metadata)[0] || ''); }}>實例列表</button>
+        {vocabularyEnabled && <button onClick={() => setVocabularyOpen(true)}>詞彙表</button>}
+        <button onClick={() => flow?.fitView({ padding: .25 })}>適合視窗</button><button onClick={downloadGraphPng} disabled={!ready || !nodes.length || exporting}>{exporting ? '產生中…' : '下載 PNG'}</button><button onClick={reset}>重新載入</button>
       </div></div>
-      <div className="row-between" style={{ marginTop: 8 }}><small role="status">{status}</small><div className="actions"><select aria-label="定位節點" value={locate} onChange={(event) => { setLocate(event.target.value); const node = nodes.find((item) => item.id === event.target.value); if (node) flow?.fitView({ nodes: [node], maxZoom: 1.3, padding: .5 }); }}><option value="">定位節點…</option>{nodes.map((node) => <option key={node.id} value={node.id}>{node.data.displayName} · {node.data.kind === 'vocabulary' ? '詞彙表' : node.data.entity}</option>)}</select></div></div>
+      {!!groupNodes.length && <div className="actions" style={{ marginTop: 8 }}>
+        <select aria-label="選擇圖譜分組" value={lastGroup || ''} onChange={(event) => setLastGroup(event.target.value || null)}>
+          <option value="">選擇分組</option>
+          {groupNodes.map((node) => <option key={node.id} value={node.data.group.id}>{node.data.displayName}</option>)}
+        </select>
+        {selectedGroup && <button type="button" aria-expanded={!!selectedGroupPage?.expanded}
+          onClick={() => toggleGroup(selectedGroup)}>{selectedGroupPage?.loading ? '取消載入' : selectedGroupPage?.expanded ? '收合分組' : selectedGroupPage?.error ? '重試展開' : '展開分組'}</button>}
+        {selectedGroup && selectedGroupPage?.more && <button type="button" disabled={selectedGroupPage.loading}
+          onClick={() => expandGroup(selectedGroup, selectedGroupPage.nextOffset || 0)}>{selectedGroupPage.error ? '重試載入概念' : '載入更多概念'}</button>}
+        {moreGroups && <button type="button" disabled={groupsLoading} onClick={loadMoreGroups}>{groupsLoading ? '載入分組中…' : '載入更多分組'}</button>}
+        {(groupsError || selectedGroupPage?.error) && <small role="alert">{groupsError || selectedGroupPage?.error}</small>}
+      </div>}
+      <div className="row-between" style={{ marginTop: 8 }}><small role="status">{status}</small><div className="actions"><select aria-label="定位節點" value={locate} onChange={(event) => { setLocate(event.target.value); const node = nodes.find((item) => item.id === event.target.value); if (node) flow?.fitView({ nodes: [node], maxZoom: 1.3, padding: .5 }); }}><option value="">定位節點…</option>{nodes.map((node) => <option key={node.id} value={node.id}>{node.data.displayName} · {node.data.kind === 'group' ? '分組' : node.data.entity}</option>)}</select></div></div>
       <form onSubmit={searchGraph} className="actions" style={{ marginTop: 10, alignItems: 'center' }} aria-label="搜尋圖譜實例" aria-busy={searchBusy}>
         <input aria-label="搜尋圖譜實例" placeholder="搜尋未載入的實例…" value={graphSearch} onChange={(event) => setGraphSearch(event.target.value)} />
-        <select aria-label="搜尋資料類型" value={searchEntity} onChange={(event) => setSearchEntity(event.target.value)}><option value="">所有資料類型</option>{Object.keys(metadata).filter((entity) => metadata[entity].kind !== 'vocabulary').map((entity) => <option key={entity} value={entity}>{entity}</option>)}</select>
+        <select aria-label="搜尋資料類型" value={searchEntity} onChange={(event) => setSearchEntity(event.target.value)}><option value="">所有資料類型</option>{Object.keys(metadata).map((entity) => <option key={entity} value={entity}>{entity}</option>)}</select>
         <button type="submit" disabled={searchBusy}>{searchBusy ? '搜尋中…' : '搜尋圖譜'}</button>
         {searchMessage && <small role="status">{searchMessage}</small>}
       </form>
-      {!!searchResults.length && <div className="actions" style={{ marginTop: 8, flexWrap: 'wrap' }} aria-label="圖譜搜尋結果">{searchResults.map((item) => <button type="button" key={item.id} onClick={() => openSearchResult(item)} title={`${metadata[item.entity]?.name || '來源未標示'} · ${item.source_id}`}>{item.label} <small>· {item.entity} · {metadata[item.entity]?.name || '來源未標示'}</small></button>)}</div>}
+      {!!searchResults.length && <div className="actions" style={{ marginTop: 8, flexWrap: 'wrap' }} aria-label="圖譜搜尋結果">{searchResults.map((item) => <button type="button" key={item.id} onClick={() => openSearchResult(item)}>{item.label} <small>· {item.group?.label || '未分組'} / {item.entity}</small></button>)}</div>}
       <GraphSourceLegend key={projectId} metadata={metadata} />
       {error && <Notice error={error} onRetry={reset} />}
     </div>
     <div className="graph-canvas-workspace" style={{ flex: 1, minHeight: 160 }}>
-      {!ready ? <Loading text="正在載入圖譜…" /> : !nodes.length ? <Empty title="還沒有可探索的資料類型">請先到資料模型建立 Entity。</Empty> : <ReactFlow nodes={nodes} edges={edges} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onNodeClick={click} onNodeContextMenu={openConceptDetails} onInit={setFlow} onMoveEnd={(_, value) => setViewport(value)} fitView={!viewport} fitViewOptions={{ padding: .25, maxZoom: 1.1 }}><Controls /><Background /></ReactFlow>}
+      {!ready ? <Loading text="正在載入圖譜…" /> : !nodes.length ? !error && <Empty title="還沒有可探索的資料類型">請先到資料模型建立 Entity。</Empty> : <ReactFlow nodes={nodes} edges={visibleEdges} onlyRenderVisibleElements onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onNodeClick={click} onNodeContextMenu={openConceptDetails} onInit={setFlow} onMoveEnd={(_, value) => setViewport(value)} fitView={!viewport} fitViewOptions={{ padding: .25, maxZoom: 1.1 }}><Controls /><Background /></ReactFlow>}
       {selected && <InstancePanel key={selected.id} node={selected} projectId={projectId} onClose={() => setSelected(null)} onSave={save} />}
       {conceptDetails && <ConceptMappingPanel key={conceptDetails.entity} concept={conceptDetails} projectId={projectId} paging={entityPaging[conceptDetails.entity]} onLoadMore={() => loadNextEntityBatch(conceptDetails.entity)} onClose={() => setConceptDetails(null)} />}
       {vocabularyOpen && <VocabularyPanel projectId={projectId} onClose={() => setVocabularyOpen(false)} />}
     </div>
       {tableOpen && <section className="graph-table-panel">
-      <div className="row-between"><div className="actions"><select aria-label="列表資料類型" value={tableEntity} onChange={(event) => { setTableEntity(event.target.value); setKeyword(''); }}><option value="">選擇資料類型</option>{Object.keys(metadata).filter((entity) => metadata[entity].kind !== 'vocabulary').map((entity) => <option key={entity}>{entity}</option>)}</select><input aria-label="搜尋實例" placeholder="搜尋映射欄位" value={keyword} onChange={(event) => setKeyword(event.target.value)} /><small>最多顯示 50 筆 · 已載入 {table.data.length} 筆</small></div><button onClick={() => setTableOpen(false)}>關閉列表</button></div>
+      <div className="row-between"><div className="actions"><select aria-label="列表資料類型" value={tableEntity} onChange={(event) => { setTableEntity(event.target.value); setKeyword(''); }}><option value="">選擇資料類型</option>{Object.keys(metadata).map((entity) => <option key={entity}>{entity}</option>)}</select><input aria-label="搜尋實例" placeholder="搜尋映射欄位" value={keyword} onChange={(event) => setKeyword(event.target.value)} /><small>最多顯示 50 筆 · 已載入 {table.data.length} 筆</small></div><button onClick={() => setTableOpen(false)}>關閉列表</button></div>
       {tableLoading ? <Loading /> : !table.data.length ? <Empty title="沒有符合的資料">可清除搜尋條件或選擇其他資料類型。</Empty> : <><details className="graph-column-picker"><summary>顯示欄位</summary><div>{Object.keys(table.data[0]).map((field) => <label key={field}><input type="checkbox" checked={!(hiddenColumns[tableEntity] || []).includes(field)} onChange={(event) => setHiddenColumns((current) => ({ ...current, [tableEntity]: event.target.checked ? (current[tableEntity] || []).filter((item) => item !== field) : [...(current[tableEntity] || []), field] }))} />{field}</label>)}</div></details><div className="table-scroll"><table><thead><tr><th>操作</th>{Object.keys(table.data[0]).filter((field) => !(hiddenColumns[tableEntity] || []).includes(field)).map((field) => <th key={field}>{field}</th>)}</tr></thead><tbody>{table.data.map((row, index) => <tr key={index}><td><button onClick={() => setSelected({ id: `${tableEntity}:${row[table.primary_key]}`, data: { kind: 'record', entity: tableEntity, source_id: row[table.primary_key], displayName: String(row[table.display_column] ?? row[table.primary_key]), properties: row, editable_fields: table.editable_fields, sourceName: metadata[tableEntity]?.name } })}>檢視／編輯</button></td>{Object.keys(table.data[0]).filter((field) => !(hiddenColumns[tableEntity] || []).includes(field)).map((field) => <td key={field}>{row[field] == null ? '—' : typeof row[field] === 'object' ? JSON.stringify(row[field]) : String(row[field])}</td>)}</tr>)}</tbody></table></div></>}
     </section>}
   </div>;

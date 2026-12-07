@@ -10,6 +10,7 @@ from app.services.mapping_service import mapping_manifest, mapping_write_lock
 # Each process keeps recent project graphs. The file revisions also detect
 # Mapping updates made by other workers and edits to an existing installation.
 _graphs = OrderedDict()
+_group_indexes = OrderedDict()
 _cache_lock = Lock()
 
 
@@ -19,6 +20,124 @@ def _graph_inputs(repository, project_id, directory):
     alignments = repository.list_entity_alignments(project_id)
     legacy = repository.list_relation_rules(project_id)
     return files, sources, alignments, legacy
+
+
+def _entity_node(entity, mapping, sources):
+    source_id = (mapping.get("ingestion") or {}).get("source_id")
+    properties = mapping.get("properties") or {}
+    return {
+        "id": entity,
+        "kind": "entity",
+        "label": mapping.get("label", entity),
+        "source_profile_id": source_id,
+        "source_name": sources.get(source_id, {}).get("name", "自動解析來源"),
+        "created_at": (mapping.get("metadata") or {}).get("created_at"),
+        "properties": list(properties),
+        "searchable_properties": [
+            name for name, definition in properties.items()
+            if isinstance(definition, dict) and (definition.get("searchable") or definition.get("fulltext"))
+        ],
+    }
+
+
+def _entity_group(mapping):
+    metadata = mapping.get("metadata")
+    group = metadata.get("graph_group") if isinstance(metadata, dict) else None
+    if isinstance(group, dict):
+        kind, key, label = (group.get(field) for field in ("kind", "key", "label"))
+        if kind in ("drive", "sheets") and isinstance(key, str) and key.strip() and isinstance(label, str) and label.strip():
+            group_id = hashlib.sha256(f"{kind}:{key.strip()}".encode()).hexdigest()
+            return group_id, label.strip(), kind
+    return "ungrouped", "未分組", None
+
+
+class ProjectGraphGroups:
+    def __init__(self, mappings, sources, alignments, revision):
+        self.mappings = mappings
+        self.sources = {source["id"]: source for source in sources}
+        self.revision = revision
+        self.groups = {}
+        self.members = {}
+        self.entity_groups = {}
+        self.alignments = {}
+        self.vocabulary_enabled = False
+        group_dates = {}
+        for entity in sorted(mappings, key=str.casefold):
+            mapping = mappings[entity]
+            group_id, label, kind = _entity_group(mapping)
+            self.members.setdefault(group_id, []).append(entity)
+            self.entity_groups[entity] = group_id
+            metadata = mapping.get("metadata") or {}
+            created = str(metadata.get("created_at") or "") if isinstance(metadata, dict) else ""
+            if group_id not in group_dates or created > group_dates[group_id]:
+                group_dates[group_id] = created
+                self.groups[group_id] = {"id": group_id, "label": label, "kind": kind}
+            self.vocabulary_enabled |= any(
+                isinstance(definition, dict) and bool(definition.get("vocabulary_index"))
+                for definition in (mapping.get("properties") or {}).values()
+            )
+        for group_id, summary in self.groups.items():
+            summary["member_count"] = len(self.members[group_id])
+        self.ordered_groups = sorted(self.groups.values(), key=lambda group: (
+            group["id"] == "ungrouped", group["label"].casefold(), group["id"],
+        ))
+        for alignment in alignments:
+            self.alignments.setdefault(alignment["source_entity"], []).append(alignment)
+
+    def summary(self, offset, limit, selected_group=None):
+        return {
+            "groups": self.ordered_groups[offset:offset + limit],
+            "selected_group": self.groups.get(selected_group),
+            "model_revision": self.revision,
+            "vocabulary_enabled": self.vocabulary_enabled,
+            "has_more": offset + limit < len(self.groups),
+        }
+
+    def page(self, group_id, offset, limit, entity=None):
+        members = self.members[group_id]
+        names = [entity] if entity is not None else members[offset:offset + limit]
+        nodes, edges = [], []
+        for name in names:
+            mapping = self.mappings[name]
+            nodes.append(_entity_node(name, mapping, self.sources))
+            for relation_name, relation in (mapping.get("relations") or {}).items():
+                target = (relation.get("target") or {}).get("entity")
+                if target in self.mappings:
+                    edges.append({"id": ["relation", name, relation_name], "source": name, "target": target,
+                                  "label": relation.get("label", relation_name)})
+            for alignment in self.alignments.get(name, []):
+                if alignment["target_entity"] in self.mappings:
+                    edges.append({"id": ["alignment", alignment["id"]], "source": name, "target": alignment["target_entity"],
+                                  "label": alignment["label"], "identity_mapping": True})
+        return {"nodes": nodes, "edges": edges, "group": self.groups[group_id], "model_revision": self.revision,
+                "next_offset": offset + len(names), "has_more": entity is None and offset + len(names) < len(members)}
+
+
+def project_graph_groups(repository, project_id, directory, load_mapper):
+    key = repository.path, directory, project_id
+    inputs = _graph_inputs(repository, project_id, directory)
+    with _cache_lock:
+        previous = _group_indexes.get(key)
+        if previous and previous[0] == inputs:
+            _group_indexes.move_to_end(key)
+            return previous[1]
+    with mapping_write_lock(directory):
+        inputs = _graph_inputs(repository, project_id, directory)
+        with _cache_lock:
+            previous = _group_indexes.get(key)
+            if previous and previous[0] == inputs:
+                return previous[1]
+        mapper = load_mapper()
+        if inputs[3]:
+            inputs = _graph_inputs(repository, project_id, directory)
+        revision = hashlib.sha256(json.dumps(inputs, default=str, sort_keys=True).encode()).hexdigest()
+        index = ProjectGraphGroups(mapper.mappings, inputs[1], inputs[2], revision)
+        with _cache_lock:
+            _group_indexes[key] = (inputs, index)
+            _group_indexes.move_to_end(key)
+            if len(_group_indexes) > 16:
+                _group_indexes.popitem(last=False)
+        return index
 
 
 def project_graph_schema(repository, project_id: str, directory: Path, load_mapper):
@@ -77,30 +196,7 @@ def _build_graph(mapper, sources, alignments, vocabulary_summary):
 
     for entity, mapping in mapper.mappings.items():
 
-        nodes.append(
-            {
-                "id": entity,
-                "kind": "entity",
-                "label": mapping.get(
-                    "label",
-                    entity,
-                ),
-                "source_profile_id": mapping.get("ingestion", {}).get("source_id"),
-                "source_name": sources.get(mapping.get("ingestion", {}).get("source_id"), {}).get("name", "自動解析來源"),
-                "created_at": (mapping.get("metadata") or {}).get("created_at"),
-                "properties": list(
-                    mapping.get(
-                        "properties",
-                        {},
-                    ).keys()
-                ),
-                "searchable_properties": [
-                    name
-                    for name, definition in mapping.get("properties", {}).items()
-                    if definition.get("searchable") or definition.get("fulltext")
-                ],
-            }
-        )
+        nodes.append(_entity_node(entity, mapping, sources))
 
         for rel_name, rel in mapping.get(
             "relations",

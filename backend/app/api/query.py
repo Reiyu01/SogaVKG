@@ -20,7 +20,7 @@ from app.core.config import (
 from app.semantic.mapper import SemanticMapper
 from app.services.nl_query_graph import NLQueryGraph
 from app.services.graph_projection import GraphProjectionService
-from app.services.project_graph_schema import project_graph_schema
+from app.services.project_graph_schema import project_graph_groups, project_graph_schema
 from app.services.sqlite_semantic_query import SQLiteSemanticQueryService
 from app.services.schema_navigation import SchemaNavigationService
 from app.services.project_vocabulary import ProjectVocabularyService
@@ -270,6 +270,44 @@ def get_graph(project_id: str):
     return project_graph_schema(state_repository, project_id, mapping_dir, lambda: get_mapper(project_id))
 
 
+def _graph_groups(project_id: str):
+    if state_repository.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    directory = PROJECT_MAPPING_ROOT / project_id / "mappings"
+    return project_graph_groups(state_repository, project_id, directory, lambda: get_mapper(project_id))
+
+
+@router.get("/graph/groups")
+def get_graph_groups(
+    project_id: str,
+    limit: int = Query(default=30, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    selected_group: str | None = Query(default=None, max_length=64),
+    model_revision: str | None = Query(default=None, max_length=64),
+):
+    index = _graph_groups(project_id)
+    if model_revision is not None and index.revision != model_revision:
+        raise HTTPException(409, "專案模型已變更，請重新載入圖譜。")
+    return index.summary(offset, limit, selected_group)
+
+
+@router.get("/graph/groups/{group_id}")
+def get_graph_group_members(
+    group_id: str,
+    project_id: str,
+    model_revision: str,
+    limit: int = Query(default=30, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    entity: str | None = Query(default=None, max_length=200),
+):
+    index = _graph_groups(project_id)
+    if index.revision != model_revision:
+        raise HTTPException(409, "專案模型已變更，請重新載入圖譜。")
+    if group_id not in index.groups or (entity is not None and index.entity_groups.get(entity) != group_id):
+        raise HTTPException(404, "找不到分組或概念。")
+    return index.page(group_id, offset, limit, entity)
+
+
 @router.get("/graph/vocabulary")
 def get_project_vocabulary(
     project_id: str,
@@ -343,9 +381,15 @@ def get_projection_records(project_id: str, entity: str, limit: int = 50, keywor
 
 
 @router.get("/graph/projection/search")
-def search_projection_nodes(project_id: str, keyword: str, entity: str | None = None, limit: int = 30):
+def search_projection_nodes(project_id: str, keyword: str, entity: str | None = None, limit: int = 30, include_group: bool = False):
     try:
-        return get_projection_service(project_id).search(keyword, entity, limit)
+        result = get_projection_service(project_id).search(keyword, entity, limit)
+        if include_group:
+            index = _graph_groups(project_id)
+            result["model_revision"] = index.revision
+            for node in result["nodes"]:
+                node["group"] = index.groups.get(index.entity_groups.get(node["entity"]))
+        return result
     except HTTPException:
         raise
     except Exception as error:

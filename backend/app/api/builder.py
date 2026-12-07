@@ -179,6 +179,12 @@ class AutoBuildSourceRequest(BaseModel):
     filename: str | None = Field(default=None, max_length=255)
     file_base64: str | None = Field(default=None, max_length=MAX_UPLOAD_BASE64_CHARS)
 
+class GraphGroupRequest(BaseModel):
+    kind: Literal["drive", "sheets"]
+    key: str = Field(min_length=1, max_length=255)
+    label: str = Field(min_length=1, max_length=255)
+
+
 class AutoBuildRequest(RelationDiscoveryOptions):
     sources: list[AutoBuildSourceRequest] = Field(min_length=1, max_length=20)
     build_mode: Literal["full", "auto_relations"] = "full"
@@ -187,6 +193,7 @@ class AutoBuildRequest(RelationDiscoveryOptions):
     # Optional per-table override keyed by the stable table ref returned by preflight.
     # Omitted means use the AI recommendations; an explicit empty list disables indexing.
     vocabulary_fields: dict[str, list[str]] = Field(default_factory=dict)
+    graph_group: GraphGroupRequest | None = None
 
 
 class RelationBackfillRequest(BaseModel):
@@ -1436,7 +1443,9 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
         return _external_auto_build(project_id, body, background_tasks)
     if not re.fullmatch(r"[0-9a-f]{32}", attempt_id):
         raise HTTPException(status_code=400, detail="Idempotency-Key must contain 32 lowercase hexadecimal characters")
-    digest = hashlib.sha256(body.model_dump_json().encode("utf-8")).hexdigest()
+    # Existing idempotency receipts were hashed before graph_group was added.
+    hash_payload = body.model_dump_json(exclude={"graph_group"} if body.graph_group is None else None)
+    digest = hashlib.sha256(hash_payload.encode("utf-8")).hexdigest()
     if not state_repository.claim_auto_build_attempt(project_id, attempt_id, digest):
         attempt = state_repository.get_auto_build_attempt(project_id, attempt_id)
         if attempt is None:
@@ -1801,6 +1810,8 @@ def _external_auto_build(project_id: str, body: AutoBuildRequest, background_tas
             "display_property": suggestion["mapping"].get("display_property"),
             "ingestion": {"source_type": source["source_type"], "source_id": source["id"], "source_table": item["profile"]["table"],
                 "primary_key": suggestion["primary_key"]["column"]}, "properties": properties, "relations": relations}
+        if body.graph_group is not None:
+            mapping["metadata"] = {"graph_group": body.graph_group.model_dump()}
         pending_mappings.append(mapping)
         created_entities.append(mapping["entity"])
 
@@ -2504,7 +2515,7 @@ def replace_mappings(request: MappingReplaceRequest, background_tasks: Backgroun
                 if item.get("ingestion", {}).get("source_id") != request.replace_source_id
             }
         existing.update({item["entity"]: item for item in mappings})
-        service.replace_all(list(existing.values()))
+        service.replace_all(list(existing.values()), preserve_graph_group=True)
         state_repository.delete_stale_schema_vectors(request.project_id, list(existing))
     schema_index = schedule_schema_navigation_refresh(request.project_id, background_tasks)
     return {"status": "saved", "project_id": request.project_id, "count": len(mappings),
@@ -2815,9 +2826,7 @@ def save_mapping(
     try:
         mapping = request.model_dump()
 
-        file_path = get_mapping_service(request.project_id).save_mapping(
-            mapping
-        )
+        file_path = get_mapping_service(request.project_id).save_mapping(mapping, preserve_graph_group=True)
         schema_index = schedule_schema_navigation_refresh(request.project_id, background_tasks)
         vocabulary_index = schedule_project_vocabulary_refresh(request.project_id, background_tasks, [request.entity])
 

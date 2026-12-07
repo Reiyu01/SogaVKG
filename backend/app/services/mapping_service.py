@@ -153,6 +153,7 @@ class MappingService:
         mapping: dict[str, Any],
         *,
         assign_created_at: bool = True,
+        preserve_graph_group: bool = False,
         saved: dict[str, Any] | None = None,
     ) -> Path:
 
@@ -177,6 +178,8 @@ class MappingService:
         current_created_at = current_metadata.get("created_at") if isinstance(current_metadata, dict) else None
         supplied_metadata = mapping.get("metadata")
         metadata = dict(supplied_metadata) if isinstance(supplied_metadata, dict) else {}
+        if preserve_graph_group and isinstance(current_metadata, dict) and "graph_group" in current_metadata:
+            metadata.setdefault("graph_group", current_metadata["graph_group"])
         if current_created_at:
             metadata["created_at"] = current_created_at
         elif metadata.get("created_at"):
@@ -223,7 +226,7 @@ class MappingService:
         return True
 
     @_mapping_write
-    def replace_all(self, mappings: list[dict[str, Any]]) -> None:
+    def replace_all(self, mappings: list[dict[str, Any]], *, preserve_graph_group: bool = False) -> None:
         """Replace the editable draft with an immutable version's contents."""
         existing = {mapping.get("entity"): mapping for mapping in self.list_mappings()}
         prepared = []
@@ -256,7 +259,7 @@ class MappingService:
         for mapping, assign_created_at in prepared:
             file_path = self.mapping_dir / f"{mapping['entity'].lower()}.yaml"
             if existing.get(mapping["entity"]) != mapping or not file_path.exists():
-                self.save_mapping(mapping, assign_created_at=assign_created_at)
+                self.save_mapping(mapping, assign_created_at=assign_created_at, preserve_graph_group=preserve_graph_group)
         for file_path in self.mapping_dir.glob("*.yaml"):
             if file_path.name not in desired_files:
                 file_path.unlink()

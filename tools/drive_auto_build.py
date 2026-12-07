@@ -248,25 +248,28 @@ def choose_categories(scan, *, all_categories=False):
 
 def plan_batches(scan, categories):
     batches = []
+    folders = {folder["id"]: folder["path"] for folder in scan["folders"]}
     for category in categories:
+        folder_path = folders[category]
+        group = {"kind": "drive", "key": category, "label": folder_path[0] if folder_path else "根目錄直屬檔案"}
         current, size = [], 0
         for item in scan["files"]:
             if item["category_id"] != category or item["problem"]:
                 continue
             if Path(item["path"][-1]).suffix.casefold() == ".xlsx":
                 if current:
-                    batches.append({"files": current, "status": "pending"})
+                    batches.append({"files": current, "status": "pending", "graph_group": group})
                     current, size = [], 0
-                batches.append({"files": [item], "status": "pending", "workbook": True})
+                batches.append({"files": [item], "status": "pending", "workbook": True, "graph_group": group})
                 continue
             item_size = item["size"] if item["size"] is not None else MAX_FILE
             if current and (len(current) >= BATCH_TABLES or size + item_size > MAX_BATCH):
-                batches.append({"files": current, "status": "pending"})
+                batches.append({"files": current, "status": "pending", "graph_group": group})
                 current, size = [], 0
             current.append(item)
             size += item_size
         if current:
-            batches.append({"files": current, "status": "pending"})
+            batches.append({"files": current, "status": "pending", "graph_group": group})
     return batches
 
 
@@ -351,7 +354,8 @@ def workbook_content(session, batch, batches, index):
                   for start in range(0, len(worksheets), MAX_WORKSHEETS_PER_BATCH)]
         batch["worksheets"] = chunks[0]
         batches[index:index] = [
-            {"files": batch["files"], "status": "pending", "workbook": True, "worksheets": chunk}
+            {"files": batch["files"], "status": "pending", "workbook": True, "worksheets": chunk,
+             **({"graph_group": batch["graph_group"]} if batch.get("graph_group") else {})}
             for chunk in chunks[1:]
         ]
     return content
@@ -600,6 +604,7 @@ def execute_batch(state, path, session, key, batch, index, retry_attempt):
         data = json.dumps({
             "sources": sources, "include_samples": state["include_samples"], "confirmed_relation_ids": confirmed,
             **({"build_mode": "auto_relations"} if auto_relations else {}),
+            **({"graph_group": batch["graph_group"]} if batch.get("graph_group") else {}),
         }, ensure_ascii=False).encode("utf-8")
         digest = hashlib.sha256(data).hexdigest()
         if retry_attempt and digest != batch.get("attempt_hash"):

@@ -37,15 +37,19 @@ class BatchBuildTests(unittest.TestCase):
                 patch.dict("os.environ", {"MY_EMBEDDING_BASE_URL": "", "MY_EMBEDDING_MODEL": ""}),
             ):
                 def request(table):
-                    return builder.AutoBuildRequest(build_mode="auto_relations", sources=[
-                        {"ref": "source", "source_id": "shared", "tables": [table]},
-                    ])
+                    return builder.AutoBuildRequest(
+                        build_mode="auto_relations",
+                        graph_group={"kind": "sheets", "key": "maintenance", "label": "維運"},
+                        sources=[{"ref": "source", "source_id": "shared", "tables": [table]}],
+                    )
 
                 initial = builder._external_auto_build("p", request("assets"), BackgroundTasks())
                 self.assertEqual(initial["status"], "published")
                 self.assertEqual(load_mapper.call_count, 1)
                 with patch.object(query, "get_mapper", side_effect=AssertionError("published graph should be warm")):
                     self.assertEqual(len(query.get_graph("p")["nodes"]), 1)
+                groups = query.get_graph_groups("p", limit=30, offset=0, selected_group=None, model_revision=None)
+                self.assertEqual([(group["label"], group["member_count"]) for group in groups["groups"]], [("維運", 1)])
 
                 validate = builder._validate_mappings
 
@@ -69,6 +73,9 @@ class BatchBuildTests(unittest.TestCase):
                 self.assertEqual(len(graph["nodes"]), 2)
                 self.assertEqual(len(graph["edges"]), 1)
                 self.assertEqual(len(state.get_mapping_version("p", 2)["mappings"]), 2)
+                with self.assertRaises(HTTPException) as changed:
+                    query.get_graph_group_members(groups["groups"][0]["id"], "p", groups["model_revision"], limit=30, offset=0, entity=None)
+                self.assertEqual(changed.exception.status_code, 409)
 
     def test_one_source_can_publish_multiple_tables(self):
         with tempfile.TemporaryDirectory() as directory:

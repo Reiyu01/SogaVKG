@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from openpyxl import Workbook
@@ -11,11 +12,64 @@ from app.semantic.mapper import SemanticMapper
 from app.services.graph_projection import GraphProjectionService
 from app.repositories.platform_state import PlatformStateRepository
 from app.services.mapping_service import MappingService
-from app.services.project_graph_schema import project_graph_schema
+from app.services.project_graph_schema import project_graph_groups, project_graph_schema
 from app.services.uploaded_table_adapter import UploadedTableAdapter
 
 
 class GraphProjectionTests(unittest.TestCase):
+    def test_group_summary_does_not_build_concept_graph_or_query_vocabulary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repository = PlatformStateRepository(root / "state.db")
+            mappings = {
+                f"Asset{index:04}": {
+                    "properties": {"name": {"column": "name", "vocabulary_index": True}},
+                    "metadata": {"graph_group": {"kind": "drive", "key": "assets", "label": "Assets"}},
+                }
+                for index in range(4_000)
+            }
+            mappings["Legacy"] = {}
+            mappings["Asset3999"]["relations"] = {"linked": {"target": {"entity": "Legacy"}}}
+            mapper = SimpleNamespace(mappings=mappings)
+            with (
+                patch.object(repository, "project_vocabulary_summary", side_effect=AssertionError("vocabulary queried")),
+                patch("app.services.project_graph_schema._entity_node", side_effect=AssertionError("concept node built")),
+            ):
+                index = project_graph_groups(repository, "p", root / "mappings", lambda: mapper)
+                summary = index.summary(0, 1)
+                self.assertEqual(summary["groups"][0]["member_count"], 4_000)
+                self.assertTrue(summary["has_more"])
+                self.assertTrue(summary["vocabulary_enabled"])
+                self.assertNotIn("nodes", summary)
+                self.assertEqual(index.summary(1, 1)["groups"][0]["id"], "ungrouped")
+                self.assertIs(project_graph_groups(repository, "p", root / "mappings", lambda: mapper), index)
+
+            group = summary["groups"][0]["id"]
+            page = index.page(group, 3998, 30)
+            self.assertEqual([node["id"] for node in page["nodes"]], ["Asset3998", "Asset3999"])
+            self.assertFalse(page["has_more"])
+            self.assertEqual(page["edges"][0]["target"], "Legacy")
+            self.assertEqual(index.page(group, 0, 30, "Asset3999")["nodes"][0]["id"], "Asset3999")
+
+    def test_moving_a_concept_updates_group_revision_and_keeps_its_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repository = PlatformStateRepository(root / "state.db")
+            service = MappingService(root / "mappings")
+            mapping = {"entity": "Asset", "metadata": {"graph_group": {"kind": "sheets", "key": "alpha", "label": "Alpha"}}}
+            service.save_mapping(mapping)
+
+            def index():
+                return project_graph_groups(repository, "p", service.mapping_dir, lambda: SemanticMapper(service.mapping_dir))
+
+            original = index()
+            service.replace_all([{"entity": "Asset", "label": "Equipment"}], preserve_graph_group=True)
+            self.assertEqual(index().entity_groups, original.entity_groups)
+            service.save_mapping({**mapping, "metadata": {"graph_group": {"kind": "sheets", "key": "beta", "label": "Beta"}}})
+            moved = index()
+            self.assertNotEqual(moved.revision, original.revision)
+            self.assertNotEqual(moved.entity_groups["Asset"], original.entity_groups["Asset"])
+            self.assertEqual(moved.page(moved.entity_groups["Asset"], 0, 30)["nodes"][0]["id"], "Asset")
     def test_project_upload_snapshot_reuses_workbook_across_sheet_reads(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
