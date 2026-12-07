@@ -57,7 +57,7 @@ export default function ProjectApiKeysPage() {
   const autoBuildEndpoint = new URL(apiUrl(`/api/v1/projects/${encodeURIComponent(projectId)}/auto-build`), window.location.origin).toString();
   const savedSources = sourceProfiles.data?.sources || [];
   return <div className="page">
-    <PageHeader eyebrow="API integration" title="外部系統 API" description="為外部系統建立專案限定的 API Key，並逐一授予所需權限。Key 只會在建立時顯示一次。" />
+    <PageHeader title="外部系統 API" description="為外部系統建立專案限定的 API Key，並逐一授予所需權限。Key 只會在建立時顯示一次。" />
     <Notice error={error || projects.error || resource.error || sourceProfiles.error} onRetry={projects.error ? projects.reload : resource.error ? resource.reload : sourceProfiles.error ? sourceProfiles.reload : undefined} />
     <Notice>{notice}</Notice>
     <section className="card" style={{ marginBottom: 20 }}>

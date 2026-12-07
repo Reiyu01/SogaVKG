@@ -1,7 +1,14 @@
+import { useContext, useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { WorkspaceContext } from './workspaceContext';
 
 export function PageHeader({ eyebrow, title, description, actions }) {
+  const inWorkspace = useContext(WorkspaceContext);
+  if (inWorkspace) return <header className="page-header compact"><h1 className="visually-hidden">{title}</h1>{description && <p className="page-hint"><InfoIcon />{description}</p>}{actions && <div className="actions">{actions}</div>}</header>;
   return <header className="page-header"><div>{eyebrow && <div className="eyebrow">{eyebrow}</div>}<h1>{title}</h1>{description && <p>{description}</p>}</div>{actions && <div className="actions">{actions}</div>}</header>;
+}
+export function InfoIcon() {
+  return <svg className="info-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7.5" /><path d="M10 9v4.5M10 6.4v.1" strokeLinecap="round" /></svg>;
 }
 export function Notice({ error, children, onRetry }) {
   if (!children && !error) return null;
@@ -26,4 +33,23 @@ export function NotFoundPage() {
       <Link className="button primary" to="/projects">返回專案列表</Link>
     </section>
   </main>;
+}
+
+// Overflow menu for secondary and destructive actions, so cards keep one clear primary action.
+export function MoreMenu({ label, items }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef(null);
+  const menuId = useId();
+  useEffect(() => {
+    if (!open) return undefined;
+    const close = (event) => { if (!root.current?.contains(event.target)) setOpen(false); };
+    const escape = (event) => { if (event.key === 'Escape') setOpen(false); };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', escape);
+    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape); };
+  }, [open]);
+  return <div className="more-menu" ref={root}>
+    <button type="button" className="icon-button" aria-label={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined} onClick={() => setOpen((value) => !value)}><span aria-hidden="true">⋯</span></button>
+    {open && <div className="more-menu-list" role="menu" id={menuId}>{items.filter(Boolean).map((item) => <button key={item.label} type="button" role="menuitem" className={item.danger ? 'danger' : ''} disabled={item.disabled} onClick={() => { setOpen(false); item.onSelect(); }}>{item.label}</button>)}</div>}
+  </div>;
 }

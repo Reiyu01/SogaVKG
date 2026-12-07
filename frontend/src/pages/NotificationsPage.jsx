@@ -44,7 +44,7 @@ export default function NotificationsPage() {
   }
 
   return <main className="page notification-page">
-    <PageHeader eyebrow="Notifications" title="通知" description="集中查看你有權限的專案與系統功能通知。" actions={<button onClick={markAllRead} disabled={!resource.data?.unread_count}>全部標示已讀</button>} />
+    <PageHeader title="通知" description="集中查看你有權限的專案與系統功能通知。" actions={<button onClick={markAllRead} disabled={!resource.data?.unread_count}>全部標示已讀</button>} />
     <Notice error={error || resource.error || projects.error} onRetry={projects.error ? projects.reload : resource.error ? resource.reload : undefined} />
     <section className="card notification-controls">
       <label>專案<select disabled={!!projects.error} value={projectId} onChange={(event) => setProjectId(event.target.value)}><option value="">所有可存取專案</option>{(projects.data?.projects || []).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>

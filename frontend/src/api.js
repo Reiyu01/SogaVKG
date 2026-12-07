@@ -2,20 +2,40 @@ import { useCallback, useEffect, useState } from 'react';
 import { apiUrl } from './config';
 
 export function authenticatedFetch(input, options = {}) {
-  return fetch(input, { ...options, credentials: 'include' });
+  return fetch(input, { ...options, credentials: 'include' }).catch((error) => {
+    if (error?.name === 'AbortError') throw error;
+    throw new Error('無法連線到伺服器。請確認網路連線，或稍後再試一次。', { cause: error });
+  });
+}
+
+// Plain-language hints for common HTTP failures, shown before any technical detail.
+const statusHints = {
+  401: '登入狀態已過期，請重新登入。',
+  403: '你沒有執行這個操作的權限，請聯絡專案擁有者或管理者。',
+  404: '找不到要操作的資料，可能已被移除或改名。',
+  408: '伺服器等待逾時，請稍後再試一次。',
+  413: '上傳的檔案或資料太大，請縮小後再試。',
+  429: '操作太頻繁，請稍候片刻再試。',
+};
+const hasCjk = (text) => /[\u3400-\u9fff]/.test(text);
+function friendly(status, detail) {
+  const hint = statusHints[status] || (status >= 500 ? '伺服器暫時無法處理這個請求，請稍後再試；若持續發生，請聯絡系統管理者。' : '');
+  if (!detail) return hint || `請求失敗（HTTP ${status}），請稍後重試。`;
+  if (hasCjk(detail) || !hint && status < 500) return detail;
+  return `${hint}（技術訊息：${detail}）`;
 }
 
 export function formatApiError(body, status, contentType = '') {
   const detail = body?.detail;
-  if (typeof detail === 'string') return detail;
-  if (Array.isArray(detail)) return detail.map((item) => item.msg).filter(Boolean).join('；') || `請求失敗（HTTP ${status}）。`;
+  if (typeof detail === 'string') return friendly(status, detail);
+  if (Array.isArray(detail)) return friendly(status === 422 ? 400 : status, detail.map((item) => item.msg).filter(Boolean).join('；')) || `請求失敗（HTTP ${status}）。`;
   if (detail && typeof detail === 'object') {
     const sourceStatus = detail.http_status && Number(detail.http_status) !== status ? `來源狀態 HTTP ${detail.http_status}` : `HTTP ${status}`;
     const parts = [detail.message || `請求失敗（${sourceStatus}）`, detail.action ? `處理方式：${detail.action}` : '', detail.code ? `錯誤代碼：${detail.code}` : '', detail.error_id ? `參考編號：${detail.error_id}` : ''].filter(Boolean);
     if (parts.length) return parts.join(' ');
   }
   if (body === null) return `API 回應不是有效 JSON（HTTP ${status}，Content-Type: ${contentType || '未提供'}）。請確認 API 路由與代理設定。`;
-  return `請求失敗（HTTP ${status}），請稍後重試。`;
+  return friendly(status, '');
 }
 
 export async function request(path, options = {}) {
