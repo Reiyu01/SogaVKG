@@ -82,13 +82,15 @@
 | `GET /auth/projects/{project_id}/api-keys` | 網站登入 Cookie | 列出目前使用者在此專案建立的 Key metadata，不回傳 Key 原文或雜湊。前端入口位於左側「API 整合」，由使用者選擇有權限的專案。 |
 | `DELETE /auth/projects/{project_id}/api-keys/{key_id}` | 網站登入 Cookie | 撤銷目前使用者建立的 Key。 |
 | `POST /api/v1/projects/{project_id}/query` | `Authorization: Bearer <API_KEY>`；`{question, expand_identity_mappings?}` | 以指定專案的 Mapping 執行 AI 自適應查詢，回應格式與 `/query/ask` 相同，並寫入查詢稽核紀錄。問題長度限制 1–2,000 字元。 |
-| `POST /api/v1/projects/{project_id}/auto-build` | `Authorization: Bearer <API_KEY>`，需 `ingestion:write`；`{sources, build_mode?, include_samples?, confirmed_relation_ids?}` | 以相同資料導入 AI 分析所選資料表，產生欄位 Mapping 建議；若缺主鍵或有尚未確認且目標為唯一鍵的推測關係，回 `changes_required`／`review_required` 且不發布。資料庫明確宣告的外鍵會自動建立；目標非唯一的樣本候選只供參考、不阻擋發布。符合條件時建立 Mapping 並發布版本，回 `published`。支援多來源、多表、SQLite、PostgreSQL、Google 試算表及 CSV／TSV／XLSX Base64 檔案；檔案單一上限 20 MB。`build_mode: auto_relations` 略過 AI 整理建議，只發布通過完整驗證的推測關係並回傳 `automatic_relations`，不等待手動確認。 |
+| `POST /api/v1/projects/{project_id}/auto-build` | `Authorization: Bearer <API_KEY>`，需 `ingestion:write`；`{sources, build_mode?, include_samples?, confirmed_relation_ids?, header_policy?, on_table_error?}` | 以相同資料導入 AI 分析所選資料表，產生欄位 Mapping 建議；若缺主鍵或有尚未確認且目標為唯一鍵的推測關係，回 `changes_required`／`review_required` 且不發布。資料庫明確宣告的外鍵會自動建立；目標非唯一的樣本候選只供參考、不阻擋發布。符合條件時建立 Mapping 並發布版本，回 `published`。支援多來源、多表、SQLite、PostgreSQL、Google 試算表及 CSV／TSV／XLSX Base64 檔案；檔案單一上限 20 MB。`build_mode: auto_relations` 略過 AI 整理建議，只發布通過完整驗證的推測關係並回傳 `automatic_relations`，不等待手動確認。 |
 
 外部 API Key 限制為每分鐘 30 次呼叫；超過時回 HTTP 429，並附 `Retry-After`。`ingestion:write` 權限可以建立專案來源設定及 Mapping，請與單純查詢用途使用不同 Key。資料庫密碼與 Google Service Account JSON 會經既有憑證儲存流程加密，不會回傳在來源 Profile、工作紀錄或 API 回應中。
 
 `auto-build` 的 `sources` 每項格式為 `{ref, source_id?, name?, source_type?, config?, tables, filename?, file_base64?}`。`source_id` 是 SogaVKG 已儲存的資料來源設定 ID，不是 `project_id` 或外部資料庫／試算表 ID；它只可用於該 Project ID 所屬且已啟用的來源。既有專案來源可從「API 整合」頁面的來源清單複製，或由登入網站的 `GET /builder/sources?project_id={id}` 取得。新來源省略 `source_id` 並提供 `name`, `source_type`, `config`。`source_type` 支援 `sqlite`, `postgresql`, `google_sheets`。上傳檔案使用 `source_type: "uploaded_file"`、`filename` 與標準 Base64 `file_base64`；XLSX 的 `tables` 是工作表名稱，CSV／TSV 的表名為檔名（不含副檔名）。新來源設定會安全儲存，回應會提供 `source_id`，之後可在重試請求使用，不必再次傳送憑證。左側「API 整合」頁選擇專案後，呼叫範例中的 Project ID 已自動代入網址。
 
 `auto-build` 的 `status` 包含：`ai_unavailable` 表示 AI 未成功分析，本次不發布；`changes_required` 表示來源需先補上穩定唯一主鍵；`review_required` 表示 AI 找到目標鍵唯一、尚待使用者確認的推測關係，呼叫端確認後將對應 `candidate_id` 放入 `confirmed_relation_ids` 重試；`published` 表示欄位 Mapping 已驗證並建立 Mapping 版本。資料庫明確宣告的外鍵由 Adapter Schema 自動加入 Mapping，不需確認。目標欄非唯一的樣本重疊候選不會建立關係，也不會阻擋發布。當 `include_samples` 為 `false`（預設）時，樣本不送至 LLM，API 回應亦不含樣本預覽；後端仍會使用有限樣本計算關聯候選。
+
+`header_policy: "repair"` 讓上傳的 CSV／TSV／XLSX 遇到空白或重複欄名時自動修正而非拒絕：無欄名且整欄無資料的欄位刪除，無欄名但有資料的欄位命名為 `欄位_<欄位置>`，重複欄名依序改為 `<欄名>_2`、`<欄名>_3`；原檔另存於上傳目錄，回應的 `sources[].header_repairs` 列出每項修正。`on_table_error: "skip"` 讓無法讀取、無法解析或缺可用主鍵的資料表被略過並列在 `skipped_tables`（含 `ref`、`tables`、`code`、`message`），其餘資料表照常發布；整批都無法處理時回 `status: "skipped"`。兩者預設分別為 `reject` 與 `fail`，維持原行為。上傳檔會先全部檢查完才登錄來源，因此單一檔案失敗不會留下同批未使用的來源。回應另含 `timings`，列出上傳解析、表格分析、關聯排序與抽樣、AI、驗證、發布、概念圖與索引排程各步驟秒數。
 
 範例：
 

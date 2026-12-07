@@ -13,7 +13,7 @@
 ## Invariants
 
 - Google Sheets 依專案、主題和來源分組。`SOGAVKG_PROJECT_ID` 有值時覆寫清單專案，否則每列須提供 `project_id`。分頁留白代表該來源的全部分頁。批次按順序執行，每批最多 20 張工作表及 20 個來源。只在收到 `published` 後推進進度。 [bulk_auto_build.py:read_inventory](./bulk_auto_build.py#L62) [bulk_auto_build.py:expand_groups_with_tabs](./bulk_auto_build.py#L281) [bulk_auto_build.py:make_batches](./bulk_auto_build.py#L336) [bulk_auto_build.py:process_run](./bulk_auto_build.py#L459) [bulk_auto_build.py:new_run](./bulk_auto_build.py#L613)
-- Drive 以第一層子資料夾分類，根目錄直屬檔案另成一類。CSV 每批最多 5 張表與 50 MiB 原始檔案。XLSX 獨立成批，單批最多 20 個工作表，單檔最多 20 MiB。續跑沿用記錄中的專案及服務網址，只在檔案內容雜湊相同時沿用該來源 ID，並跳過已發布及人工核對已發布的批次。 [drive_auto_build.py:scan_drive](./drive_auto_build.py#L141) [drive_auto_build.py:plan_batches](./drive_auto_build.py#L249) [drive_auto_build.py:prepare_sources](./drive_auto_build.py#L294) [drive_auto_build.py:workbook_content](./drive_auto_build.py#L328) [drive_auto_build.py:prepare_workbook](./drive_auto_build.py#L360) [drive_auto_build.py:iter_batches_to_run](./drive_auto_build.py#L691) [drive_auto_build.py:main](./drive_auto_build.py#L874)
+- Drive 以第一層子資料夾分類，根目錄直屬檔案另成一類。同一分類的 CSV 與 XLSX 合併成批，每個 CSV 或工作表算一張表，每批預設最多 20 張表（`--batch-size`）與 50 MiB 原始檔案；XLSX 工作表數在下載後才確定，超出的檔案或工作表移到緊接的下一批。單檔最多 20 MiB。等待後端回應時在背景下載下一批。送出時要求後端修正空白或重複欄名（`header_policy: repair`）並略過無法處理的表（`on_table_error: skip`）；無人值守模式下被整批拒絕的批次會拆半重送，最後剩單一表仍失敗即略過。略過與欄名修正分別記錄在 `runs/<執行 ID>-skipped.csv` 與 `runs/<執行 ID>-header-repairs.csv`，`--retry-skipped` 會重新排入被略過的檔案或工作表。續跑沿用記錄中的專案及服務網址，只在檔案內容雜湊相同時沿用該來源 ID，並跳過已發布、已略過、已拆批及人工核對已發布的批次。 [drive_auto_build.py:scan_drive](./drive_auto_build.py#L147) [drive_auto_build.py:plan_batches](./drive_auto_build.py#L255) [drive_auto_build.py:Prefetcher](./drive_auto_build.py#L293) [drive_auto_build.py:assign_batch_tables](./drive_auto_build.py#L400) [drive_auto_build.py:prepare_batch_sources](./drive_auto_build.py#L449) [drive_auto_build.py:download_batch](./drive_auto_build.py#L502) [drive_auto_build.py:split_failed_batch](./drive_auto_build.py#L851) [drive_auto_build.py:write_reports](./drive_auto_build.py#L908) [drive_auto_build.py:iter_batches_to_run](./drive_auto_build.py#L978) [drive_auto_build.py:retry_skipped](./drive_auto_build.py#L1086) [drive_auto_build.py:main](./drive_auto_build.py#L1171)
 - 樣本值預設不交給 AI。Sheets 建立新執行或以 `--manifest` 重建批次時，可透過 `--include-samples` 或清單的 `include_samples` 開啟。Drive 可在建置或續跑時加 `--include-samples`。一般建置若收到 `review_required`，該批次需要人工確認。兩個工具都以 `confirmed_relation_ids` 送出核准結果。`--auto-relations` 將候選交由後端驗證，Drive 在所有批次發布後再探索跨批關聯。 [bulk_auto_build.py:process_run](./bulk_auto_build.py#L492) [bulk_auto_build.py:new_run](./bulk_auto_build.py#L613) [bulk_auto_build.py:main](./bulk_auto_build.py#L675) [drive_auto_build.py:review_confirmations](./drive_auto_build.py#L534) [drive_auto_build.py:run_batches](./drive_auto_build.py#L752) [drive_auto_build.py:main](./drive_auto_build.py#L879) [builder.py:_external_auto_build](../backend/app/api/builder.py#L1497)
 
 ## Side Effects
@@ -28,11 +28,11 @@
 
 ## Verification
 
-從儲存庫根目錄檢查兩支 CLI 的參數。後端批次建置測試涵蓋多來源發布及並行編輯衝突。
+從儲存庫根目錄檢查兩支 CLI 的參數。後端批次建置測試涵蓋多來源發布及並行編輯衝突；`test_auto_build_skip.py` 涵蓋欄名修正與略過，`test_drive_auto_build_cli.py` 以假 Drive 跑 CLI 的合批、拆批、略過與重試。
 
 ```bash
 python3 tools/bulk_auto_build.py --help
 python3 tools/drive_auto_build.py --help
 cd backend
-PYTHONPATH=. python3 -m unittest discover -s tests -p 'test_batch_build.py' -v
+PYTHONPATH=. python3 -m unittest tests.test_batch_build tests.test_auto_build_skip tests.test_drive_auto_build_cli -v
 ```

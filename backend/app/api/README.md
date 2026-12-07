@@ -24,7 +24,7 @@
 
 - Cookie 路由的專案權限由路徑、查詢參數、JSON 或來源記錄取得專案後檢查。一般圖譜讀取和 AI 查詢允許檢視者，圖譜欄位寫回要求編輯權，主要稽核端點要求管理權。協作、通知及資源庫有各自的身分與範圍檢查。[auth.py:auth_scope_middleware] [teams.py:_project] [notifications.py:_context] [resource_library.py:_can_project]
 - 外部專案 API Key 綁定專案、持有人、期限和 scope。外部 AI 查詢要求 `query:ai`，建置、收據與關係補建要求 `ingestion:write`。驗證時檢查持有人與即時權限，每把 Key 每分鐘上限 30 次。[auth.py:authenticate_project_api_key] [query.py:external_ai_query] [builder.py:external_auto_build] [builder.py:get_external_auto_build_attempt] [builder.py:backfill_published_relations]
-- Auto-build 回傳 `ai_unavailable`、`changes_required`、`review_required` 或 `published` 等業務狀態。呼叫端要檢查業務狀態。提供 `Idempotency-Key` 時，重送相同內容可以讀取保存的收據，內容不同會衝突。提交時重新比對 Mapping、版本和對齊狀態。[builder.py:_external_auto_build] [builder.py:external_auto_build]
+- Auto-build 回傳 `ai_unavailable`、`changes_required`、`review_required`、`published` 或（`on_table_error: skip` 時整批略過的）`skipped` 等業務狀態。`header_policy: repair` 自動修正上傳檔的空白／重複欄名，`on_table_error: skip` 將失敗的表列入 `skipped_tables` 並發布其餘的表；回應附 `timings`。[builder.py:_store_auto_build_upload] [upload_header_repair.py:repair_upload_headers]呼叫端要檢查業務狀態。提供 `Idempotency-Key` 時，重送相同內容可以讀取保存的收據，內容不同會衝突。提交時重新比對 Mapping、版本和對齊狀態。[builder.py:_external_auto_build] [builder.py:external_auto_build]
 - 專案表格上傳採原始本文與 `X-Filename`，一般單檔上限 20 MiB。圖譜 Entity 分頁採 `limit` 1–50 與 `offset` 0–50,000。圖譜修改要求 `changes` 與 `expected` 的欄位集合一致。[builder.py:upload_project_import] [query.py:get_projection_entity] [query.py:update_projection_record]
 - 文件發布限已有審閱且至少核准一筆的執行。同一流程之後的發布需沿用首次發布的 Entity、欄位與對齊設定。自動化啟用前驗證流程並要求可自動觸發的節點。[pipelines.py:publish_run] [automation_flows.py:set_flow_enabled]
 

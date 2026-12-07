@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from pathlib import Path
 import shutil
 import os
+import time
 import uuid
 import json
 import logging
@@ -62,6 +63,7 @@ from app.services.data_preflight import (
     DEFAULT_RELATION_TABLE_LIMIT, MAX_RELATION_SAMPLE_ROWS,
 )
 from app.services.uploaded_table_adapter import UploadedTableAdapter, upload_directory
+from app.services.upload_header_repair import repair_upload_headers
 from app.services.prepared_dataset import create_prepared_dataset, prepared_dataset_directory
 from app.services.source_diagnostics import inspect_source_schema, source_error_http_exception
 from app.api.auth import authenticate_project_api_key, current_user
@@ -194,6 +196,13 @@ class AutoBuildRequest(RelationDiscoveryOptions):
     # Omitted means use the AI recommendations; an explicit empty list disables indexing.
     vocabulary_fields: dict[str, list[str]] = Field(default_factory=dict)
     graph_group: GraphGroupRequest | None = None
+    # "repair" renames blank/duplicate upload headers instead of rejecting the table.
+    header_policy: Literal["reject", "repair"] = "reject"
+    # "skip" leaves out tables that cannot be read or keyed and publishes the rest.
+    on_table_error: Literal["fail", "skip"] = "fail"
+
+
+AUTO_BUILD_HASH_DEFAULTS = {"graph_group": None, "header_policy": "reject", "on_table_error": "fail"}
 
 
 class RelationBackfillRequest(BaseModel):
@@ -1180,7 +1189,16 @@ def data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest
     return _data_import_batch_preflight(project_id, body)
 
 
-def _data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest, *, auto_relations: bool = False, mapper: SemanticMapper | None = None):
+def _data_import_batch_preflight(project_id: str, body: DataPreflightBatchRequest, *, auto_relations: bool = False,
+                                 mapper: SemanticMapper | None = None, skipped: list[dict[str, Any]] | None = None,
+                                 timings: dict[str, float] | None = None):
+    """Profile the selected tables and propose Mappings.
+
+    When ``skipped`` is a list, a table that cannot be read or snapshotted is appended
+    there and left out instead of failing the whole batch. ``timings`` receives seconds per step.
+    """
+    timings = timings if timings is not None else {}
+    step_started = time.perf_counter()
     seen: set[tuple[str, str, str]] = set()
     profiles: list[dict[str, Any]] = []
     result_sources: dict[str, dict[str, Any]] = {}
@@ -1189,67 +1207,82 @@ def _data_import_batch_preflight(project_id: str, body: DataPreflightBatchReques
     active_source_type = "unknown"
     try:
         for item in body.tables:
-            identifier = item.upload_id if item.kind == "upload" else item.source_id
-            if not identifier:
-                raise ValueError(f"{item.kind} 類型需要提供對應的來源 ID")
-            unique_key = (item.kind, identifier, item.table)
-            if unique_key in seen:
-                raise ValueError(f"重複選取資料表：{item.table}")
-            seen.add(unique_key)
-            if item.kind == "upload":
-                active_source_type = "uploaded_file"
-                metadata, adapter = _uploaded_import(project_id, identifier)
-                source_info = {"id": identifier, "name": metadata.get("name", identifier), "source_type": "uploaded_file"}
-            else:
-                source_info = state_repository.get_source(identifier)
-                if not source_info or source_info.get("project_id") != project_id:
-                    raise ValueError("資料來源不存在於所選專案")
-                if not source_info.get("active"):
-                    raise ValueError(f"資料來源「{source_info.get('name', identifier)}」尚未啟用")
-                adapter = adapters_by_source.get(identifier)
-                if adapter is None:
-                    active_source_type = source_info["source_type"]
-                    try:
-                        adapter = create_source_adapter(source_info["source_type"], source_config_with_runtime_password(source_info))
-                    except Exception as error:
-                        raise source_error_http_exception(active_source_type, error, prefix=f"連線資料來源「{source_info.get('name', identifier)}」失敗") from error
-            if item.kind == "upload" and identifier in adapters_by_source:
-                adapter = adapters_by_source[identifier]
-            active_source_type = source_info["source_type"]
+            original_identifier = item.upload_id if item.kind == "upload" else item.source_id
             try:
-                profile = profile_table(adapter, item.table)
+                identifier = item.upload_id if item.kind == "upload" else item.source_id
+                if not identifier:
+                    raise ValueError(f"{item.kind} 類型需要提供對應的來源 ID")
+                unique_key = (item.kind, identifier, item.table)
+                if unique_key in seen:
+                    raise ValueError(f"重複選取資料表：{item.table}")
+                seen.add(unique_key)
+                if item.kind == "upload":
+                    active_source_type = "uploaded_file"
+                    metadata, adapter = _uploaded_import(project_id, identifier)
+                    source_info = {"id": identifier, "name": metadata.get("name", identifier), "source_type": "uploaded_file"}
+                else:
+                    source_info = state_repository.get_source(identifier)
+                    if not source_info or source_info.get("project_id") != project_id:
+                        raise ValueError("資料來源不存在於所選專案")
+                    if not source_info.get("active"):
+                        raise ValueError(f"資料來源「{source_info.get('name', identifier)}」尚未啟用")
+                    adapter = adapters_by_source.get(identifier)
+                    if adapter is None:
+                        active_source_type = source_info["source_type"]
+                        try:
+                            adapter = create_source_adapter(source_info["source_type"], source_config_with_runtime_password(source_info))
+                        except Exception as error:
+                            raise source_error_http_exception(active_source_type, error, prefix=f"連線資料來源「{source_info.get('name', identifier)}」失敗") from error
+                if item.kind == "upload" and identifier in adapters_by_source:
+                    adapter = adapters_by_source[identifier]
+                active_source_type = source_info["source_type"]
+                try:
+                    profile = profile_table(adapter, item.table)
+                except Exception as error:
+                    raise source_error_http_exception(active_source_type, error, prefix=f"讀取資料表「{item.table}」失敗") from error
+                ref = f"{item.kind}:{identifier}:{item.table}"
+                if auto_relations:
+                    plan = basic_import_mapping(profile, adapter)
+                    if plan["review_status"] == "changes_required" and source_info["source_type"] in {
+                        "sqlite", "postgresql", "google_sheets", "uploaded_file", "prepared_dataset",
+                    }:
+                        declared_foreign_keys = profile["declared_foreign_keys"]
+                        try:
+                            snapshot = _create_prepared_source(
+                                project_id, item.table, adapter, plan["entity"]["name"], "snapshot", [], [],
+                                {"kind": item.kind, "source_id": identifier, "source_type": source_info["source_type"],
+                                 "name": source_info["name"]},
+                                automatic_snapshot_columns=[column["name"] for column in profile["columns"]],
+                            )
+                            source_info = snapshot["source"]
+                            adapter = create_source_adapter(source_info["source_type"], source_info["config"])
+                            profile = profile_table(adapter, item.table)
+                        except Exception as error:
+                            raise source_error_http_exception(active_source_type, error, prefix=f"建立「{item.table}」的資料快照失敗") from error
+                        profile["declared_foreign_keys"] = declared_foreign_keys
+                        profile["snapshot_identity"] = {
+                            "original_source_id": identifier, "source_id": source_info["id"],
+                            "primary_key": snapshot["dataset"]["primary_key"], "sync_policy": "snapshot",
+                        }
+                        identifier = source_info["id"]
+                profile.update({"ref": ref, "source_id": identifier, "source_name": source_info.get("name"), "kind": item.kind})
+                profiles.append(profile)
+                adapters_by_ref[ref] = adapter
+                result_sources[ref] = {"kind": item.kind, "id": identifier, "name": source_info.get("name"), "source_type": source_info.get("source_type"), "table": item.table}
+                adapters_by_source[identifier] = adapter
             except Exception as error:
-                raise source_error_http_exception(active_source_type, error, prefix=f"讀取資料表「{item.table}」失敗") from error
-            ref = f"{item.kind}:{identifier}:{item.table}"
-            if auto_relations:
-                plan = basic_import_mapping(profile, adapter)
-                if plan["review_status"] == "changes_required" and source_info["source_type"] in {
-                    "sqlite", "postgresql", "google_sheets", "uploaded_file", "prepared_dataset",
-                }:
-                    declared_foreign_keys = profile["declared_foreign_keys"]
-                    try:
-                        snapshot = _create_prepared_source(
-                            project_id, item.table, adapter, plan["entity"]["name"], "snapshot", [], [],
-                            {"kind": item.kind, "source_id": identifier, "source_type": source_info["source_type"],
-                             "name": source_info["name"]},
-                            automatic_snapshot_columns=[column["name"] for column in profile["columns"]],
-                        )
-                        source_info = snapshot["source"]
-                        adapter = create_source_adapter(source_info["source_type"], source_info["config"])
-                        profile = profile_table(adapter, item.table)
-                    except Exception as error:
-                        raise source_error_http_exception(active_source_type, error, prefix=f"建立「{item.table}」的資料快照失敗") from error
-                    profile["declared_foreign_keys"] = declared_foreign_keys
-                    profile["snapshot_identity"] = {
-                        "original_source_id": identifier, "source_id": source_info["id"],
-                        "primary_key": snapshot["dataset"]["primary_key"], "sync_policy": "snapshot",
-                    }
-                    identifier = source_info["id"]
-            profile.update({"ref": ref, "source_id": identifier, "source_name": source_info.get("name"), "kind": item.kind})
-            profiles.append(profile)
-            adapters_by_ref[ref] = adapter
-            result_sources[ref] = {"kind": item.kind, "id": identifier, "name": source_info.get("name"), "source_type": source_info.get("source_type"), "table": item.table}
-            adapters_by_source[identifier] = adapter
+                if skipped is None:
+                    raise
+                detail = error.detail if isinstance(error, HTTPException) else None
+                message = (detail.get("message") or str(detail)) if isinstance(detail, dict) else str(detail if detail is not None else error)
+                skipped.append({"source_id": original_identifier, "table": item.table,
+                                "code": (detail.get("code") if isinstance(detail, dict) else None) or "AUTO_BUILD_TABLE_FAILED",
+                                "message": message[:500]})
+                continue
+        timings["profile"] = round(time.perf_counter() - step_started, 3)
+        if not profiles:
+            return {"project_id": project_id, "results": [], "model_used": False, "relation_discovery": {},
+                    "automatic_status": None, "relation_outcomes": []}
 
         basic_plans = {
             profile["ref"]: basic_import_mapping(profile, adapters_by_ref[profile["ref"]]) for profile in profiles
@@ -1276,6 +1309,7 @@ def _data_import_batch_preflight(project_id: str, body: DataPreflightBatchReques
                 "code": "RELATION_ENTITY_UNKNOWN", "message": "指定的候選 Entity 不在這個專案。",
                 "entities": sorted(unknown),
             })
+        step_started = time.perf_counter()
         rankings, retrieval = ([[] for _ in profiles], "not_needed")
         if eligible and keys_ready:
             mapper = mapper if mapper is not None else get_mapper(project_id)
@@ -1289,6 +1323,8 @@ def _data_import_batch_preflight(project_id: str, body: DataPreflightBatchReques
             )
             for profile, ranking in zip(profiles, rankings)
         }
+        timings["relation_ranking"] = round(time.perf_counter() - step_started, 3)
+        step_started = time.perf_counter()
         allowed_targets = {profile["ref"]: {} for profile in profiles}
         columns_by_table: dict[tuple[str, str], set[str]] = {}
         mappings_by_table: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -1329,6 +1365,8 @@ def _data_import_batch_preflight(project_id: str, body: DataPreflightBatchReques
 
         selected_entities = set().union(*(set(selection) for selection in selections.values()))
         candidates_by_ref = relation_candidates_for_batch(profiles, targets, allowed_targets)
+        timings["relation_sampling"] = round(time.perf_counter() - step_started, 3)
+        step_started = time.perf_counter()
         selected_mappings = [mapping for mapping in eligible if mapping["entity"] in selected_entities]
         automatic = None
         relation_outcomes = []
@@ -1338,16 +1376,20 @@ def _data_import_batch_preflight(project_id: str, body: DataPreflightBatchReques
                 profiles, suggestions_by_ref, candidates_by_ref, body.include_samples, selected_mappings,
             )
             model_used = automatic == "complete"
+            timings["ai"] = round(time.perf_counter() - step_started, 3)
+            step_started = time.perf_counter()
             if automatic != "unavailable" and keys_ready:
                 relation_outcomes = verify_automatic_relations(
                     profiles, suggestions_by_ref, candidates_by_ref, adapters_by_source,
                 )
+            timings["relation_verification"] = round(time.perf_counter() - step_started, 3)
         else:
             suggestions_by_ref, model_used = propose_import_batch_plans(
                 profiles, candidates_by_ref, body.include_samples, selected_mappings,
                 adapters_by_ref=adapters_by_ref, reserved_entities=sorted(reserved_entities),
                 relation_tables_by_ref={ref: sorted(selection) for ref, selection in selections.items()},
             )
+            timings["ai"] = round(time.perf_counter() - step_started, 3)
         relation_discovery = {
             "retrieval": retrieval, "top_k": body.relation_table_limit,
             "existing_table_count": len(mappings_by_table),
@@ -1385,7 +1427,8 @@ def _data_import_batch_preflight(project_id: str, body: DataPreflightBatchReques
         raise HTTPException(status_code=400, detail={"code": "IMPORT_SELECTION_INVALID", "message": "無法準備這批資料表。", "action": "請確認來源、資料表名稱與目前使用者的專案權限。", "retryable": False}) from error
 
 
-def _store_auto_build_upload(project_id: str, filename: str, content: bytes | bytearray) -> dict[str, Any]:
+def _store_auto_build_upload(project_id: str, filename: str, content: bytes | bytearray, *,
+                             repair_headers: bool = False) -> dict[str, Any]:
     safe_name = unquote(filename).replace("\\", "/").split("/")[-1].strip()
     suffix = Path(safe_name).suffix.lower()
     if not safe_name or suffix not in ALLOWED_UPLOAD_EXTENSIONS:
@@ -1399,8 +1442,21 @@ def _store_auto_build_upload(project_id: str, filename: str, content: bytes | by
     stored_name = f"source{suffix}"
     path = source_dir / stored_name
     path.write_bytes(content)
+    table_name = Path(safe_name).stem[:120] or "table"
+    header_repairs = []
+    if repair_headers:
+        try:
+            header_repairs = repair_upload_headers(path)
+        except Exception:
+            # Leave the stored copy untouched; the parser below reports the real problem.
+            logger.warning("Header repair failed for an auto-build upload in project %s", project_id)
+            path.write_bytes(content)
+            header_repairs = []
+        if header_repairs:
+            (directory / f"header_repair_original{suffix}").write_bytes(content)
+            if suffix != ".xlsx":
+                header_repairs = [{**item, "table": table_name} for item in header_repairs]
     try:
-        table_name = Path(safe_name).stem[:120] or "table"
         adapter = UploadedTableAdapter.from_upload(directory, stored_name, table_name=table_name if suffix != ".xlsx" else None)
         schema = adapter.inspect_schema()
     except (ValueError, OSError, sqlite3.Error) as error:
@@ -1410,6 +1466,8 @@ def _store_auto_build_upload(project_id: str, filename: str, content: bytes | by
                 "extension": suffix, "table_name": table_name if suffix != ".xlsx" else None,
                 "size_bytes": len(content), "created_at": datetime.now(timezone.utc).isoformat(),
                 "tables": [{"name": table["name"], "row_count": table["row_count"], "columns": [column["name"] for column in table["columns"]], "header_issues": table["header_issues"]} for table in schema["tables"]]}
+    if header_repairs:
+        metadata["header_repairs"] = header_repairs
     (directory / "metadata.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
     return metadata
 
@@ -1443,8 +1501,9 @@ def external_auto_build(project_id: str, body: AutoBuildRequest, request: Reques
         return _external_auto_build(project_id, body, background_tasks)
     if not re.fullmatch(r"[0-9a-f]{32}", attempt_id):
         raise HTTPException(status_code=400, detail="Idempotency-Key must contain 32 lowercase hexadecimal characters")
-    # Existing idempotency receipts were hashed before graph_group was added.
-    hash_payload = body.model_dump_json(exclude={"graph_group"} if body.graph_group is None else None)
+    # Existing idempotency receipts were hashed before these optional fields were added.
+    excluded = {name for name, default in AUTO_BUILD_HASH_DEFAULTS.items() if getattr(body, name) == default}
+    hash_payload = body.model_dump_json(exclude=excluded or None)
     digest = hashlib.sha256(hash_payload.encode("utf-8")).hexdigest()
     if not state_repository.claim_auto_build_attempt(project_id, attempt_id, digest):
         attempt = state_repository.get_auto_build_attempt(project_id, attempt_id)
@@ -1521,8 +1580,14 @@ def _external_auto_build(project_id: str, body: AutoBuildRequest, background_tas
             "entities": sorted(unknown),
         })
 
+    skip_failed = body.on_table_error == "skip"
+    repair_headers = body.header_policy == "repair"
+    timings: dict[str, float] = {}
+    started = time.perf_counter()
     table_items: list[DataPreflightBatchItem] = []
     source_results: list[dict[str, Any]] = []
+    skipped_tables: list[dict[str, Any]] = []
+    table_refs: dict[tuple[str, str], str] = {}
     seen_refs: set[str] = set()
     total_upload_bytes = 0
     selected_table_count = 0
@@ -1555,63 +1620,145 @@ def _external_auto_build(project_id: str, body: AutoBuildRequest, background_tas
             "missing_sources": missing_sources,
         })
 
-    for source_input in body.sources:
-        if source_input.source_id:
-            source = saved_sources[source_input.ref]
-            source_ids = {table: source["id"] for table in source_input.tables}
-        elif source_input.source_type == "uploaded_file":
-            if not source_input.filename or not source_input.file_base64:
-                raise HTTPException(status_code=400, detail=f"上傳來源「{source_input.ref}」需要 filename 與 file_base64")
-            if len(source_input.file_base64) > ((MAX_UPLOAD_BYTES + 2) // 3) * 4 + 16:
-                raise HTTPException(status_code=413, detail="上傳檔案單一檔案上限為 20 MB")
-            total_upload_encoded_chars += len(source_input.file_base64)
-            if total_upload_encoded_chars > MAX_AUTO_BUILD_UPLOAD_BASE64_CHARS:
-                raise HTTPException(status_code=413, detail="單次自動建置的上傳檔案合計不可超過 50 MB")
-            try:
-                file_content = base64.b64decode(source_input.file_base64, validate=True)
-            except (ValueError, base64.binascii.Error) as error:
-                raise HTTPException(status_code=400, detail=f"來源「{source_input.ref}」的 file_base64 格式錯誤") from error
-            total_upload_bytes += len(file_content)
-            if total_upload_bytes > MAX_AUTO_BUILD_UPLOAD_BYTES:
-                raise HTTPException(status_code=413, detail="單次自動建置的上傳檔案合計不可超過 50 MB")
-            metadata = _store_auto_build_upload(project_id, source_input.filename, file_content)
-            table_names = {item["name"] for item in metadata["tables"]}
-            missing_tables = set(source_input.tables) - table_names
-            if missing_tables:
-                shutil.rmtree(upload_directory(PROJECT_IMPORT_ROOT, project_id, metadata["id"]), ignore_errors=True)
-                raise HTTPException(status_code=400, detail=f"上傳檔案缺少資料表：{', '.join(sorted(missing_tables))}")
-            invalid_headers = [item["name"] for item in metadata["tables"] if item["name"] in source_input.tables and
-                               (item.get("header_issues", {}).get("blank_headers") or item.get("header_issues", {}).get("duplicate_headers"))]
-            if invalid_headers:
-                shutil.rmtree(upload_directory(PROJECT_IMPORT_ROOT, project_id, metadata["id"]), ignore_errors=True)
-                raise HTTPException(status_code=400, detail={"code": "SOURCE_HEADERS_INVALID", "message": "上傳資料表有空白或重複欄名，無法安全建立 Mapping。", "tables": invalid_headers})
-            source_ids = {}
-            registered_sources = []
-            for table in source_input.tables:
-                registered = save_source(SourceProfileRequest(project_id=project_id,
-                    name=f"{source_input.name or metadata['name']} · {table}", source_type="uploaded_file",
-                    config={"upload_id": metadata["id"], "table_name": table}))
-                source_ids[table] = registered["id"]
-                registered_sources.append({"table": table, "source_id": registered["id"]})
-            source_results.append({"ref": source_input.ref, "upload_id": metadata["id"], "name": metadata["name"], "tables": registered_sources})
+    def skip(source_input, tables, error):
+        detail = error.detail if isinstance(error, HTTPException) else None
+        if isinstance(detail, dict):
+            code, message = detail.get("code") or "AUTO_BUILD_TABLE_FAILED", detail.get("message") or str(detail)
+        elif isinstance(error, HTTPException):
+            code, message = "AUTO_BUILD_TABLE_FAILED", str(detail)
         else:
-            if not source_input.source_type or not source_input.name:
-                raise HTTPException(status_code=400, detail=f"新來源「{source_input.ref}」需要 name 與 source_type")
-            registered = save_source(SourceProfileRequest(project_id=project_id, name=source_input.name,
-                source_type=source_input.source_type, config=source_input.config))
-            source_ids = {table: registered["id"] for table in source_input.tables}
-            source_results.append({"ref": source_input.ref, "source_id": registered["id"], "name": registered["name"], "source_type": registered["source_type"], "tables": source_input.tables})
+            logger.warning("Auto-build skipped source %s in project %s: %s", source_input.ref, project_id, type(error).__name__)
+            code, message = "AUTO_BUILD_TABLE_FAILED", f"{type(error).__name__}: {error}"[:500]
+        skipped_tables.append({"ref": source_input.ref, "filename": source_input.filename, "tables": list(tables),
+                               "code": code, "message": str(message)[:500]})
+
+    # Read and check every upload before registering any source, so a bad file
+    # can no longer leave earlier files of the same batch registered without a Mapping.
+    stored_uploads: list[tuple[Any, dict[str, Any], list[str]]] = []
+    try:
+        for source_input in body.sources:
+            if source_input.source_id or source_input.source_type != "uploaded_file":
+                continue
+            metadata = None
+            try:
+                if not source_input.filename or not source_input.file_base64:
+                    raise HTTPException(status_code=400, detail=f"上傳來源「{source_input.ref}」需要 filename 與 file_base64")
+                if len(source_input.file_base64) > ((MAX_UPLOAD_BYTES + 2) // 3) * 4 + 16:
+                    raise HTTPException(status_code=413, detail="上傳檔案單一檔案上限為 20 MB")
+                if total_upload_encoded_chars + len(source_input.file_base64) > MAX_AUTO_BUILD_UPLOAD_BASE64_CHARS:
+                    raise HTTPException(status_code=413, detail="單次自動建置的上傳檔案合計不可超過 50 MB")
+                try:
+                    file_content = base64.b64decode(source_input.file_base64, validate=True)
+                except (ValueError, base64.binascii.Error) as error:
+                    raise HTTPException(status_code=400, detail=f"來源「{source_input.ref}」的 file_base64 格式錯誤") from error
+                if total_upload_bytes + len(file_content) > MAX_AUTO_BUILD_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="單次自動建置的上傳檔案合計不可超過 50 MB")
+                metadata = _store_auto_build_upload(project_id, source_input.filename, file_content, repair_headers=repair_headers)
+                total_upload_encoded_chars += len(source_input.file_base64)
+                total_upload_bytes += len(file_content)
+                table_names = {item["name"] for item in metadata["tables"]}
+                missing_tables = set(source_input.tables) - table_names
+                invalid_headers = [item["name"] for item in metadata["tables"] if item["name"] in source_input.tables and
+                                   (item.get("header_issues", {}).get("blank_headers") or item.get("header_issues", {}).get("duplicate_headers"))]
+                if not skip_failed:
+                    if missing_tables:
+                        raise HTTPException(status_code=400, detail=f"上傳檔案缺少資料表：{', '.join(sorted(missing_tables))}")
+                    if invalid_headers:
+                        raise HTTPException(status_code=400, detail={"code": "SOURCE_HEADERS_INVALID", "message": "上傳資料表有空白或重複欄名，無法安全建立 Mapping。", "tables": invalid_headers})
+                if missing_tables:
+                    skipped_tables.append({"ref": source_input.ref, "filename": source_input.filename,
+                                           "tables": sorted(missing_tables), "code": "AUTO_BUILD_TABLE_NOT_FOUND",
+                                           "message": "上傳檔案缺少這些資料表。"})
+                if invalid_headers:
+                    skipped_tables.append({"ref": source_input.ref, "filename": source_input.filename,
+                                           "tables": invalid_headers, "code": "SOURCE_HEADERS_INVALID",
+                                           "message": "上傳資料表有空白或重複欄名，無法安全建立 Mapping。"})
+                usable = [table for table in source_input.tables if table not in missing_tables and table not in invalid_headers]
+                if not usable:
+                    shutil.rmtree(upload_directory(PROJECT_IMPORT_ROOT, project_id, metadata["id"]), ignore_errors=True)
+                    continue
+                stored_uploads.append((source_input, metadata, usable))
+            except Exception as error:
+                if metadata is not None:
+                    shutil.rmtree(upload_directory(PROJECT_IMPORT_ROOT, project_id, metadata["id"]), ignore_errors=True)
+                if not skip_failed:
+                    raise
+                skip(source_input, source_input.tables, error)
+    except Exception:
+        for _, metadata, _ in stored_uploads:
+            shutil.rmtree(upload_directory(PROJECT_IMPORT_ROOT, project_id, metadata["id"]), ignore_errors=True)
+        raise
+    uploads_by_ref = {source_input.ref: (metadata, usable) for source_input, metadata, usable in stored_uploads}
+
+    for source_input in body.sources:
+        try:
+            if source_input.source_id:
+                source = saved_sources[source_input.ref]
+                source_ids = {table: source["id"] for table in source_input.tables}
+                source_results.append({"ref": source_input.ref, "source_id": source_input.source_id, "name": source.get("name"), "source_type": source.get("source_type"), "tables": source_input.tables})
+            elif source_input.source_type == "uploaded_file":
+                if source_input.ref not in uploads_by_ref:
+                    continue
+                metadata, usable = uploads_by_ref[source_input.ref]
+                source_ids = {}
+                registered_sources = []
+                for table in usable:
+                    registered = save_source(SourceProfileRequest(project_id=project_id,
+                        name=f"{source_input.name or metadata['name']} · {table}", source_type="uploaded_file",
+                        config={"upload_id": metadata["id"], "table_name": table}))
+                    source_ids[table] = registered["id"]
+                    registered_sources.append({"table": table, "source_id": registered["id"]})
+                result = {"ref": source_input.ref, "upload_id": metadata["id"], "name": metadata["name"], "tables": registered_sources}
+                if metadata.get("header_repairs"):
+                    result["header_repairs"] = metadata["header_repairs"]
+                source_results.append(result)
+            else:
+                if not source_input.source_type or not source_input.name:
+                    raise HTTPException(status_code=400, detail=f"新來源「{source_input.ref}」需要 name 與 source_type")
+                registered = save_source(SourceProfileRequest(project_id=project_id, name=source_input.name,
+                    source_type=source_input.source_type, config=source_input.config))
+                source_ids = {table: registered["id"] for table in source_input.tables}
+                source_results.append({"ref": source_input.ref, "source_id": registered["id"], "name": registered["name"], "source_type": registered["source_type"], "tables": source_input.tables})
+        except Exception as error:
+            if not skip_failed:
+                raise
+            skip(source_input, source_input.tables, error)
+            continue
         for table, source_id in source_ids.items():
             table_items.append(DataPreflightBatchItem(kind="source", source_id=source_id, table=table))
-        if source_input.source_id:
-            source_results.append({"ref": source_input.ref, "source_id": source_input.source_id, "name": source.get("name"), "source_type": source.get("source_type"), "tables": source_input.tables})
+            table_refs[(source_id, table)] = source_input.ref
+    timings["uploads"] = round(time.perf_counter() - started, 3)
+
+    def skipped_response():
+        return {"build_mode": body.build_mode, "status": "skipped", "project_id": project_id, "sources": source_results,
+                "skipped_tables": skipped_tables, "entities": [], "timings": timings,
+                "notice": "這批資料表都無法處理，已全部略過；沒有建立或發布 Mapping。"}
+
+    if not table_items:
+        return skipped_response()
 
     preflight_request = DataPreflightBatchRequest(
         tables=table_items, include_samples=body.include_samples, relation_table_limit=body.relation_table_limit,
         additional_relation_entities=body.additional_relation_entities,
     )
-    preflight = _data_import_batch_preflight(project_id, preflight_request, auto_relations=auto_relations, mapper=base_mapper)
-    discovery = {"build_mode": body.build_mode, "relation_discovery": preflight["relation_discovery"]}
+    preflight_skipped: list[dict[str, Any]] | None = [] if skip_failed else None
+    preflight_started = time.perf_counter()
+    preflight = _data_import_batch_preflight(project_id, preflight_request, auto_relations=auto_relations, mapper=base_mapper,
+                                             skipped=preflight_skipped, timings=timings)
+    timings["preflight"] = round(time.perf_counter() - preflight_started, 3)
+    for item in preflight_skipped or []:
+        skipped_tables.append({"ref": table_refs.get((item["source_id"], item["table"])), "tables": [item["table"]],
+                               "code": item["code"], "message": item["message"]})
+    if not preflight["results"]:
+        return skipped_response()
+    def ref_for_plan(item):
+        table = item["profile"]["table"]
+        snapshot = item["profile"].get("snapshot_identity") or {}
+        return table_refs.get((item["source"]["id"], table)) or table_refs.get((snapshot.get("original_source_id"), table))
+
+    discovery = {"build_mode": body.build_mode, "relation_discovery": preflight["relation_discovery"], "timings": timings}
+    if skip_failed:
+        discovery["skipped_tables"] = skipped_tables
     plans = preflight["results"]
     public_plans = _auto_build_public_tables(plans, body.include_samples)
     if not auto_relations and not preflight.get("model_used"):
@@ -1621,6 +1768,17 @@ def _external_auto_build(project_id: str, body: AutoBuildRequest, background_tas
         item for item in plans if item["suggestions"]["primary_key"].get("generate_platform_id")
         or (auto_relations and item["suggestions"]["primary_key"]["action"] != "keep_existing")
     ]
+    if missing_keys and skip_failed:
+        missing_refs = {item["ref"] for item in missing_keys}
+        for item in missing_keys:
+            skipped_tables.append({"ref": ref_for_plan(item),
+                                   "tables": [item["profile"]["table"]], "code": "PRIMARY_KEY_REQUIRED",
+                                   "message": "找不到可確認的穩定主鍵，也無法建立固定快照。"})
+        plans = [item for item in plans if item["ref"] not in missing_refs]
+        public_plans = [item for item in public_plans if item["ref"] not in missing_refs]
+        missing_keys = []
+        if not plans:
+            return skipped_response()
     if missing_keys:
         return {**discovery, "status": "changes_required", "project_id": project_id, "sources": source_results,
                 "tables": public_plans, "required_changes": [{"table": item["profile"]["table"], "source": item["source"],
@@ -1872,10 +2030,13 @@ def _external_auto_build(project_id: str, body: AutoBuildRequest, background_tas
     mapper.mappings = {**base_mapper.mappings, **{item["entity"]: item for item in pending_mappings}}
     build = BuildRequest(project_id=project_id, source_id=plans[0]["source"]["id"],
                          validation_scope="affected", entity_names=[item["entity"] for item in pending_mappings])
+    step_started = time.perf_counter()
     validation = _validate_mappings(project_id, build, mapper)
+    timings["validation"] = round(time.perf_counter() - step_started, 3)
     if not validation["valid"]:
         raise HTTPException(status_code=400, detail={"message": "模型驗證失敗：" + "；".join(validation["errors"]), **validation})
 
+    step_started = time.perf_counter()
     with mapping_write_lock(service.mapping_dir):
         if (mapping_manifest(service.mapping_dir) != base_manifest
                 or state_repository.latest_mapping_version(project_id) != base_version
@@ -1902,8 +2063,14 @@ def _external_auto_build(project_id: str, body: AutoBuildRequest, background_tas
                 else:
                     mapping_service_for_project.delete_mapping(entity)
             raise
+        timings["publish"] = round(time.perf_counter() - step_started, 3)
+        step_started = time.perf_counter()
         _refresh_graph_schema(project_id, mapper)
+        timings["graph_schema"] = round(time.perf_counter() - step_started, 3)
+    step_started = time.perf_counter()
     result = _finish_published_build(build, background_tasks, mapper, version)
+    timings["finalize"] = round(time.perf_counter() - step_started, 3)
+    timings["total"] = round(time.perf_counter() - started, 3)
     schema_index = result.get("schema_index") or {}
     vocabulary_index = result.get("vocabulary_index") or {}
     notice = "資料來源已完成分析，Mapping 已驗證並發布；圖譜會依既有來源讀取流程呈現資料。"
