@@ -2,105 +2,187 @@ import json
 import os
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from typing import Any
+from unittest.mock import Mock, patch
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
 
 from app.services.nl_query_graph import NLQueryGraph
 
+READ_ONLY_TOOLS = {"search_schema", "search_vocabulary", "search_records", "list_records", "count_records", "group_count_records"}
 
-def response(name=None, arguments=None, content=None):
-    calls = [SimpleNamespace(function=SimpleNamespace(name=name, arguments=arguments))] if name else []
-    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=calls, content=content))])
+
+class ScriptedChatModel(BaseChatModel):
+    """Replays fixed model turns and records what the agent showed the model."""
+
+    script: list[AIMessage]
+    calls: list[list[Any]] = []
+    bound_tools: list[str] = []
+
+    @property
+    def _llm_type(self) -> str:
+        return "scripted"
+
+    def bind_tools(self, tools, **kwargs):
+        self.bound_tools = [tool.name for tool in tools]
+        return self
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        self.calls.append(list(messages))
+        return ChatResult(generations=[ChatGeneration(message=self.script[len(self.calls) - 1])])
+
+
+def reply(text):
+    return AIMessage(content=text)
+
+
+def call(name, **args):
+    return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": f"call-{name}-{len(json.dumps(args))}"}])
+
+
+class FakeSource:
+    def __init__(self, tables):
+        self.tables = tables
+        self.queries = []
+
+    def _matches(self, row, filters):
+        return all(row.get(item["column"]) == item["value"] for item in filters)
+
+    def query_rows(self, table, *, columns, filters, limit, offset):
+        self.queries.append((table, filters))
+        rows = [row for row in self.tables[table] if self._matches(row, filters)]
+        return [{column: row.get(column) for column in columns} for row in rows[offset:offset + limit]]
+
+    def group_value_counts(self, table, *, primary_key, group_column, filters):
+        counts = {}
+        for row in self.tables[table]:
+            if self._matches(row, filters):
+                counts[row[group_column]] = counts.get(row[group_column], 0) + 1
+        return [{"value": value, "count": count} for value, count in counts.items()]
+
+
+MAPPINGS = {
+    "Assets": {
+        "ingestion": {"source_id": "db", "source_table": "assets", "primary_key": "id"},
+        "properties": {"asset_code": {"column": "asset_code"}, "name": {"column": "name"}},
+    },
+    "MaintenanceTickets": {
+        "ingestion": {"source_id": "db", "source_table": "tickets", "primary_key": "id"},
+        "properties": {"asset_code": {"column": "asset_code"}, "detail": {"column": "detail"}, "status": {"column": "status"}},
+    },
+}
+
+TABLES = {
+    "assets": [{"id": 1, "asset_code": "CAM-001", "name": "ESP32-CAM"}],
+    "tickets": [
+        {"id": 10, "asset_code": "CAM-001", "detail": "Camera stream is intermittent", "status": "open"},
+        {"id": 11, "asset_code": "CAM-001", "detail": "Lens replaced", "status": "closed"},
+        {"id": 12, "asset_code": "CAM-002", "detail": "Power issue", "status": "open"},
+    ],
+}
 
 
 class AdaptiveEntrypointTests(unittest.TestCase):
-    def graph(self, messages):
-        with patch.dict(os.environ, {"MY_MODEL_BASE_URL": "http://localhost:1", "MY_MODEL_NAME": "test"}), patch("app.services.nl_query_graph.OpenAI") as client, patch("app.services.nl_query_graph.build_schema_description", return_value="Asset"):
-            client.return_value.chat.completions.create.side_effect = messages
-            return NLQueryGraph(MagicMock(), SimpleNamespace(sources={}), project_id="test")
+    def graph(self, script, schema_hits=()):
+        model = ScriptedChatModel(script=script, calls=[], bound_tools=[])
+        source = FakeSource(TABLES)
+        mapper = SimpleNamespace(mappings=MAPPINGS, get_entity=MAPPINGS.__getitem__)
+        query_service = Mock()
+        query_service.source_for_entity.return_value = source
+        navigation = Mock()
+        navigation.search.return_value = {
+            "count": len(schema_hits), "retrieval": "lexical",
+            "schemas": [{"entity": entity, "schema": f"## Entity: {entity}"} for entity in schema_hits],
+        }
+        with patch.dict(os.environ, {"MY_MODEL_BASE_URL": "http://localhost:1", "MY_MODEL_NAME": "test"}), \
+             patch("app.services.nl_query_graph.ChatOpenAI", return_value=model):
+            graph = NLQueryGraph(mapper, query_service, project_id="test",
+                                 source_profiles=[{"id": "db", "name": "Maintenance DB"}], schema_navigation=navigation)
+        return graph, model, source
 
-    def test_chat_needs_no_query_and_only_adaptive_tools_are_exposed(self):
-        graph = self.graph([response(content="你好")])
-        with patch("app.services.nl_query_graph.SemanticQueryPlanner") as executor:
-            result = graph.run("你好")
-            executor.assert_not_called()
+    def test_chat_needs_no_query_and_only_read_only_tools_are_exposed(self):
+        graph, model, source = self.graph([reply("你好")])
+
+        result = graph.run("你好")
+
         self.assertEqual(result["type"], "chat")
-        tools = graph.client.chat.completions.create.call_args.kwargs["tools"]
-        self.assertEqual({tool["function"]["name"] for tool in tools}, {"propose_next_query_step", "finish_adaptive_query"})
-        self.assertFalse(hasattr(graph, "run_legacy"))
-        self.assertFalse(hasattr(graph, "graph"))
+        self.assertEqual(result["reply"], "你好")
+        self.assertEqual(source.queries, [])
+        self.assertEqual(set(model.bound_tools), READ_ONLY_TOOLS)
 
-    def test_invalid_json_recovers_and_summary_does_not_expose_rows(self):
-        graph = self.graph([
-            response("propose_next_query_step", "invalid"),
-            response("propose_next_query_step", json.dumps({"id": "a", "entity": "Asset"})),
-            response("finish_adaptive_query", json.dumps({"answer": "找到一筆"})),
-        ])
-        with patch("app.services.nl_query_graph.SemanticQueryPlanner") as executor:
-            executor.return_value.execute_adaptive_step.return_value = {"data": [{"name": "private-row-value"}], "count": 1}
-            result = graph.run("查資產")
-            self.assertEqual(executor.return_value.execute_adaptive_step.call_count, 1)
-        self.assertTrue(result["success"])
-        self.assertFalse(result["adaptive_summaries"][-1]["handoff"]["allowed"])
-        prompt = graph.client.chat.completions.create.call_args.kwargs["messages"]
-        self.assertNotIn("private-row-value", str(prompt))
+    def test_invalid_tool_input_is_reported_and_the_model_recovers(self):
+        graph, model, source = self.graph([
+            call("search_records", entity="Assets", fields=["asset_code"], filters=[{"field": "name", "value": "ESP32-CAM"}]),
+            call("search_records", entity="Assets", fields=["asset_code", "secret_column"], filters=[{"field": "name", "operator": "=", "value": "ESP32-CAM"}]),
+            call("search_records", entity="Assets", fields=["asset_code"], filters=[{"field": "name", "operator": "=", "value": "ESP32-CAM"}]),
+            reply("資產代碼是 CAM-001"),
+        ], schema_hits=["Assets"])
 
-    def test_finish_without_execution_does_not_return_null_query_result(self):
-        graph = self.graph([response("finish_adaptive_query", '{"answer":"done"}') for _ in range(5)])
-        self.assertFalse(graph.run("查資產")["success"])
-
-    def test_zero_row_route_restarts_and_allows_asset_to_ticket_handoff(self):
-        ticket_rule = {"id": "ticket-asset", "source_entity": "MaintenanceTickets", "target_entity": "Assets", "source_column": "asset_code", "target_column": "asset_code"}
-        graph = self.graph([
-            response("propose_next_query_step", json.dumps({"id": "step1", "entity": "MaintenanceTickets", "fields": ["detail"], "filters": [{"field": "asset_name", "operator": "=", "value": "ESP32-CAM"}]})),
-            response("propose_next_query_step", json.dumps({"id": "asset", "entity": "Assets", "fields": ["asset_code"], "filters": [{"field": "name", "operator": "=", "value": "ESP32-CAM"}]})),
-            response("propose_next_query_step", json.dumps({"id": "step1", "entity": "MaintenanceTickets", "fields": ["detail"], "input": {"from_step": "asset", "relation_id": "ticket-asset"}})),
-            response("finish_adaptive_query", json.dumps({"answer": "找到工單"})),
-        ])
-        graph.mapping_relations = [ticket_rule]
-        graph.mapper.get_entity.return_value = {"ingestion": {"source_id": "postgres"}}
-        with patch("app.services.nl_query_graph.SemanticQueryPlanner") as executor:
-            outputs = iter([
-                {"data": [], "count": 0},
-                {"data": [{"asset_code": "CAM-001"}], "count": 1},
-                {"data": [{"detail": "Camera stream is intermittent"}], "count": 1},
-            ])
-
-            def execute(session, payload):
-                session._plans.append({"id": payload["id"], "entity": payload["entity"]})
-                return next(outputs)
-
-            executor.return_value.execute_adaptive_step.side_effect = execute
-            result = graph.run("ESP32-CAM 的 detail 是甚麼")
+        result = graph.run("ESP32-CAM 的資產代碼")
 
         self.assertTrue(result["success"])
-        self.assertEqual([step["entity"] for step in result["translated_query"]["steps"]], ["Assets", "MaintenanceTickets"])
-        self.assertEqual(result["result"]["data"], [{"detail": "Camera stream is intermittent"}])
-        self.assertEqual(result["adaptive_summaries"][0]["route_status"], "zero_rows_replan")
-        self.assertEqual(executor.return_value.execute_adaptive_step.call_count, 3)
-        calls = executor.return_value.execute_adaptive_step.call_args_list
-        self.assertEqual([call.args[1]["id"] for call in calls], ["step-1", "step-2", "step-3"])
-        self.assertEqual(calls[2].args[1]["input"]["from_step"], "step-2")
+        self.assertEqual(result["type"], "query")
+        self.assertEqual(result["result"]["data"], [{"asset_code": "CAM-001"}])
+        tool_calls = result["translated_query"]["tool_calls"]
+        self.assertIn("工具輸入格式錯誤", tool_calls[0]["error"])
+        self.assertEqual(tool_calls[1]["field_validation"]["invalid_fields"], ["secret_column"])
+        self.assertNotIn("error", tool_calls[2])
+        # Only the corrected call reached the source.
+        self.assertEqual(len(source.queries), 1)
+        # Each error was shown to the model before it retried.
+        self.assertIn("工具輸入格式錯誤", str(model.calls[1][-1].content))
+        self.assertIn("available_fields", str(model.calls[2][-1].content))
 
-    def test_group_count_is_terminal_and_reports_per_parent_statistics(self):
-        relation = {"id": "mapping:A:bs", "source_entity": "A", "target_entity": "B", "source_column": "id", "target_column": "a_id"}
-        graph = self.graph([
-            response("propose_next_query_step", json.dumps({"id": "a", "entity": "A", "operation": "records", "fields": ["id", "name"]})),
-            response("propose_next_query_step", json.dumps({"id": "b", "entity": "B", "operation": "group_count", "input": {"from_step": "step-1", "relation_id": "mapping:A:bs"}})),
-        ])
-        graph.mapping_relations = [relation]
-        graph.mapper.get_entity.return_value = {"ingestion": {"source_id": "postgres"}}
-        with patch("app.services.nl_query_graph.SemanticQueryPlanner") as executor:
-            def execute(session, payload):
-                session._plans.append({"id": payload["id"], "entity": payload["entity"]})
-                if payload["entity"] == "A":
-                    return {"data": [{"id": 1, "name": "Sensor"}], "count": 1}
-                return {"data": [{"id": 1, "name": "Sensor", "related_count": 2}], "count": 1, "aggregation": {"operation": "group_count", "value": 1, "exact": True, "total_related_count": 2}}
+    def test_reply_without_tool_calls_does_not_return_a_null_query_result(self):
+        graph, _, source = self.graph([reply("目前沒有需要查詢的資料")], schema_hits=["Assets"])
 
-            executor.return_value.execute_adaptive_step.side_effect = execute
-            result = graph.run("A表每筆資料各有幾筆B明細")
+        result = graph.run("查資產")
+
+        self.assertEqual(result["type"], "chat")
+        self.assertNotIn("result", result)
+        self.assertEqual(result["adaptive_summaries"][0]["operation"], "schema_search")
+        self.assertEqual(source.queries, [])
+
+    def test_zero_row_search_is_not_widened_and_keys_carry_to_the_next_entity(self):
+        graph, model, source = self.graph([
+            call("search_records", entity="MaintenanceTickets", fields=["detail"], filters=[{"field": "asset_code", "operator": "=", "value": "ESP32-CAM"}]),
+            call("list_records", entity="MaintenanceTickets", fields=["detail"]),
+            call("search_records", entity="Assets", fields=["asset_code"], filters=[{"field": "name", "operator": "=", "value": "ESP32-CAM"}]),
+            call("search_records", entity="MaintenanceTickets", fields=["detail"], filters=[{"field": "asset_code", "operator": "=", "value": "CAM-001"}]),
+            reply("ESP32-CAM 有兩筆工單"),
+        ], schema_hits=["Assets", "MaintenanceTickets"])
+
+        result = graph.run("ESP32-CAM 的 detail 是甚麼")
 
         self.assertTrue(result["success"])
-        self.assertEqual(executor.return_value.execute_adaptive_step.call_count, 2)
-        self.assertEqual(result["result"]["data"][0]["related_count"], 2)
-        self.assertIn("關聯筆數統計", result["reply"])
-        self.assertFalse(result["adaptive_summaries"][-1]["handoff"]["allowed"])
+        tool_calls = result["translated_query"]["tool_calls"]
+        self.assertEqual(tool_calls[0]["result_count"], 0)
+        self.assertIn("不可清除條件", tool_calls[1]["error"])
+        self.assertEqual(result["result"]["data"], [{"detail": "Camera stream is intermittent"}, {"detail": "Lens replaced"}])
+        self.assertEqual(result["result"]["lineage"]["entities"], ["MaintenanceTickets", "Assets"])
+        # The blocked unfiltered listing never read the source.
+        self.assertEqual([table for table, _ in source.queries], ["tickets", "assets", "tickets"])
+        self.assertIn("CAM-001", str(model.calls[3][-1].content))
+
+    def test_group_count_is_reported_separately_from_record_results(self):
+        graph, _, _ = self.graph([
+            call("search_records", entity="MaintenanceTickets", fields=["detail"], filters=[{"field": "asset_code", "operator": "=", "value": "CAM-001"}]),
+            call("group_count_records", entity="MaintenanceTickets", group_by="status"),
+            reply("CAM-001 有兩筆工單；全部工單中 open 2 筆、closed 1 筆"),
+        ], schema_hits=["MaintenanceTickets"])
+
+        result = graph.run("CAM-001 的工單，以及各狀態工單數")
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["result"]["count"], 2)
+        self.assertEqual(result["result"]["operation"], "records")
+        aggregation = result["verified_aggregations"][0]
+        self.assertEqual(aggregation["aggregation"]["operation"], "group_count")
+        self.assertEqual(aggregation["aggregation"]["total_record_count"], 3)
+        self.assertEqual({item["value"]: item["count"] for item in aggregation["data"]}, {"open": 2, "closed": 1})
+
+
+if __name__ == "__main__":
+    unittest.main()

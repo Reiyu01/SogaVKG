@@ -11,7 +11,6 @@ from app.services.mapping_service import MappingService
 from app.services.graph_projection import GraphProjectionService
 from app.adapters.google_sheets_source_adapter import GoogleSheetsSourceAdapter
 from app.adapters.source_adapter import SQLiteSourceAdapter
-from app.services.runtime_credentials import source_config_with_runtime_password
 
 # Import routes without opening the user's platform database.
 with patch("app.repositories.platform_state.PlatformStateRepository"):
@@ -89,14 +88,21 @@ class WorkspaceAPITests(unittest.TestCase):
             self.assertEqual(builder.project_overview("p")["draft_status"], "unpublished")
 
     def test_postgres_update_keeps_type_and_never_persists_runtime_password(self):
-        self.state.save_source({"id": "pg", "project_id": "p", "name": "Remote", "source_type": "postgresql", "config": {"host": "db", "database": "example", "username": "user"}})
-        with patch.object(builder, "source_config_with_runtime_password", return_value={"password": "ephemeral"}):
-            updated = builder.update_source("pg", builder.SourceProfileRequest(project_id="p", name="Renamed", source_type="postgresql", config={"port": 5433}))
+        # PUT replaces the whole connection config (the edit form sends every
+        # field); a password is encrypted separately and never kept in config.
+        connection = {"host": "db", "database": "example", "username": "user"}
+        self.state.save_source({"id": "pg", "project_id": "p", "name": "Remote", "source_type": "postgresql", "config": connection})
+        with patch.object(builder, "ensure_credential_encryption_available"), patch.object(builder, "store_source_credential") as store:
+            updated = builder.update_source("pg", builder.SourceProfileRequest(project_id="p", name="Renamed", source_type="postgresql", config={**connection, "port": 5433, "password": "ephemeral"}))
         self.assertEqual(updated["source_type"], "postgresql")
         self.assertEqual(updated["config"]["port"], 5433)
         self.assertNotIn("password", self.state.get_source("pg")["config"])
-        referenced = builder.update_source("pg", builder.SourceProfileRequest(project_id="p", name="Referenced", source_type="postgresql", config={"credential_ref": "DATABASE_PASSWORD"}))
-        self.assertNotIn("password", source_config_with_runtime_password(referenced))
+        self.assertEqual(store.call_args.args[1:], ("postgres_password", "ephemeral"))
+        with patch.object(builder, "forget_source_password") as forget:
+            referenced = builder.update_source("pg", builder.SourceProfileRequest(project_id="p", name="Referenced", source_type="postgresql", config={**connection, "credential_ref": "DATABASE_PASSWORD"}))
+        forget.assert_called_once_with("pg")
+        self.assertEqual(self.state.get_source("pg")["config"]["credential_ref"], "DATABASE_PASSWORD")
+        self.assertNotIn("password", referenced["config"])
         with self.assertRaises(HTTPException) as error:
             builder.update_source("pg", builder.SourceProfileRequest(project_id="p", name="Wrong", source_type="sqlite", config={"path": str(self.db)}))
         self.assertEqual(error.exception.status_code, 400)
@@ -149,8 +155,11 @@ class WorkspaceAPITests(unittest.TestCase):
         self.mapping["properties"]["title"]["column"] = "missing"
         MappingService(self.root / "p" / "mappings").save_mapping(self.mapping)
         with self.assertRaises(HTTPException) as error:
-            builder.start_build(builder.BuildRequest(project_id="p", source_id="s"))
+            # Publishing changed entities re-reads the source columns; the
+            # whole-project scope only checks Mapping structure.
+            builder.start_build(builder.BuildRequest(project_id="p", source_id="s", validation_scope="affected", entity_names=["Record"]))
         self.assertEqual(error.exception.status_code, 400)
+        self.assertIn("column 'missing' does not exist", str(error.exception.detail))
         self.assertFalse(self.state.list_mapping_versions("p"))
 
     def test_validation_rejects_conflicting_project_ids(self):
@@ -170,6 +179,12 @@ class WorkspaceAPITests(unittest.TestCase):
         self.assertEqual(projection.editable_fields("Item"), set())
 
     def test_record_search_does_not_silently_ignore_keywords_without_flags(self):
+        # Only fields marked searchable take part in keyword search; without any,
+        # a keyword must not fall back to returning every row.
+        projection = GraphProjectionService(builder.get_mapper("p"), SQLiteSourceAdapter(self.db))
+        self.assertEqual(projection.records("Record")["count"], 1)
+        self.assertEqual(projection.records("Record", keyword="EXAMPLE")["count"], 0)
+        MappingService(self.root / "p" / "mappings").save_mapping({**self.mapping, "properties": {"title": {"column": "title", "searchable": True}}})
         projection = GraphProjectionService(builder.get_mapper("p"), SQLiteSourceAdapter(self.db))
         self.assertEqual(projection.records("Record", keyword="EXAMPLE")["count"], 1)
         self.assertEqual(projection.records("Record", keyword="not present")["count"], 0)
