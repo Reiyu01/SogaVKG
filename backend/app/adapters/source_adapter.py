@@ -327,7 +327,7 @@ class SQLiteSourceAdapter(SourceAdapter):
         key, table_name = quote_identifier(primary_key), quote_identifier(table)
         grouped = f"SELECT {key} AS key_value, COUNT(*) AS occurrences FROM {table_name} WHERE {key} IS NOT NULL GROUP BY {key} HAVING COUNT(*) > 1"
         with self._connection() as connection:
-            counts = connection.execute(f"SELECT COUNT(*), COALESCE(SUM(occurrences - 1), 0) FROM ({grouped})").fetchone()
+            counts = connection.execute(f"SELECT COUNT(*), COALESCE(SUM(occurrences - 1), 0) FROM ({grouped}) AS duplicate_groups").fetchone()
             samples = [{"primary_key": row[0], "occurrences": row[1]} for row in connection.execute(f"{grouped} ORDER BY occurrences DESC, key_value LIMIT 20")]
         return {"duplicate_key_count": counts[0], "duplicate_row_count": counts[1], "samples": samples}
 
@@ -515,6 +515,14 @@ class TransformingSourceAdapter(SourceAdapter):
 
 def create_source_adapter(source_type: str, config: dict[str, Any]) -> SourceAdapter:
     if source_type == "sqlite":
+        if config.get("managed_schema"):
+            # Platform-written tables (published document pipelines) kept in PostgreSQL.
+            from app.services.managed_tables import managed_table_store
+            store = managed_table_store()
+            if store is not None:
+                return store.adapter(config["managed_schema"], read_only=False)
+            if not config.get("path"):
+                raise ValueError("This source is stored in PostgreSQL; set SOGAVKG_DATABASE_URL to read it")
         adapter = SQLiteSourceAdapter(Path(config["path"]))
         return TransformingSourceAdapter(adapter, config["transformations"]) if config.get("transformations") else adapter
     if source_type == "postgresql":
@@ -549,5 +557,13 @@ def create_source_adapter(source_type: str, config: dict[str, Any]) -> SourceAda
         metadata = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
         if metadata.get("project_id") != config["project_id"] or metadata.get("id") != config["dataset_id"]:
             raise ValueError("Prepared dataset does not belong to this project")
+        if metadata.get("storage") == "postgresql":
+            from app.services.managed_tables import managed_table_store
+            store = managed_table_store()
+            if store is not None:
+                return store.adapter(metadata["schema"], read_only=True)
+            # Back on SQLite after a migration: the original file is kept.
+            if not metadata.get("database") or not (directory / metadata["database"]).is_file():
+                raise ValueError("This prepared dataset is stored in PostgreSQL; set SOGAVKG_DATABASE_URL to read it")
         return PreparedDatasetAdapter(directory / metadata["database"])
     raise ValueError(f"Unsupported source type: {source_type}")

@@ -53,7 +53,11 @@ if POSTGRES_MODE:
                 database.dispose_engine(url)
 
     def pytest_sessionfinish(session, exitstatus):
-        for schema in _schemas.values():
+        with _admin.connect() as connection:
+            managed = [row[0] for row in connection.execute(text(
+                "SELECT nspname FROM pg_namespace WHERE nspname LIKE 'pd\\_%' OR nspname LIKE 'doc\\_%'"
+            ))]
+        for schema in [*_schemas.values(), *managed]:
             with _admin.begin() as connection:
                 connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         _admin.dispose()

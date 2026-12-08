@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from app.core.config import DATA_DIR, PROJECT_MAPPING_ROOT, PLATFORM_STATE_DATABASE_URL
 from app.repositories.platform_state import PlatformStateRepository
+from app.services.managed_tables import document_pipeline_schema, managed_table_store
 from app.services.mapping_service import MappingService
 from app.semantic.mapper import SemanticMapper
 from app.services.runtime_credentials import source_config_with_runtime_password
@@ -351,8 +352,6 @@ def publish_run(project_id: str, pipeline_id: str, run_id: str):
         raise HTTPException(409, f"Entity {entity} already exists; choose a unique name in the pipeline")
     if existing_for_pipeline and existing_for_pipeline["entity"] != entity:
         raise HTTPException(409, "This pipeline already published a different Entity name; create a new pipeline to change it")
-    database = DATA_DIR / "document_pipelines" / project_id / f"{pipeline_id}.sqlite3"
-    database.parent.mkdir(parents=True, exist_ok=True)
     fields = run["output"]["field_names"]
     if existing_for_pipeline:
         existing_fields = [name for name in existing_for_pipeline.get("properties", {}) if name not in {"document_name", "source_excerpt", "chunk_index", "linked_target_key", "alignment_status"}]
@@ -371,14 +370,31 @@ def publish_run(project_id: str, pipeline_id: str, run_id: str):
             if saved_alignment != expected_alignment:
                 raise HTTPException(409, "This pipeline has already published a different concept-alignment definition")
     table = "document_records"
-    with sqlite3.connect(database) as connection:
-        connection.execute(f'CREATE TABLE IF NOT EXISTS "{table}" (id INTEGER PRIMARY KEY, document_name TEXT, chunk_index INTEGER, source_excerpt TEXT, linked_target_key, alignment_status TEXT, {", ".join(chr(34) + name + chr(34) + " TEXT" for name in fields)})')
-        for item in approved:
-            values = [item.get("document_name"), item.get("chunk_index"), item.get("source_excerpt"), item.get("linked_target_key"), item.get("alignment_status"), *(None if item.get(field) is None else json.dumps(item.get(field), ensure_ascii=False) if isinstance(item.get(field), (dict, list)) else str(item.get(field)) for field in fields)]
-            columns = ["document_name", "chunk_index", "source_excerpt", "linked_target_key", "alignment_status", *fields]
-            connection.execute(f'INSERT INTO "{table}" ({", ".join(chr(34) + name + chr(34) for name in columns)}) VALUES ({", ".join("?" for _ in values)})', values)
+    columns = ["document_name", "chunk_index", "source_excerpt", "linked_target_key", "alignment_status", *fields]
+    rows = [
+        [item.get("document_name"), item.get("chunk_index"), item.get("source_excerpt"), item.get("linked_target_key"), item.get("alignment_status"), *(None if item.get(field) is None else json.dumps(item.get(field), ensure_ascii=False) if isinstance(item.get(field), (dict, list)) else str(item.get(field)) for field in fields)]
+        for item in approved
+    ]
+    store = managed_table_store(state.database.url)
+    if store is not None:
+        # PostgreSQL platform: the records table lives in the platform database.
+        schema = document_pipeline_schema(project_id, pipeline_id)
+        store.create_table(
+            schema=schema, project_id=project_id, kind="document_pipeline", owner_id=pipeline_id, table=table,
+            columns=[("id", "INTEGER"), ("document_name", "TEXT"), ("chunk_index", "INTEGER"), ("source_excerpt", "TEXT"),
+                     ("linked_target_key", "TEXT"), ("alignment_status", "TEXT"), *((name, "TEXT") for name in fields)],
+            primary_key="id", identity_column="id", rows=rows, if_not_exists=True,
+        )
+        source_config = {"managed_schema": schema, "managed_table": table}
+    else:
+        database = DATA_DIR / "document_pipelines" / project_id / f"{pipeline_id}.sqlite3"
+        database.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(database) as connection:
+            connection.execute(f'CREATE TABLE IF NOT EXISTS "{table}" (id INTEGER PRIMARY KEY, document_name TEXT, chunk_index INTEGER, source_excerpt TEXT, linked_target_key, alignment_status TEXT, {", ".join(chr(34) + name + chr(34) + " TEXT" for name in fields)})')
+            connection.executemany(f'INSERT INTO "{table}" ({", ".join(chr(34) + name + chr(34) for name in columns)}) VALUES ({", ".join("?" for _ in columns)})', rows)
+        source_config = {"path": str(database)}
     source_name = f"文件抽取：{pipeline['name']}"
-    state.save_source({"id": generated_id, "project_id": project_id, "name": source_name, "source_type": "sqlite", "config": {"path": str(database)}})
+    state.save_source({"id": generated_id, "project_id": project_id, "name": source_name, "source_type": "sqlite", "config": source_config})
     properties = {field: {"column": field, "searchable": True} for field in fields}
     properties.update({"document_name": {"column": "document_name", "searchable": True}, "source_excerpt": {"column": "source_excerpt", "searchable": True}, "chunk_index": {"column": "chunk_index"}, "alignment_status": {"column": "alignment_status"}, "linked_target_key": {"column": "linked_target_key"}})
     relations = {}

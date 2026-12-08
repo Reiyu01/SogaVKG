@@ -8,7 +8,7 @@ from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from app.core.database import IntegrityError, PlatformDatabase, Row
+from app.core.database import IntegrityError, PlatformDatabase, Row, set_active_platform_url
 from app.core.migrations import upgrade_platform_schema
 from app.semantic.model_revision import model_fingerprint
 
@@ -35,6 +35,7 @@ class PlatformStateRepository:
         self.path = path
         self.database = PlatformDatabase(path)
         self._initialize()
+        set_active_platform_url(self.database.url)
 
     def _connection(self):
         return self.database.connect()
@@ -638,7 +639,7 @@ class PlatformStateRepository:
             )
 
             for table in connection.tables_with_column("project_id"):
-                if table in {"projects", "reusable_resources", "notification_reads", "api_key_rate_limits"}:
+                if table in {"projects", "reusable_resources", "notification_reads", "api_key_rate_limits", "managed_table_schemas"}:
                     continue
                 connection.execute(f'DELETE FROM "{table}" WHERE project_id=?', (project_id,))
             connection.execute("DELETE FROM projects WHERE id=?", (project_id,))

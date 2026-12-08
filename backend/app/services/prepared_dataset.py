@@ -1,4 +1,4 @@
-"""Materialize a confirmed import as a project-owned SQLite source."""
+"""Materialize a confirmed import as a project-owned table (SQLite file or PostgreSQL schema)."""
 
 from __future__ import annotations
 
@@ -96,7 +96,9 @@ def create_prepared_dataset(
     identity_columns: list[str] | None = None,
     source_columns: list[str] | None = None,
     generated_key: str = "platform_id",
+    store: Any = None,
 ) -> dict[str, Any]:
+    """Write the dataset as one table: a SQLite file, or a PostgreSQL schema when ``store`` is given."""
     if key_strategy not in {"source", "composite", "snapshot"}:
         raise ValueError("Unsupported primary-key strategy")
     identity_columns = identity_columns or []
@@ -121,16 +123,31 @@ def create_prepared_dataset(
 
     directory = upload_directory(root, project_id, dataset_id).parent / "prepared_datasets" / dataset_id
     directory.mkdir(parents=True, exist_ok=False)
-    db_path = directory / "dataset.sqlite"
-    with sqlite3.connect(db_path) as connection:
-        definitions = [f"{quote_identifier(generated_key)} TEXT PRIMARY KEY"]
-        definitions.extend(f"{quote_identifier(column)} {_field_type([row.get(column) for row in transformed])}" for column in columns)
-        connection.execute(f"CREATE TABLE {quote_identifier(table)} ({', '.join(definitions)})")
-        insert_columns = [generated_key, *columns]
-        placeholders = ", ".join("?" for _ in insert_columns)
-        sql = f"INSERT INTO {quote_identifier(table)} ({', '.join(quote_identifier(column) for column in insert_columns)}) VALUES ({placeholders})"
-        for platform_id, row in zip(ids, transformed):
-            connection.execute(sql, [platform_id, *[_sqlite_value(row.get(column)) for column in columns]])
+    storage: dict[str, Any]
+    column_types = [(column, _field_type([row.get(column) for row in transformed])) for column in columns]
+    values = ([platform_id, *[_sqlite_value(row.get(column)) for column in columns]] for platform_id, row in zip(ids, transformed))
+    if store is not None:
+        from app.services.managed_tables import prepared_dataset_schema
+        schema = prepared_dataset_schema(dataset_id)
+        try:
+            store.create_table(schema=schema, project_id=project_id, kind="prepared_dataset", owner_id=dataset_id,
+                               table=table, columns=[(generated_key, "TEXT"), *column_types],
+                               primary_key=generated_key, rows=values)
+        except Exception:
+            directory.rmdir()
+            raise
+        storage = {"storage": "postgresql", "schema": schema}
+    else:
+        db_path = directory / "dataset.sqlite"
+        with sqlite3.connect(db_path) as connection:
+            definitions = [f"{quote_identifier(generated_key)} TEXT PRIMARY KEY"]
+            definitions.extend(f"{quote_identifier(column)} {kind}" for column, kind in column_types)
+            connection.execute(f"CREATE TABLE {quote_identifier(table)} ({', '.join(definitions)})")
+            insert_columns = [generated_key, *columns]
+            placeholders = ", ".join("?" for _ in insert_columns)
+            sql = f"INSERT INTO {quote_identifier(table)} ({', '.join(quote_identifier(column) for column in insert_columns)}) VALUES ({placeholders})"
+            connection.executemany(sql, values)
+        storage = {"storage": "sqlite", "database": db_path.name}
 
     mode = "manual_sync" if key_strategy in {"source", "composite"} else "snapshot"
     metadata = {
@@ -139,7 +156,7 @@ def create_prepared_dataset(
         "primary_key": generated_key, "key_strategy": key_strategy,
         "identity_columns": identity_columns, "transformations": transformations,
         "sync_policy": mode, "created_at": datetime.now(timezone.utc).isoformat(),
-        "database": db_path.name, "platform_id_samples": ids[:5],
+        **storage, "platform_id_samples": ids[:5],
     }
     (directory / "metadata.json").write_text(json.dumps(metadata, ensure_ascii=False, default=str), encoding="utf-8")
     return metadata

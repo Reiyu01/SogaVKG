@@ -64,6 +64,7 @@ from app.services.data_preflight import (
 )
 from app.services.uploaded_table_adapter import UploadedTableAdapter, upload_directory
 from app.services.upload_header_repair import repair_upload_headers
+from app.services.managed_tables import managed_table_store, prepared_dataset_schema
 from app.services.prepared_dataset import create_prepared_dataset, prepared_dataset_directory
 from app.services.source_diagnostics import inspect_source_schema, source_error_http_exception
 from app.api.auth import authenticate_project_api_key, current_user
@@ -422,6 +423,14 @@ def remove_project_entities(project_id: str, entities: set[str]) -> int:
     return len(entities)
 
 
+def remove_prepared_dataset_storage(project_id: str, dataset_id: str) -> None:
+    """Delete a prepared dataset's files and, on PostgreSQL, its schema."""
+    import shutil
+    shutil.rmtree(prepared_dataset_directory(PROJECT_IMPORT_ROOT, project_id, dataset_id), ignore_errors=True)
+    if (store := managed_table_store()) is not None:
+        store.drop_schema(prepared_dataset_schema(dataset_id))
+
+
 def resolve_sqlite_path(
     requested_path: str | None,
 ) -> Path:
@@ -631,6 +640,10 @@ def delete_project(project_id: str, request: Request):
         raise
     for _, quarantine in staged:
         shutil.rmtree(quarantine, ignore_errors=True)
+    # Tables the platform wrote into PostgreSQL (prepared datasets, published
+    # document records) are dropped only after the project rows are gone.
+    if (store := managed_table_store()) is not None:
+        store.drop_project(project_id)
     return {"status": "deleted", "project_id": project_id}
 
 
@@ -948,7 +961,10 @@ def save_source(request: SourceProfileRequest):
         raise HTTPException(status_code=400, detail="Create a new source profile to change its source type")
     secret_value = None
     secret_type = None
-    if request.source_type == "sqlite":
+    if request.source_type == "sqlite" and existing and existing["config"].get("managed_schema"):
+        # A platform-written table in PostgreSQL has no file path to edit.
+        config = {key: value for key, value in existing["config"].items() if key in {"managed_schema", "managed_table"}}
+    elif request.source_type == "sqlite":
         config = {"path": str(resolve_sqlite_path(request.config.get("path")))}
     elif request.source_type == "postgresql":
         required = {"host", "database", "username"}
@@ -2313,7 +2329,8 @@ def _create_prepared_source(project_id: str, table: str, adapter, entity: str, k
     dataset = create_prepared_dataset(PROJECT_IMPORT_ROOT, project_id, dataset_id,
         entity=entity, table=table, rows=rows, source=origin, transformations=rules,
         key_strategy=strategy, identity_columns=identity_columns,
-        source_columns=automatic_snapshot_columns, generated_key=generated_key)
+        source_columns=automatic_snapshot_columns, generated_key=generated_key,
+        store=managed_table_store())
     source_id = str(uuid.uuid4())
     try:
         source = state_repository.save_source({
@@ -2324,7 +2341,7 @@ def _create_prepared_source(project_id: str, table: str, adapter, entity: str, k
         })
     except Exception:
         import shutil
-        shutil.rmtree(prepared_dataset_directory(PROJECT_IMPORT_ROOT, project_id, dataset_id), ignore_errors=True)
+        remove_prepared_dataset_storage(project_id, dataset_id)
         raise
     return {"source": source, "dataset": dataset}
 
@@ -2457,7 +2474,7 @@ def delete_project_import(project_id: str, upload_id: str):
         source = state_repository.get_source(source_id)
         if source and source.get("source_type") == "prepared_dataset":
             import shutil
-            shutil.rmtree(prepared_dataset_directory(PROJECT_IMPORT_ROOT, project_id, source["config"]["dataset_id"]), ignore_errors=True)
+            remove_prepared_dataset_storage(project_id, source["config"]["dataset_id"])
             state_repository.delete_source(source_id)
         elif source and source.get("source_type") == "uploaded_file":
             state_repository.delete_source(source_id)
@@ -2564,7 +2581,7 @@ def delete_source(source_id: str):
         removed_entities = remove_project_entities(project_id, bound)
     if source.get("source_type") == "prepared_dataset" and project_id:
         import shutil
-        shutil.rmtree(prepared_dataset_directory(PROJECT_IMPORT_ROOT, project_id, source["config"]["dataset_id"]), ignore_errors=True)
+        remove_prepared_dataset_storage(project_id, source["config"]["dataset_id"])
     if not state_repository.delete_source(source_id):
         raise HTTPException(status_code=404, detail="Source profile not found")
     forget_source_password(source_id)

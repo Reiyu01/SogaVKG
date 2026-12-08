@@ -84,6 +84,21 @@ def redact_url(url: str) -> str:
 
 _engine_lock = Lock()
 _engines: dict[str, Engine] = {}
+_active_platform_url: str | None = None
+
+
+def set_active_platform_url(url: str) -> None:
+    """Remember the platform database opened by this process.
+
+    Platform-managed data tables (see ``app.services.managed_tables``) live in
+    the same PostgreSQL database; source adapters find it through here.
+    """
+    global _active_platform_url
+    _active_platform_url = url
+
+
+def active_platform_url() -> str | None:
+    return _active_platform_url
 
 
 def get_engine(url: str) -> Engine:
@@ -191,9 +206,23 @@ def to_postgres_sql(sql: str) -> str:
     return "".join(out)
 
 
+def _pg_param(value: Any) -> Any:
+    # SQLite compares values by column affinity: an integer parameter matches a
+    # TEXT column holding the same digits, and a flag written as True lands in
+    # an INTEGER column as 1. PostgreSQL refuses ``text = bigint`` and has no
+    # implicit boolean -> integer cast. Numbers are therefore sent as untyped
+    # literals so the server reads them as the type of the column they meet.
+    if isinstance(value, bool):
+        return str(int(value))
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return repr(value)
+    return value
+
+
 def _pg_params(params: Sequence[Any] | None) -> list[Any]:
-    # PostgreSQL has no implicit boolean -> integer cast; the schema stores flags as 0/1.
-    return [int(value) if isinstance(value, bool) else value for value in (params or ())]
+    return [_pg_param(value) for value in (params or ())]
 
 
 class PlatformConnection:
