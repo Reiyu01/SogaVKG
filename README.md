@@ -22,8 +22,8 @@ flowchart LR
     Source["SQLite／PostgreSQL／Google／HTTP JSON"]
     Files[("專案 Mapping YAML")]
     Imports[("原始上傳、列快取與整理資料集")]
-    State[("平台狀態 SQLite")]
-    DocsDB[("文件結果 SQLite")]
+    State[("平台資料庫 PostgreSQL／SQLite")]
+    DocsDB[("文件結果（平台資料庫或 SQLite 檔）")]
     Model["OpenAI 相容模型／Embedding"]
     Actions["Google／Webhook"]
 
@@ -43,9 +43,9 @@ flowchart LR
 
 | 資料流程 | 現行行為 |
 | --- | --- |
-| 表格導入與建置 | 選取來源或上傳 CSV、TSV、XLSX，檢查欄位、識別鍵與關係候選。可建立 SQLite 整理資料集再做 Mapping。Builder 驗證後寫 Mapping 版本與建置紀錄。外部 Auto-build 共用預檢及驗證，另行協調提交。[Builder](./backend/app/api/README.md)／[預檢與整理服務](./backend/app/services/README.md) |
+| 表格導入與建置 | 選取來源或上傳 CSV、TSV、XLSX，檢查欄位、識別鍵與關係候選。可建立整理資料集（PostgreSQL 模式存平台資料庫，否則為 SQLite 檔）再做 Mapping。Builder 驗證後寫 Mapping 版本與建置紀錄。外部 Auto-build 共用預檢及驗證，另行協調提交。[Builder](./backend/app/api/README.md)／[預檢與整理服務](./backend/app/services/README.md) |
 | 圖譜與查詢 | 概念圖整合 Mapping、來源與對齊。資料節點由 adapter 即時投影，AI 以模型工具讀取 Mapping 指定資料，前端可透過 SSE 接收進度。圖譜編輯經獨立端點寫回合格的非鍵欄位。[查詢路由](./backend/app/api/query.py)／[圖譜服務](./backend/app/services/graph_projection.py) |
-| 文件導入 | 文件片段交給模型抽取，人工審閱後把核准列寫入獨立 SQLite，登錄來源及 Mapping。[文件流程](./backend/app/api/pipelines.py) |
+| 文件導入 | 文件片段交給模型抽取，人工審閱後把核准列寫入獨立資料表（PostgreSQL schema 或 SQLite 檔），登錄來源及 Mapping。[文件流程](./backend/app/api/pipelines.py) |
 | 自動化 | 手動、入口 Webhook、排程及資料異動共用執行器。獨立 worker 輪詢排程及資料變更，流程可等待核准或產生平台通知、Google 操作及 Webhook 呼叫。[流程路由](./backend/app/api/automation_flows.py)／[執行器](./backend/app/services/automation_executor.py)／[Worker](./backend/app/workers/README.md) |
 | 資源與協作 | 平台保存帳號、專案角色與團隊分享。個人工作區可暫存並預檢資料，將來源或模型整理為可重用資源，再套用至有編輯權的目標專案。[團隊分享](./backend/app/api/teams.py)／[資源庫](./backend/app/api/resource_library.py) |
 
@@ -53,10 +53,10 @@ flowchart LR
 
 | 位置 | 內容 |
 | --- | --- |
-| `PLATFORM_STATE_DB_PATH`，預設 `backend/data/platform_state.db` | 平台 SQLite 保存帳號、權限、來源設定、加密憑證、Mapping 版本、建置／查詢稽核、索引、文件和自動化工作狀態。[平台狀態規格](./backend/app/repositories/README.md) |
-| `SOGAVKG_PROJECT_MAPPING_DIR`，預設 `semantic/projects` | 每專案 `{project_id}/mappings/` 保存活躍模型的 YAML，Builder、Query 與多個流程共用。發布版本另外保存於平台 SQLite。[設定](./backend/app/core/config.py)／[查詢載入](./backend/app/api/query.py#L51) |
-| `SOGAVKG_PROJECT_IMPORT_DIR`，預設 `backend/data/project_imports` | 專案上傳、個人工作區與資源庫的檔案區，含原檔、metadata、列快取和整理後 SQLite。[設定](./backend/app/core/config.py)／[資源庫](./backend/app/api/resource_library.py#L26)／[列快取](./backend/app/services/upload_snapshot.py) |
-| `SOGAVKG_DATA_DIR`，預設 `backend/data` | 文件流程結果在 `document_pipelines/{project_id}/{pipeline_id}.sqlite3`，由流程發布並登錄為專案來源。[文件發布](./backend/app/api/pipelines.py#L337) |
+| `SOGAVKG_DATABASE_URL`；未設定時為 `PLATFORM_STATE_DB_PATH`，預設 `backend/data/platform_state.db` | 平台資料庫（PostgreSQL 或 SQLite）保存帳號、權限、來源設定、加密憑證、Mapping 版本、建置／查詢稽核、索引、文件和自動化工作狀態。結構由 Alembic 管理。[平台狀態規格](./backend/app/repositories/README.md)／[連線層](./backend/app/core/database.py) |
+| `SOGAVKG_PROJECT_MAPPING_DIR`，預設 `semantic/projects` | 每專案 `{project_id}/mappings/` 保存活躍模型的 YAML，Builder、Query 與多個流程共用。發布版本另外保存於平台資料庫。[設定](./backend/app/core/config.py)／[查詢載入](./backend/app/api/query.py#L51) |
+| `SOGAVKG_PROJECT_IMPORT_DIR`，預設 `backend/data/project_imports` | 專案上傳、個人工作區與資源庫的檔案區，含原檔、metadata、列快取，以及 SQLite 模式下的整理資料集。[設定](./backend/app/core/config.py)／[資源庫](./backend/app/api/resource_library.py#L26)／[列快取](./backend/app/services/upload_snapshot.py) |
+| `SOGAVKG_DATA_DIR`，預設 `backend/data` | SQLite 模式下，文件流程結果在 `document_pipelines/{project_id}/{pipeline_id}.sqlite3`，由流程發布並登錄為專案來源；PostgreSQL 模式改存 `doc_…` schema。[文件發布](./backend/app/api/pipelines.py#L337) |
 | Adapter 指向的位置 | 平台記錄來源設定，各 adapter 連到原始來源、上傳或整理資料。SQLite 和 PostgreSQL adapter 可寫回部分已 Mapping 欄位。[來源規格](./backend/app/adapters/README.md) |
 
 ## Subdirectories & System Boundaries
@@ -76,11 +76,11 @@ flowchart LR
 
 - 專案是來源、Mapping、圖譜與工作流的存取範圍。瀏覽器路由依專案角色控制，外部整合另核對 API Key 的專案、scope 和持有人的即時權限。[backend/app/api/auth.py:auth_scope_middleware] [backend/app/api/auth.py:authenticate_project_api_key]
 - Mapping 指定來源、表、鍵、屬性及關係。投影使用被啟用的來源，依來源 adapter 讀取節點及關係。[backend/app/adapters/source_adapter.py:SourceAdapter] [backend/app/services/source_resolution.py:resolve_entity_source_adapters] [backend/app/services/graph_projection.py:GraphProjectionService]
-- Builder 發布保留 Mapping 版本與建置紀錄。模型 YAML、平台 SQLite、上傳檔案、文件結果和外部來源有各自的提交邊界。[backend/app/api/builder.py:_publish_build] [backend/app/api/builder.py:_finish_published_build] [backend/app/api/pipelines.py:publish_run]
+- Builder 發布保留 Mapping 版本與建置紀錄。模型 YAML、平台資料庫、上傳檔案、文件結果和外部來源有各自的提交邊界。[backend/app/api/builder.py:_publish_build] [backend/app/api/builder.py:_finish_published_build] [backend/app/api/pipelines.py:publish_run]
 
 ## Global Side Effects
 
-- API 和 worker 讀寫平台 SQLite。Builder、文件流程及資源套用也會變更 Mapping YAML 或專案管理的檔案。[backend/app/workers/automation_worker.py:main] [backend/app/api/builder.py:_publish_build] [backend/app/api/pipelines.py:publish_run] [backend/app/api/resource_library.py:apply_resource]
+- API 和 worker 讀寫平台資料庫。Builder、文件流程及資源套用也會變更 Mapping YAML 或專案管理的檔案。[backend/app/workers/automation_worker.py:main] [backend/app/api/builder.py:_publish_build] [backend/app/api/pipelines.py:publish_run] [backend/app/api/resource_library.py:apply_resource]
 - AI 與 embedding 依設定呼叫外部模型。預檢的 `include_samples` 控制是否送樣本，AI 工具取得 Mapping 約束的資料，文件流程會送出供抽取的文件片段。[backend/app/services/data_preflight.py:propose_import_batch_plans] [backend/app/services/nl_query_graph.py:NLQueryGraph._make_agent] [backend/app/api/pipelines.py:_run_extract]
 - 圖譜編輯可寫回合格的來源。團隊邀請及自動化可寄信、送出 Webhook 或呼叫 Google 服務。[backend/app/api/query.py:update_projection_record] [backend/app/api/teams.py:_send_invitations] [backend/app/services/automation_executor.py:execute_flow]
 
@@ -207,14 +207,51 @@ VITE_API_BASE_URL=http://127.0.0.1:8000
 
 正式環境請使用 HTTPS，設定 `SOGAVKG_COOKIE_SECURE=true`，並將 `CORS_ALLOW_ORIGINS` 設為實際前端網址。不要把 `.env`、模型 API Key 或資料庫密碼放進 Git 或前端。
 
+#### 平台資料庫：SQLite 或 PostgreSQL
+
+未設定 `SOGAVKG_DATABASE_URL` 時，平台資料存在 `PLATFORM_STATE_DB_PATH` 的 SQLite 檔，適合開發與單機試用。正式環境建議改用 PostgreSQL：
+
+```bash
+# 範例：用 docker 啟動 PostgreSQL（請先改密碼）
+docker compose -f docker-compose.postgres.yml up -d
+# backend/.env
+SOGAVKG_DATABASE_URL=postgresql+psycopg://sogavkg:<密碼>@localhost:5432/sogavkg
+```
+
+- API 與自動化 worker 啟動時會自動執行資料表結構升級（Alembic，`backend/migrations/`），也可在 `backend/` 手動執行 `alembic upgrade head`。
+- 自建資料庫時建議 `ENCODING 'UTF8' LC_COLLATE 'C'`，排序才會和 SQLite 一致。資料庫帳號需要在該資料庫建立 schema 的權限。
+- PostgreSQL 模式下，整理資料集與文件流程發布的資料表也存在同一個資料庫，每個資料集一個 schema（`pd_…`、`doc_…`），不再產生 `dataset.sqlite`／`.sqlite3` 檔。上傳原檔與上傳列快取仍是檔案。
+- 使用者自己提供的 SQLite 資料來源不受影響，仍以檔案路徑讀取。
+- 連線池大小可用 `SOGAVKG_DATABASE_POOL_SIZE`（預設 5）與 `SOGAVKG_DATABASE_MAX_OVERFLOW`（預設 10）調整。
+
+#### 從既有 SQLite 搬到 PostgreSQL
+
+1. 停止 API 與 `automation_worker`，備份 `SOGAVKG_DATA_DIR` 與 `SOGAVKG_PROJECT_IMPORT_DIR`。
+2. 建立空的 PostgreSQL 資料庫，先只做檢查：
+
+   ```bash
+   cd backend
+   python scripts/migrate_platform_state_to_postgres.py --target "$SOGAVKG_DATABASE_URL" --check
+   ```
+
+   檢查會列出 PostgreSQL 會拒收的資料（主鍵空值、整數欄位存了文字、NUL 字元、只差大小寫的重複 email），有問題時不寫入任何資料。
+3. 拿掉 `--check` 正式搬移。腳本會以 SQLite backup API 取快照、在一個交易內複製 38 張平台資料表、逐表比對列數與雜湊，再把整理資料集與文件流程的 SQLite 檔搬進各自的 schema。
+4. 在 `backend/.env` 設定 `SOGAVKG_DATABASE_URL` 並啟動 API 與 worker，確認登入、專案列表、圖譜查詢與 API Key 正常後再開放使用者。
+5. `SOGAVKG_TOKEN_ENCRYPTION_KEY` 必須沿用原值，否則已加密的來源憑證與 Google refresh token 會失效。
+
+原 SQLite 檔與資料集檔案都不會被修改或刪除。開放使用者之前若要退回，移除 `SOGAVKG_DATABASE_URL` 重啟即可；切換後新寫入的資料不會回寫到 SQLite。若部分資料集搬移失敗，修正後可用 `--data-only` 重跑，已搬過的會略過。
+
+#### 備份與搬機
+
 請把以下資料放在持久化磁碟／Docker Volume，而不是容器可丟棄的檔案系統：
 
-- `SOGAVKG_DATA_DIR`：平台狀態 SQLite 與文件流程發布資料庫。
+- 平台資料庫：PostgreSQL 請以 `pg_dump -Fc` 排程備份；SQLite 為 `SOGAVKG_DATA_DIR` 下的 `platform_state.db`（或 `PLATFORM_STATE_DB_PATH`）。
+- `SOGAVKG_DATA_DIR`：SQLite 模式下的文件流程發布資料庫。
 - `SOGAVKG_PROJECT_MAPPING_DIR`：各專案 Mapping YAML。
-- `SOGAVKG_PROJECT_IMPORT_DIR`：專案匯入原檔、整理資料集與資源庫檔案，預設位於資料目錄下。
+- `SOGAVKG_PROJECT_IMPORT_DIR`：專案匯入原檔、資料集 metadata、資源庫檔案，以及 SQLite 模式下的整理資料集。
 - 原始 SQLite 檔案（如果來源不是外部 PostgreSQL／Google Sheets）。
 
-如果另設 `PLATFORM_STATE_DB_PATH`，也要納入該資料庫。搬機時需同時停寫並備份以上目錄，以及 `backend/.env` 中需要的非程式設定。在新機掛載到相同路徑，或更新來源設定中的 SQLite 路徑。PostgreSQL／Google Sheets 憑證參照的環境變數也要在新機重新設定。搬移前後應確認專案數、Mapping、文件流程紀錄與圖譜查詢都正常，再切換使用者流量。SQLite 可使用 backup API 或在停機後複製。
+搬機時需同時停寫並備份以上資料，以及 `backend/.env` 中需要的非程式設定。在新機掛載到相同路徑，或更新來源設定中的 SQLite 路徑。PostgreSQL／Google Sheets 憑證參照的環境變數也要在新機重新設定。搬移前後應確認專案數、Mapping、文件流程紀錄與圖譜查詢都正常，再切換使用者流量。SQLite 可使用 backup API 或在停機後複製；PostgreSQL 以 `pg_dump`／`pg_restore` 搬移。
 
 ### 1. 建立專案
 

@@ -2,7 +2,7 @@
 
 ## 概覽
 
-`PlatformStateRepository` 將平台中繼資料儲存在專用 SQLite 檔案。資料來源 Adapter 負責讀取專案來源資料。 [platform_state.py:PlatformStateRepository] [../core/config.py:PLATFORM_STATE_DB_PATH] [../adapters/source_adapter.py:SourceAdapter]
+`PlatformStateRepository` 將平台中繼資料儲存在平台資料庫：`SOGAVKG_DATABASE_URL` 指定的 PostgreSQL，未設定時為專用 SQLite 檔案。建構時接受檔案路徑或資料庫 URL，並先執行 Alembic 升級（`backend/migrations/`）。資料來源 Adapter 負責讀取專案來源資料。 [platform_state.py:PlatformStateRepository] [../core/config.py:PLATFORM_STATE_DATABASE_URL] [../core/database.py:PlatformDatabase] [../adapters/source_adapter.py:SourceAdapter]
 
 ## 介面
 
@@ -20,7 +20,7 @@
 - 專案權限從擁有者、直接成員與所屬團隊共享取得，取最高角色。舊 `member` 依 `editor` 處理。有效工作階段須歸屬於啟用中的帳號並在期限內。 [platform_state.py:PlatformStateRepository.project_role] [platform_state.py:PlatformStateRepository.get_session_user]
 - 平台憑證方法接收上游提供的雜湊或密文。專案來源憑證讀取須符合來源、專案和憑證類型，個人來源憑證讀取須符合來源及擁有者。 [platform_state.py:PlatformStateRepository.create_api_key] [platform_state.py:PlatformStateRepository.get_source_credential] [platform_state.py:PlatformStateRepository.get_user_source_credential] [platform_state.py:PlatformStateRepository.save_google_connection]
 - Mapping 版本在同專案內遞增。第 1 版及每隔 32 版保存完整定義，其餘保存差異及必要的次序，讀取時由最近的完整版本還原。發布支援 `expected_version` 並可同一交易寫入成功的 auto-build 回應。 [platform_state.py:MAPPING_CHECKPOINT_INTERVAL] [platform_state.py:PlatformStateRepository._mapping_version_payload] [platform_state.py:PlatformStateRepository._restore_mappings] [platform_state.py:PlatformStateRepository.create_mapping_version]
-- 領取到期流程及推進 `next_run_at` 於同一 SQLite 寫入交易完成。快照以 `project_id`、`flow_id`、`node_id` 為範圍，首次只建立基準。通知的個人已讀狀態以通知與使用者為索引。 [platform_state.py:PlatformStateRepository.claim_due_automation_flows] [platform_state.py:PlatformStateRepository.replace_automation_snapshot] [platform_state.py:PlatformStateRepository.mark_notification_read]
+- 領取到期流程及推進 `next_run_at` 於同一寫入交易完成（SQLite 為 `BEGIN IMMEDIATE`，PostgreSQL 為交易範圍的 advisory lock）。快照以 `project_id`、`flow_id`、`node_id` 為範圍，首次只建立基準。通知的個人已讀狀態以通知與使用者為索引。 [platform_state.py:PlatformStateRepository.claim_due_automation_flows] [platform_state.py:PlatformStateRepository.replace_automation_snapshot] [platform_state.py:PlatformStateRepository.mark_notification_read]
 
 ## 副作用
 

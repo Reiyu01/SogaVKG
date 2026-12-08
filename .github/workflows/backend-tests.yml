@@ -1,0 +1,58 @@
+name: Backend tests
+
+on:
+  pull_request:
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-tests.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    name: pytest (${{ matrix.database }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [sqlite, postgresql]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: sogavkg
+          POSTGRES_PASSWORD: sogavkg
+          POSTGRES_DB: sogavkg_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sogavkg"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.lock.txt
+      - run: pip install --require-hashes -r requirements.lock.txt
+      - run: pip install pytest httpx
+      - name: Run tests
+        env:
+          SOGAVKG_TEST_DATABASE_URL: ${{ matrix.database == 'postgresql' && 'postgresql+psycopg://sogavkg:sogavkg@localhost:5432/sogavkg_test' || '' }}
+        run: python -m pytest -q

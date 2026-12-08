@@ -15,7 +15,8 @@
 | `data_preflight.py` | `profile_table` 產生欄位、樣本和鍵的描述。關係候選由 `relation_candidates`、`relation_candidates_for_batch` 及 `select_relation_tables` 建立。匯入規劃支援基本 Mapping、模型建議、候選驗證和樣本轉換預覽。[data_preflight.py:profile_table] [data_preflight.py:relation_candidates_for_batch] [data_preflight.py:basic_import_mapping] [data_preflight.py:propose_import_batch_plans] [data_preflight.py:verify_automatic_relations] [data_preflight.py:preview_transformations] |
 | `uploaded_table_adapter.py` | `UploadedTableAdapter.from_upload` 以檔案目錄建構 adapter。介面包含 schema、欄位、分頁、過濾、取值、主鍵重複檢查、計數與群組，`upload_directory` 解析專案或使用者與上傳 ID。[uploaded_table_adapter.py:UploadedTableAdapter] [uploaded_table_adapter.py:upload_directory] |
 | `upload_snapshot.py` | `UploadSnapshot.open` 開啟或建置檔案列快取，`UploadSnapshot.read` 依工作表與列位置取得切片。[upload_snapshot.py:UploadSnapshot.open] [upload_snapshot.py:UploadSnapshot.read] |
-| `prepared_dataset.py` | `create_prepared_dataset` 執行轉換、驗證來源／複合識別鍵或生成快照鍵，產生 SQLite 和來源可用的欄位資訊。[prepared_dataset.py:create_prepared_dataset] [prepared_dataset.py:validate_identity] |
+| `managed_tables.py` | `ManagedTableStore` 在 PostgreSQL 模式下為整理資料集（`pd_…`）與文件流程發布（`doc_…`）各建一個 schema，`managed_table_schemas` 記錄所屬專案供刪除；`ManagedTableAdapter` 以同一份 SQLite 來源契約讀寫該 schema。[managed_tables.py:ManagedTableStore] [managed_tables.py:ManagedTableAdapter] |
+| `prepared_dataset.py` | `create_prepared_dataset` 執行轉換、驗證來源／複合識別鍵或生成快照鍵，寫成 SQLite 檔，或在 PostgreSQL 模式寫入專屬 schema，並產生來源可用的欄位資訊。[prepared_dataset.py:create_prepared_dataset] [prepared_dataset.py:validate_identity] |
 | `mapping_service.py` | `MappingService` 提供單一 Mapping 的列舉、讀取、寫入、刪除及批次替換。另有可重入的跨程序檔案寫鎖、目錄 manifest 及 catalog。[mapping_service.py:MappingService] [mapping_service.py:mapping_write_lock] [mapping_service.py:mapping_manifest] [mapping_service.py:mapping_catalog] |
 | `mapping_template_catalog.py` | `list_mapping_templates` 載入內附 `backend/data/mapping_templates/*.yaml`，每筆 ID 須匹配檔名。[mapping_template_catalog.py:TEMPLATE_DIR] [mapping_template_catalog.py:list_mapping_templates] |
 | `mapping_relations.py` | `mapping_relations` 從 Mapping 萃取可供查詢用的關係。另提供舊規則轉換及判斷哪些規則已寫入 Mapping。[mapping_relations.py:mapping_relations] [mapping_relations.py:migrate_legacy_relations] [mapping_relations.py:represented_legacy_relation_ids] |
@@ -47,7 +48,7 @@
 
 ## Side Effects
 
-- 原始上傳可衍生列快取 SQLite；整理資料集另寫出可登錄為資料來源的 SQLite。Mapping 寫入及刪除修改專案 YAML 和檔案鎖。[upload_snapshot.py:UploadSnapshot.open] [prepared_dataset.py:create_prepared_dataset] [mapping_service.py:MappingService.save_mapping] [mapping_service.py:MappingService.replace_all]
+- 原始上傳可衍生列快取 SQLite；整理資料集另寫出可登錄為資料來源的 SQLite 檔或 PostgreSQL schema（`managed_tables.py`）。Mapping 寫入及刪除修改專案 YAML 和檔案鎖。[upload_snapshot.py:UploadSnapshot.open] [prepared_dataset.py:create_prepared_dataset] [mapping_service.py:MappingService.save_mapping] [mapping_service.py:MappingService.replace_all]
 - 來源與投影透過 adapter 讀取資料庫、Google 或 HTTP 來源；圖譜欄位編輯可寫回來源。預檢、AI 查詢及可選 embedding 呼叫外部模型，索引向 SQLite 保存向量、詞彙值和來源資訊。[source_resolution.py:resolve_entity_source_adapters] [graph_projection.py:GraphProjectionService.update_record] [data_preflight.py:propose_import_batch_plans] [nl_query_graph.py:NLQueryGraph._make_agent] [schema_navigation.py:SchemaNavigationService.refresh] [project_vocabulary.py:ProjectVocabularyService.refresh]
 - 自動化可讀資料、寫入核准與通知、送出 Webhook 或 Gmail、讀 Sheets 及建立 Calendar 事件。行為依節點設定；授權和更新權杖儲存在平台狀態。[automation_executor.py:execute_flow] [automation_google.py:complete_authorization] [automation_google.py:access_token] [notification_service.py:publish_notification]
 
