@@ -3,11 +3,11 @@
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.api.auth import current_user
-from app.core.config import PLATFORM_STATE_DB_PATH
+from app.core.config import PLATFORM_STATE_DATABASE_URL
 from app.repositories.platform_state import PlatformStateRepository
 
 router = APIRouter(prefix="/notifications", tags=["Notifications"])
-state = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
+state = PlatformStateRepository(PLATFORM_STATE_DATABASE_URL)
 
 
 def _context(request: Request):

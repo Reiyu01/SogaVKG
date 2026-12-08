@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.responses import RedirectResponse
 
-from app.core.config import PLATFORM_STATE_DB_PATH, PROJECT_MAPPING_ROOT
+from app.core.config import PLATFORM_STATE_DATABASE_URL, PROJECT_MAPPING_ROOT
 from app.repositories.platform_state import PlatformStateRepository
 from app.services.mapping_service import MappingService
 from app.services.automation_executor import execute_flow
@@ -19,7 +19,7 @@ from app.services import automation_google
 from app.api.auth import current_user
 
 router = APIRouter(prefix="/builder/projects/{project_id}/automation-flows", tags=["Automation Flows"])
-state = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
+state = PlatformStateRepository(PLATFORM_STATE_DATABASE_URL)
 google_callback_router = APIRouter(prefix="/integrations/google", tags=["Google Integrations"])
 webhook_router = APIRouter(prefix="/automation/webhooks", tags=["Automation Webhooks"])
 NODE_TYPES = {
@@ -437,7 +437,7 @@ def google_oauth_callback(request: Request, code: str | None = None, state: str 
             pending = automation_google.pending_authorization(state)
             if not pending or pending["user_id"] != user["id"]:
                 raise ValueError("OAuth state does not match the signed-in user")
-            if user["role"] != "admin" and not PlatformStateRepository(PLATFORM_STATE_DB_PATH).project_access(pending["project_id"], user["id"]):
+            if user["role"] != "admin" and not PlatformStateRepository(PLATFORM_STATE_DATABASE_URL).project_access(pending["project_id"], user["id"]):
                 raise ValueError("User no longer has access to the target project")
             completed = automation_google.complete_authorization(None, user["id"], code, state)
             params["project_id"] = completed["project_id"]

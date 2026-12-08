@@ -12,12 +12,12 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
-from app.core.config import PLATFORM_STATE_DB_PATH
+from app.core.config import PLATFORM_STATE_DATABASE_URL
 from app.repositories.platform_state import PlatformStateRepository
 from app.services.automation_executor import _public_rows, execute_flow
 
 logger = logging.getLogger(__name__)
-state = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
+state = PlatformStateRepository(PLATFORM_STATE_DATABASE_URL)
 running = True
 
 

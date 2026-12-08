@@ -21,11 +21,11 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_ope
 
 from app.api.query import get_mapper, get_projection_service
 from app.repositories.platform_state import PlatformStateRepository
-from app.core.config import PLATFORM_STATE_DB_PATH
+from app.core.config import PLATFORM_STATE_DATABASE_URL
 from app.services import automation_google
 from app.services.notification_service import publish_notification
 
-state = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
+state = PlatformStateRepository(PLATFORM_STATE_DATABASE_URL)
 MAX_FLOW_ROWS = 500
 MAX_SOURCE_READ = 5000
 MAX_EXTERNAL_ACTIONS = 20

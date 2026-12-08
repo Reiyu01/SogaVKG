@@ -5,10 +5,13 @@ import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
 from app.repositories.platform_state import PlatformStateRepository
 
 
 class PlatformStateRepositoryTests(unittest.TestCase):
+    @pytest.mark.sqlite_only
     def test_notification_reads_do_not_compete_for_the_write_lock(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "platform.db"
@@ -68,6 +71,7 @@ class PlatformStateRepositoryTests(unittest.TestCase):
             self.assertEqual(snapshot["entity_alignments"], [alignment])
             self.assertEqual([event["action"] for event in repository.list_entity_alignment_audit_events("project-1")], ["deleted", "created"])
 
+    @pytest.mark.sqlite_only
     def test_mapping_versions_restore_deltas_and_previous_checkpoints(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "platform.db"

@@ -127,8 +127,8 @@ def postgres_engine(host: str, port: int, database: str, username: str, password
     )
 
 
-def _table(engine: Engine, name: str) -> Table:
-    return Table(name, MetaData(), autoload_with=engine)
+def _table(engine: Engine, name: str, schema: str | None = None) -> Table:
+    return Table(name, MetaData(), schema=schema, autoload_with=engine)
 
 
 def _filter_expression(column: Any, operator: str, value: Any):
@@ -154,8 +154,9 @@ def query_rows(
     order_by: tuple[str, str] | None = None,
     limit: int = 100,
     offset: int = 0,
+    schema: str | None = None,
 ) -> list[dict[str, Any]]:
-    table = _table(engine, table_name)
+    table = _table(engine, table_name, schema)
     requested = set(columns) | {item["column"] for item in (filters or [])}
     if order_by:
         requested.add(order_by[0])
@@ -175,8 +176,9 @@ def query_rows(
         return [dict(row) for row in connection.execute(statement).mappings()]
 
 
-def count_rows(engine: Engine, table_name: str, *, primary_key: str, filters: list[dict[str, Any]] | None = None) -> int:
-    table = _table(engine, table_name)
+def count_rows(engine: Engine, table_name: str, *, primary_key: str, filters: list[dict[str, Any]] | None = None,
+               schema: str | None = None) -> int:
+    table = _table(engine, table_name, schema)
     requested = {primary_key} | {item["column"] for item in (filters or [])}
     if not requested <= set(table.c.keys()):
         raise ValueError("Invalid count table or Mapping column")
@@ -195,9 +197,10 @@ def group_value_counts(
     primary_key: str,
     group_column: str,
     filters: list[dict[str, Any]] | None = None,
+    schema: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return exact per-value counts using source-side SQL aggregation."""
-    table = _table(engine, table_name)
+    table = _table(engine, table_name, schema)
     requested = {primary_key, group_column} | {item["column"] for item in (filters or [])}
     if not requested <= set(table.c.keys()):
         raise ValueError("Invalid grouped count table or Mapping column")

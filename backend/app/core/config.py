@@ -19,6 +19,13 @@ PLATFORM_STATE_DB_PATH = Path(
     os.getenv("PLATFORM_STATE_DB_PATH", str(DATA_DIR / "platform_state.db"))
 ).expanduser()
 
+# Where platform metadata is actually stored: SOGAVKG_DATABASE_URL (for example
+# postgresql+psycopg://user:password@host:5432/sogavkg) or, when unset, the
+# SQLite file above.
+from app.core.database import platform_database_url  # noqa: E402
+
+PLATFORM_STATE_DATABASE_URL = platform_database_url(PLATFORM_STATE_DB_PATH)
+
 # uip/semantic/mappings/
 PROJECT_ROOT = BACKEND_ROOT.parent
 
