@@ -2,13 +2,14 @@
 
 import hashlib
 import json
-import sqlite3
 import uuid
 from collections.abc import Iterator
 from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from app.core.database import IntegrityError, PlatformDatabase, Row
+from app.core.migrations import upgrade_platform_schema
 from app.semantic.model_revision import model_fingerprint
 
 
@@ -29,15 +30,14 @@ def _json_dumps(value: Any) -> str:
 
 
 class PlatformStateRepository:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path | str):
+        """Open the platform database at ``path``: a SQLite file path or a database URL."""
         self.path = path
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.database = PlatformDatabase(path)
         self._initialize()
 
     def _connection(self):
-        connection = sqlite3.connect(self.path)
-        connection.row_factory = sqlite3.Row
-        return connection
+        return self.database.connect()
 
     @staticmethod
     def _sync_legacy_automation_notifications(connection, notification_id: str | None = None):
@@ -52,431 +52,21 @@ class PlatformStateRepository:
                    " ON CONFLICT DO NOTHING", params)
 
     def _initialize(self):
+        upgrade_platform_schema(self.database.url)
         with self._connection() as connection:
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS source_profiles (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT,
-                    active INTEGER NOT NULL DEFAULT 1,
-                    name TEXT NOT NULL,
-                    source_type TEXT NOT NULL,
-                    config_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS source_credentials (
-                    source_id TEXT NOT NULL,
-                    project_id TEXT NOT NULL,
-                    credential_type TEXT NOT NULL,
-                    encrypted_value TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    PRIMARY KEY (source_id, credential_type)
-                );
-                CREATE TABLE IF NOT EXISTS user_source_profiles (
-                    id TEXT PRIMARY KEY,
-                    owner_user_id TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    source_type TEXT NOT NULL,
-                    config_json TEXT NOT NULL,
-                    active INTEGER NOT NULL DEFAULT 1,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_user_source_profiles_owner ON user_source_profiles(owner_user_id, updated_at DESC);
-                CREATE TABLE IF NOT EXISTS user_source_credentials (
-                    source_id TEXT PRIMARY KEY,
-                    owner_user_id TEXT NOT NULL,
-                    credential_type TEXT NOT NULL,
-                    encrypted_value TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS ingestion_jobs (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT,
-                    status TEXT NOT NULL,
-                    logs_json TEXT NOT NULL,
-                    error TEXT,
-                    source_id TEXT,
-                    started_at TEXT NOT NULL,
-                    finished_at TEXT
-                    , result_json TEXT
-                    , mapping_version_id TEXT
-                );
-                CREATE TABLE IF NOT EXISTS auto_build_attempts (
-                    project_id TEXT NOT NULL,
-                    attempt_id TEXT NOT NULL,
-                    request_hash TEXT NOT NULL,
-                    response_json TEXT,
-                    http_status INTEGER,
-                    PRIMARY KEY (project_id, attempt_id)
-                );
-                CREATE TABLE IF NOT EXISTS projects (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    description TEXT,
-                    owner_user_id TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS users (
-                    id TEXT PRIMARY KEY,
-                    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
-                    display_name TEXT NOT NULL,
-                    password_hash TEXT NOT NULL,
-                    role TEXT NOT NULL DEFAULT 'user',
-                    active INTEGER NOT NULL DEFAULT 1,
-                    created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS user_sessions (
-                    token_hash TEXT PRIMARY KEY,
-                    user_id TEXT NOT NULL,
-                    expires_at TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_user_sessions_expires_at
-                    ON user_sessions(expires_at);
-                CREATE TABLE IF NOT EXISTS project_members (
-                    project_id TEXT NOT NULL,
-                    user_id TEXT NOT NULL,
-                    role TEXT NOT NULL DEFAULT 'member',
-                    created_at TEXT NOT NULL,
-                    PRIMARY KEY(project_id, user_id)
-                );
-                CREATE TABLE IF NOT EXISTS teams (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    description TEXT,
-                    owner_user_id TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS team_members (
-                    team_id TEXT NOT NULL,
-                    user_id TEXT NOT NULL,
-                    role TEXT NOT NULL DEFAULT 'member',
-                    created_at TEXT NOT NULL,
-                    PRIMARY KEY(team_id, user_id)
-                );
-                CREATE TABLE IF NOT EXISTS team_invitations (
-                    id TEXT PRIMARY KEY,
-                    team_id TEXT NOT NULL,
-                    email TEXT NOT NULL COLLATE NOCASE,
-                    role TEXT NOT NULL DEFAULT 'member',
-                    token_hash TEXT NOT NULL UNIQUE,
-                    invited_by_user_id TEXT NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    created_at TEXT NOT NULL,
-                    expires_at TEXT NOT NULL,
-                    accepted_at TEXT
-                );
-                CREATE INDEX IF NOT EXISTS idx_team_invitations_pending
-                    ON team_invitations(team_id, email, status);
-                CREATE TABLE IF NOT EXISTS project_team_shares (
-                    project_id TEXT NOT NULL,
-                    team_id TEXT NOT NULL,
-                    role TEXT NOT NULL DEFAULT 'viewer',
-                    created_by_user_id TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    PRIMARY KEY(project_id, team_id)
-                );
-                CREATE TABLE IF NOT EXISTS api_keys (
-                    id TEXT PRIMARY KEY,
-                    token_hash TEXT NOT NULL UNIQUE,
-                    token_prefix TEXT NOT NULL,
-                    user_id TEXT NOT NULL,
-                    project_id TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    scopes_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    expires_at TEXT NOT NULL,
-                    revoked_at TEXT,
-                    last_used_at TEXT
-                );
-                CREATE TABLE IF NOT EXISTS api_key_rate_limits (
-                    api_key_id TEXT NOT NULL,
-                    minute_bucket INTEGER NOT NULL,
-                    request_count INTEGER NOT NULL,
-                    PRIMARY KEY(api_key_id, minute_bucket)
-                );
-                CREATE TABLE IF NOT EXISTS mapping_versions (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    version INTEGER NOT NULL,
-                    mappings_json TEXT NOT NULL,
-                    entity_alignments_json TEXT NOT NULL DEFAULT '[]',
-                    relation_rules_json TEXT NOT NULL DEFAULT '[]',
-                    created_at TEXT NOT NULL,
-                    UNIQUE(project_id, version)
-                );
-                CREATE TABLE IF NOT EXISTS schema_vectors (
-                    project_id TEXT NOT NULL,
-                    entity TEXT NOT NULL,
-                    model TEXT NOT NULL,
-                    fingerprint TEXT NOT NULL,
-                    document TEXT NOT NULL,
-                    vector_json TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    PRIMARY KEY(project_id, entity)
-                );
-                CREATE INDEX IF NOT EXISTS idx_schema_vectors_project_model
-                    ON schema_vectors(project_id, model);
-                CREATE TABLE IF NOT EXISTS project_vocabulary_terms (
-                    project_id TEXT NOT NULL,
-                    term_id TEXT NOT NULL,
-                    entity TEXT NOT NULL,
-                    entity_label TEXT NOT NULL,
-                    property TEXT NOT NULL,
-                    property_label TEXT NOT NULL,
-                    source_id TEXT NOT NULL,
-                    source_name TEXT NOT NULL,
-                    source_table TEXT NOT NULL,
-                    source_column TEXT NOT NULL,
-                    value TEXT NOT NULL,
-                    normalized_value TEXT NOT NULL,
-                    occurrences INTEGER NOT NULL DEFAULT 1,
-                    embedding_model TEXT,
-                    fingerprint TEXT NOT NULL,
-                    vector_json TEXT,
-                    updated_at TEXT NOT NULL,
-                    PRIMARY KEY(project_id, term_id),
-                    UNIQUE(project_id, source_id, entity, property, value)
-                );
-                CREATE INDEX IF NOT EXISTS idx_project_vocabulary_lookup
-                    ON project_vocabulary_terms(project_id, normalized_value);
-                CREATE INDEX IF NOT EXISTS idx_project_vocabulary_entity
-                    ON project_vocabulary_terms(project_id, entity, property);
-                CREATE TABLE IF NOT EXISTS reusable_resources (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    description TEXT,
-                    owner_user_id TEXT NOT NULL,
-                    visibility_scope TEXT NOT NULL CHECK(visibility_scope IN ('private','project','organization')),
-                    visibility_project_id TEXT,
-                    source_project_id TEXT,
-                    package_json TEXT NOT NULL,
-                    version INTEGER NOT NULL DEFAULT 1,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_reusable_resources_scope ON reusable_resources(visibility_scope, visibility_project_id, updated_at DESC);
-                CREATE TABLE IF NOT EXISTS entity_alignments (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    source_entity TEXT NOT NULL,
-                    target_entity TEXT NOT NULL,
-                    source_column TEXT NOT NULL,
-                    target_column TEXT NOT NULL,
-                    relation_type TEXT NOT NULL,
-                    label TEXT NOT NULL,
-                    normalization_rule TEXT NOT NULL DEFAULT 'exact',
-                    created_at TEXT NOT NULL,
-                    UNIQUE(project_id, source_entity, target_entity)
-                );
-                CREATE TABLE IF NOT EXISTS entity_alignment_audit_events (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    alignment_id TEXT NOT NULL,
-                    action TEXT NOT NULL,
-                    alignment_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS relation_rules (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    source_entity TEXT NOT NULL,
-                    relation_name TEXT NOT NULL,
-                    target_entity TEXT NOT NULL,
-                    source_column TEXT NOT NULL,
-                    target_column TEXT NOT NULL,
-                    display_property TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    UNIQUE(project_id, source_entity, relation_name)
-                );
-                CREATE TABLE IF NOT EXISTS query_audit_events (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    query_kind TEXT NOT NULL,
-                    mapping_version_id TEXT,
-                    sources_json TEXT NOT NULL,
-                    plan_json TEXT NOT NULL,
-                    result_count INTEGER,
-                    duration_ms INTEGER NOT NULL,
-                    error TEXT,
-                    created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS graph_edit_audit_events (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    entity TEXT NOT NULL,
-                    source_id TEXT NOT NULL,
-                    changed_fields_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS document_pipelines (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    definition_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS document_pipeline_runs (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    pipeline_id TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    input_json TEXT NOT NULL,
-                    output_json TEXT NOT NULL,
-                    error TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS automation_flows (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    definition_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS automation_flow_runs (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    flow_id TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    trigger_type TEXT NOT NULL,
-                    input_json TEXT NOT NULL,
-                    output_json TEXT NOT NULL,
-                    error TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS automation_notifications (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    flow_id TEXT NOT NULL,
-                    run_id TEXT NOT NULL,
-                    dedupe_key TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    message TEXT NOT NULL,
-                    source_entity TEXT,
-                    source_record_id TEXT,
-                    status TEXT NOT NULL DEFAULT 'unread',
-                    created_at TEXT NOT NULL,
-                    UNIQUE(project_id, dedupe_key)
-                );
-                CREATE TABLE IF NOT EXISTS notifications (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT,
-                    source_module TEXT NOT NULL,
-                    event_type TEXT NOT NULL,
-                    flow_id TEXT,
-                    run_id TEXT,
-                    dedupe_key TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    message TEXT NOT NULL,
-                    source_entity TEXT,
-                    source_record_id TEXT,
-                    link TEXT,
-                    severity TEXT NOT NULL DEFAULT 'info',
-                    legacy_status TEXT NOT NULL DEFAULT 'unread',
-                    created_at TEXT NOT NULL,
-                    UNIQUE(project_id, source_module, dedupe_key)
-                );
-                CREATE INDEX IF NOT EXISTS idx_notifications_project_created ON notifications(project_id, created_at DESC);
-                CREATE TABLE IF NOT EXISTS notification_reads (
-                    notification_id TEXT NOT NULL,
-                    user_id TEXT NOT NULL,
-                    read_at TEXT NOT NULL,
-                    PRIMARY KEY(notification_id, user_id)
-                );
-                CREATE TABLE IF NOT EXISTS automation_google_connections (
-                    project_id TEXT NOT NULL,
-                    user_id TEXT NOT NULL,
-                    account_email TEXT,
-                    scopes_json TEXT NOT NULL,
-                    refresh_token_encrypted TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    PRIMARY KEY(project_id, user_id)
-                );
-                CREATE TABLE IF NOT EXISTS automation_oauth_states (
-                    state_hash TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    user_id TEXT NOT NULL,
-                    scopes_json TEXT NOT NULL,
-                    expires_at TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS automation_approvals (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    flow_id TEXT NOT NULL,
-                    run_id TEXT NOT NULL,
-                    node_id TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    payload_json TEXT NOT NULL,
-                    reviewed_by TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS automation_webhook_secrets (
-                    flow_id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    token_hash TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS automation_change_snapshots (
-                    project_id TEXT NOT NULL,
-                    flow_id TEXT NOT NULL,
-                    node_id TEXT NOT NULL,
-                    record_id TEXT NOT NULL,
-                    content_hash TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    PRIMARY KEY(project_id, flow_id, node_id, record_id)
-                );
-                CREATE TABLE IF NOT EXISTS automation_change_checkpoints (
-                    project_id TEXT NOT NULL,
-                    flow_id TEXT NOT NULL,
-                    node_id TEXT NOT NULL,
-                    initialized_at TEXT NOT NULL,
-                    PRIMARY KEY(project_id, flow_id, node_id)
-                );
-                """
-            )
-            self._add_column_if_missing(connection, "source_profiles", "project_id", "TEXT")
-            self._add_column_if_missing(connection, "source_profiles", "active", "INTEGER NOT NULL DEFAULT 1")
-            self._add_column_if_missing(connection, "ingestion_jobs", "project_id", "TEXT")
-            self._add_column_if_missing(connection, "ingestion_jobs", "result_json", "TEXT")
-            self._add_column_if_missing(connection, "ingestion_jobs", "mapping_version_id", "TEXT")
-            self._add_column_if_missing(connection, "mapping_versions", "entity_alignments_json", "TEXT NOT NULL DEFAULT '[]'")
-            self._add_column_if_missing(connection, "mapping_versions", "relation_rules_json", "TEXT NOT NULL DEFAULT '[]'")
-            self._add_column_if_missing(connection, "mapping_versions", "is_delta", "INTEGER NOT NULL DEFAULT 0")
-            self._add_column_if_missing(connection, "mapping_versions", "model_fingerprint", "TEXT")
-            connection.execute("CREATE INDEX IF NOT EXISTS idx_source_profiles_project_updated ON source_profiles (project_id, updated_at DESC, id)")
-            connection.execute("CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_project_started ON ingestion_jobs (project_id, started_at DESC)")
-            self._add_column_if_missing(connection, "project_vocabulary_terms", "property_label", "TEXT NOT NULL DEFAULT ''")
-            self._add_column_if_missing(connection, "entity_alignments", "normalization_rule", "TEXT NOT NULL DEFAULT 'exact'")
-            self._add_column_if_missing(connection, "projects", "owner_user_id", "TEXT")
-            self._add_column_if_missing(connection, "automation_flows", "enabled", "INTEGER NOT NULL DEFAULT 0")
-            self._add_column_if_missing(connection, "automation_flows", "owner_user_id", "TEXT")
-            self._add_column_if_missing(connection, "automation_flows", "next_run_at", "TEXT")
-            self._add_column_if_missing(connection, "automation_flow_runs", "actor_user_id", "TEXT")
             self._sync_legacy_automation_notifications(connection)
 
     def create_user(self, user: dict[str, Any]) -> dict[str, Any] | None:
         with self._connection() as connection:
             try:
                 connection.execute("INSERT INTO users (id,email,display_name,password_hash,role,active,created_at) VALUES (?,?,?,?,?,?,?)", (user["id"], user["email"], user["display_name"], user["password_hash"], user.get("role", "user"), 1, user["created_at"]))
-            except sqlite3.IntegrityError:
+            except IntegrityError:
                 return None
         return self.get_user_by_id(user["id"])
 
     def get_user_by_email(self, email: str) -> dict[str, Any] | None:
         with self._connection() as connection:
-            row = connection.execute("SELECT * FROM users WHERE email = ? COLLATE NOCASE", (email,)).fetchone()
+            row = connection.execute("SELECT * FROM users WHERE LOWER(email) = LOWER(?)", (email,)).fetchone()
         return dict(row) if row else None
 
     def get_user_by_id(self, user_id: str) -> dict[str, Any] | None:
@@ -657,7 +247,7 @@ class PlatformStateRepository:
         with self._connection() as connection:
             connection.execute(
                 "INSERT INTO api_key_rate_limits(api_key_id,minute_bucket,request_count) VALUES (?,?,1) "
-                "ON CONFLICT(api_key_id,minute_bucket) DO UPDATE SET request_count=request_count+1",
+                "ON CONFLICT(api_key_id,minute_bucket) DO UPDATE SET request_count=api_key_rate_limits.request_count+1",
                 (key_id, minute_bucket),
             )
             row = connection.execute("SELECT request_count FROM api_key_rate_limits WHERE api_key_id=? AND minute_bucket=?", (key_id, minute_bucket)).fetchone()
@@ -680,12 +270,12 @@ class PlatformStateRepository:
             users = connection.execute(
                 """SELECT m.user_id, u.email, u.display_name, m.role, m.created_at
                    FROM project_members m JOIN users u ON u.id=m.user_id
-                   WHERE m.project_id=? AND m.role!='owner' ORDER BY u.email COLLATE NOCASE""", (project_id,)
+                   WHERE m.project_id=? AND m.role!='owner' ORDER BY LOWER(u.email)""", (project_id,)
             ).fetchall()
             teams = connection.execute(
                 """SELECT s.team_id, t.name, s.role, s.created_at, s.created_by_user_id
                    FROM project_team_shares s JOIN teams t ON t.id=s.team_id
-                   WHERE s.project_id=? ORDER BY t.name COLLATE NOCASE""", (project_id,)
+                   WHERE s.project_id=? ORDER BY LOWER(t.name)""", (project_id,)
             ).fetchall()
         return {"users": [dict(row) for row in users], "teams": [dict(row) for row in teams]}
 
@@ -710,7 +300,7 @@ class PlatformStateRepository:
     def create_team(self, team: dict[str, Any]) -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
         with self._connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
+            connection.begin_write()
             connection.execute("INSERT INTO teams(id,name,description,owner_user_id,created_at,updated_at) VALUES (?,?,?,?,?,?)", (team["id"], team["name"], team.get("description"), team["owner_user_id"], now, now))
             connection.execute("INSERT INTO team_members(team_id,user_id,role,created_at) VALUES (?,?,?,?)", (team["id"], team["owner_user_id"], "owner", now))
         return self.get_team(team["id"], team["owner_user_id"])
@@ -721,7 +311,7 @@ class PlatformStateRepository:
                 """SELECT t.*, tm.role AS member_role,
                    (SELECT COUNT(*) FROM team_members members WHERE members.team_id=t.id) AS member_count
                    FROM teams t JOIN team_members tm ON tm.team_id=t.id
-                   WHERE t.id=? AND (? IS NULL OR tm.user_id=?)""", (team_id, user_id, user_id)
+                   WHERE t.id=? AND (CAST(? AS TEXT) IS NULL OR tm.user_id=?)""", (team_id, user_id, user_id)
             ).fetchone()
         return dict(row) if row else None
 
@@ -731,7 +321,7 @@ class PlatformStateRepository:
                 """SELECT t.*, tm.role AS member_role,
                    (SELECT COUNT(*) FROM team_members members WHERE members.team_id=t.id) AS member_count
                    FROM teams t JOIN team_members tm ON tm.team_id=t.id
-                   WHERE tm.user_id=? ORDER BY t.name COLLATE NOCASE""", (user_id,)
+                   WHERE tm.user_id=? ORDER BY LOWER(t.name)""", (user_id,)
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -740,7 +330,7 @@ class PlatformStateRepository:
             rows = connection.execute(
                 """SELECT tm.user_id, u.email, u.display_name, tm.role, tm.created_at
                    FROM team_members tm JOIN users u ON u.id=tm.user_id
-                   WHERE tm.team_id=? ORDER BY CASE tm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.email COLLATE NOCASE""", (team_id,)
+                   WHERE tm.team_id=? ORDER BY CASE tm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, LOWER(u.email)""", (team_id,)
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -761,7 +351,7 @@ class PlatformStateRepository:
 
     def delete_team(self, team_id: str) -> bool:
         with self._connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
+            connection.begin_write()
             exists = connection.execute("SELECT 1 FROM teams WHERE id=?", (team_id,)).fetchone()
             if not exists:
                 return False
@@ -773,7 +363,7 @@ class PlatformStateRepository:
 
     def create_team_invitation(self, invite: dict[str, Any]) -> None:
         with self._connection() as connection:
-            connection.execute("UPDATE team_invitations SET status='revoked' WHERE team_id=? AND email=? COLLATE NOCASE AND status='pending'", (invite["team_id"], invite["email"]))
+            connection.execute("UPDATE team_invitations SET status='revoked' WHERE team_id=? AND LOWER(email)=LOWER(?) AND status='pending'", (invite["team_id"], invite["email"]))
             connection.execute(
                 """INSERT INTO team_invitations(id,team_id,email,role,token_hash,invited_by_user_id,status,created_at,expires_at)
                    VALUES (?,?,?,?,?,?,'pending',?,?)""",
@@ -801,7 +391,7 @@ class PlatformStateRepository:
 
     def accept_team_invitation(self, invitation_id: str, user_id: str, accepted_at: str) -> bool:
         with self._connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
+            connection.begin_write()
             invite = connection.execute("SELECT * FROM team_invitations WHERE id=?", (invitation_id,)).fetchone()
             if not invite or invite["status"] != "pending" or invite["expires_at"] <= accepted_at:
                 return False
@@ -844,12 +434,6 @@ class PlatformStateRepository:
         for project in projects.values():
             project["access_teams"] = list({team["id"]: team for team in project["access_teams"]}.values())
         return list(projects.values())
-
-    @staticmethod
-    def _add_column_if_missing(connection, table: str, column: str, definition: str):
-        columns = {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
-        if column not in columns:
-            connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     def create_project(self, project: dict[str, Any]) -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
@@ -956,7 +540,7 @@ class PlatformStateRepository:
             rows = connection.execute(
                 "SELECT term_id,entity,entity_label,property,property_label,source_id,source_name,source_table,source_column,"
                 "value,occurrences,updated_at FROM project_vocabulary_terms WHERE " + where +
-                " ORDER BY value COLLATE NOCASE, entity COLLATE NOCASE, property COLLATE NOCASE LIMIT ? OFFSET ?",
+                " ORDER BY LOWER(value), LOWER(entity), LOWER(property) LIMIT ? OFFSET ?",
                 [*params, limit, offset],
             ).fetchall()
         return {"items": [dict(row) for row in rows], "count": total, "limit": limit, "offset": offset,
@@ -1024,7 +608,7 @@ class PlatformStateRepository:
         intentionally remain untouched.
         """
         with self._connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
+            connection.begin_write()
             exists = connection.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone()
             if not exists:
                 return False
@@ -1053,15 +637,10 @@ class PlatformStateRepository:
                 (project_id,),
             )
 
-            tables = [row[0] for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-            ).fetchall()]
-            for table in tables:
+            for table in connection.tables_with_column("project_id"):
                 if table in {"projects", "reusable_resources", "notification_reads", "api_key_rate_limits"}:
                     continue
-                columns = {row[1] for row in connection.execute(f'PRAGMA table_info("{table}")').fetchall()}
-                if "project_id" in columns:
-                    connection.execute(f'DELETE FROM "{table}" WHERE project_id=?', (project_id,))
+                connection.execute(f'DELETE FROM "{table}" WHERE project_id=?', (project_id,))
             connection.execute("DELETE FROM projects WHERE id=?", (project_id,))
         return True
 
@@ -1140,7 +719,7 @@ class PlatformStateRepository:
                 raise ValueError("Mapping version changed during publication")
             # Diff and encode before reserving SQLite's writer lock.
             mappings_json, is_delta = self._mapping_version_payload(connection, project_id, prepared_version, mappings)
-            connection.execute("BEGIN IMMEDIATE")
+            connection.begin_write()
             version = connection.execute(next_version, (project_id,)).fetchone()[0]
             if expected_version is not None and version != expected_version + 1:
                 raise ValueError("Mapping version changed during publication")
@@ -1420,7 +999,7 @@ class PlatformStateRepository:
                     item["message"], item.get("source_entity"), str(item["source_record_id"]) if item.get("source_record_id") is not None else None,
                     item.get("status", "unread"), datetime.now(timezone.utc).isoformat(),
                 ))
-            except sqlite3.IntegrityError:
+            except IntegrityError:
                 return None
             self._sync_legacy_automation_notifications(connection, item["id"])
         return item
@@ -1438,7 +1017,7 @@ class PlatformStateRepository:
                     item.get("source_entity"), str(item["source_record_id"]) if item.get("source_record_id") is not None else None,
                     item.get("link"), item.get("severity", "info"), item.get("created_at") or datetime.now(timezone.utc).isoformat(),
                 ))
-        except sqlite3.IntegrityError:
+        except IntegrityError:
             return None
         return {**item, "dedupe_key": dedupe_key, "status": "unread"}
 
@@ -1493,7 +1072,7 @@ class PlatformStateRepository:
         with self._connection() as connection:
             exists = connection.execute("SELECT 1 FROM notifications WHERE id = ?", (notification_id,)).fetchone()
             if not exists: return False
-            connection.execute("INSERT OR IGNORE INTO notification_reads (notification_id, user_id, read_at) VALUES (?, ?, ?)", (notification_id, user_id, datetime.now(timezone.utc).isoformat()))
+            connection.execute("INSERT INTO notification_reads (notification_id, user_id, read_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING", (notification_id, user_id, datetime.now(timezone.utc).isoformat()))
         return True
 
     def mark_all_notifications_read(self, user_id: str, project_ids: list[str] | None, *, project_id: str | None = None, source_module: str | None = None) -> int:
@@ -1507,7 +1086,7 @@ class PlatformStateRepository:
         with self._connection() as connection:
             rows = connection.execute("SELECT n.id FROM notifications n LEFT JOIN notification_reads nr ON nr.notification_id=n.id AND nr.user_id=? WHERE " + " AND ".join(clauses), [user_id, *params]).fetchall()
             now = datetime.now(timezone.utc).isoformat()
-            connection.executemany("INSERT OR IGNORE INTO notification_reads (notification_id,user_id,read_at) VALUES (?,?,?)", [(row["id"], user_id, now) for row in rows])
+            connection.executemany("INSERT INTO notification_reads (notification_id,user_id,read_at) VALUES (?,?,?) ON CONFLICT DO NOTHING", [(row["id"], user_id, now) for row in rows])
         return len(rows)
 
     def list_automation_notifications(self, project_id: str, limit: int = 100) -> list[dict[str, Any]]:
@@ -1566,7 +1145,7 @@ class PlatformStateRepository:
         now_text = now.isoformat()
         claimed = []
         with self._connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
+            connection.begin_write()
             rows = connection.execute("SELECT * FROM automation_flows WHERE enabled = 1 ORDER BY updated_at").fetchall()
             for row in rows:
                 definition = json.loads(row["definition_json"])
@@ -1632,7 +1211,7 @@ class PlatformStateRepository:
             initialized = connection.execute("SELECT 1 FROM automation_change_checkpoints WHERE project_id = ? AND flow_id = ? AND node_id = ?", (project_id, flow_id, node_id)).fetchone() is not None
             connection.execute("DELETE FROM automation_change_snapshots WHERE project_id = ? AND flow_id = ? AND node_id = ?", (project_id, flow_id, node_id))
             connection.executemany("INSERT INTO automation_change_snapshots VALUES (?, ?, ?, ?, ?, ?)", [(project_id, flow_id, node_id, record_id, content_hash, now) for record_id, content_hash in rows.items()])
-            connection.execute("INSERT OR IGNORE INTO automation_change_checkpoints VALUES (?, ?, ?, ?)", (project_id, flow_id, node_id, now))
+            connection.execute("INSERT INTO automation_change_checkpoints VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING", (project_id, flow_id, node_id, now))
         return changes if initialized else {}
 
     @staticmethod
@@ -1661,7 +1240,7 @@ class PlatformStateRepository:
                 SELECT project_id, updated_at AS ts FROM source_profiles WHERE project_id IS NOT NULL
                 UNION ALL SELECT project_id, updated_at FROM relation_rules
                 UNION ALL SELECT project_id, created_at FROM mapping_versions
-            ) GROUP BY project_id
+            ) AS activity GROUP BY project_id
         """
         with self._connection() as connection:
             rows = connection.execute(query).fetchall()
@@ -1790,7 +1369,7 @@ class PlatformStateRepository:
         return cursor.rowcount > 0
 
     @staticmethod
-    def _user_source_from_row(row: sqlite3.Row) -> dict[str, Any]:
+    def _user_source_from_row(row: Row) -> dict[str, Any]:
         item = dict(row)
         item["config"] = json.loads(item.pop("config_json"))
         item["active"] = bool(item["active"])
@@ -1884,7 +1463,7 @@ class PlatformStateRepository:
         }
 
     @staticmethod
-    def _source_from_row(row: sqlite3.Row) -> dict[str, Any]:
+    def _source_from_row(row: Row) -> dict[str, Any]:
         return {
             "id": row["id"], "project_id": row["project_id"], "name": row["name"], "source_type": row["source_type"], "active": bool(row["active"]),
             "config": json.loads(row["config_json"]), "created_at": row["created_at"],

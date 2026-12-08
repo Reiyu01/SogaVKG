@@ -14,11 +14,11 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.responses import JSONResponse
 
-from app.core.config import PLATFORM_STATE_DB_PATH
+from app.core.config import PLATFORM_STATE_DATABASE_URL
 from app.repositories.platform_state import PlatformStateRepository
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
-state = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
+state = PlatformStateRepository(PLATFORM_STATE_DATABASE_URL)
 COOKIE_NAME = "sogavkg_session"
 SESSION_DAYS = 14
 

@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.api.auth import current_user
-from app.core.config import PLATFORM_STATE_DB_PATH, PROJECT_IMPORT_ROOT, PROJECT_MAPPING_ROOT
+from app.core.config import PLATFORM_STATE_DATABASE_URL, PROJECT_IMPORT_ROOT, PROJECT_MAPPING_ROOT
 from app.repositories.platform_state import PlatformStateRepository
 from app.services.mapping_service import MappingService
 from app.services.uploaded_table_adapter import UploadedTableAdapter, upload_directory
@@ -22,7 +22,7 @@ from app.services.source_diagnostics import inspect_source_schema, source_error_
 from app.adapters.source_adapter import create_source_adapter
 
 router = APIRouter(prefix="/resource-library", tags=["Reusable resources"])
-state = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
+state = PlatformStateRepository(PLATFORM_STATE_DATABASE_URL)
 WORKSPACE_STAGING_ROOT = PROJECT_IMPORT_ROOT / "_resource_staging"
 RESOURCE_FILES_ROOT = PROJECT_IMPORT_ROOT / "_resource_files"
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024

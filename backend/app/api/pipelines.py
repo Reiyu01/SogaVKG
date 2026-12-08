@@ -16,7 +16,7 @@ from fastapi import APIRouter, HTTPException
 from openai import OpenAI
 from pydantic import BaseModel, Field
 
-from app.core.config import DATA_DIR, PROJECT_MAPPING_ROOT, PLATFORM_STATE_DB_PATH
+from app.core.config import DATA_DIR, PROJECT_MAPPING_ROOT, PLATFORM_STATE_DATABASE_URL
 from app.repositories.platform_state import PlatformStateRepository
 from app.services.mapping_service import MappingService
 from app.semantic.mapper import SemanticMapper
@@ -26,7 +26,7 @@ from app.services.source_resolution import mapping_table
 from app.services.source_diagnostics import source_error_http_exception
 
 router = APIRouter(prefix="/builder/projects/{project_id}/pipelines", tags=["Document Pipelines"])
-state = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
+state = PlatformStateRepository(PLATFORM_STATE_DATABASE_URL)
 MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_MODEL_CHUNKS = 100
 FIELD_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")

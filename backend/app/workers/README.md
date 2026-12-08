@@ -2,7 +2,7 @@
 
 ## 概覽
 
-自動化 worker 以獨立程序輪詢排程和資料變更流程，與 API 使用同一個 `PLATFORM_STATE_DB_PATH` 設定。`__init__.py` 只有套件說明。 [automation_worker.py:state]
+自動化 worker 以獨立程序輪詢排程和資料變更流程，與 API 使用同一個平台資料庫設定（`SOGAVKG_DATABASE_URL`，未設定時為 `PLATFORM_STATE_DB_PATH` 的 SQLite 檔）。`__init__.py` 只有套件說明。 [automation_worker.py:state]
 
 ## 介面
 

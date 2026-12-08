@@ -4,11 +4,11 @@ import uuid
 from datetime import datetime, timezone
 from enum import Enum
 
-from app.core.config import PLATFORM_STATE_DB_PATH
+from app.core.config import PLATFORM_STATE_DATABASE_URL
 from app.repositories.platform_state import PlatformStateRepository
 
 
-repository = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
+repository = PlatformStateRepository(PLATFORM_STATE_DATABASE_URL)
 
 
 class JobStatus(str, Enum):

@@ -15,7 +15,7 @@ import yaml
 from app.core.config import (
     MAPPING_DIR,
     PROJECT_MAPPING_ROOT,
-    PLATFORM_STATE_DB_PATH,
+    PLATFORM_STATE_DATABASE_URL,
 )
 
 
@@ -41,7 +41,7 @@ router = APIRouter(
 external_router = APIRouter(prefix="/api/v1", tags=["External API"])
 
 
-state_repository = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
+state_repository = PlatformStateRepository(PLATFORM_STATE_DATABASE_URL)
 logger = logging.getLogger(__name__)
 projection_logger = logging.getLogger("uvicorn.error.graph_projection")
 

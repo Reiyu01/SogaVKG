@@ -8,10 +8,10 @@ from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from app.core.config import PLATFORM_STATE_DB_PATH
+from app.core.config import PLATFORM_STATE_DATABASE_URL
 from app.repositories.platform_state import PlatformStateRepository
 
-_state = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
+_state = PlatformStateRepository(PLATFORM_STATE_DATABASE_URL)
 
 
 def _fernet() -> Fernet:

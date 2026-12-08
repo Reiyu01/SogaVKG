@@ -23,7 +23,7 @@ from app.core.config import (
     MAPPING_DIR,
     PROJECT_MAPPING_ROOT,
     PROJECT_IMPORT_ROOT,
-    PLATFORM_STATE_DB_PATH,
+    PLATFORM_STATE_DATABASE_URL,
     DATA_DIR,
 )
 
@@ -81,7 +81,7 @@ MAX_AUTO_BUILD_UPLOAD_BASE64_CHARS = ((MAX_AUTO_BUILD_UPLOAD_BYTES + 2) // 3) * 
 mapping_service = MappingService(
     MAPPING_DIR
 )
-state_repository = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
+state_repository = PlatformStateRepository(PLATFORM_STATE_DATABASE_URL)
 logger = logging.getLogger(__name__)
 # ======================================================
 # Request Models

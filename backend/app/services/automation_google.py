@@ -12,9 +12,9 @@ from urllib.request import Request, urlopen
 from cryptography.fernet import Fernet, InvalidToken
 
 from app.repositories.platform_state import PlatformStateRepository
-from app.core.config import PLATFORM_STATE_DB_PATH
+from app.core.config import PLATFORM_STATE_DATABASE_URL
 
-state = PlatformStateRepository(PLATFORM_STATE_DB_PATH)
+state = PlatformStateRepository(PLATFORM_STATE_DATABASE_URL)
 GOOGLE_SCOPES = {
     "gmail": "https://www.googleapis.com/auth/gmail.send",
     "sheets": "https://www.googleapis.com/auth/spreadsheets.readonly",
