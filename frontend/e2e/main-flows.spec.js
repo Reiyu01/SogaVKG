@@ -1,0 +1,80 @@
+import { test, expect } from '@playwright/test';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { login, watchPageErrors } from './helpers.js';
+
+const demoDatabase = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../backend/data/demo_campus_assets.db');
+
+// The steps share one backend, so they run in order: an empty account first, then the projects it creates.
+test.describe.configure({ mode: 'serial' });
+
+test('login page introduces the product and rejects a wrong password', async ({ page }) => {
+  const noErrors = watchPageErrors(page);
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: '登入工作空間' })).toBeVisible();
+  await expect(page.getByText('把分散的資料，')).toBeVisible();
+  await page.getByLabel('電子郵件').fill('e2e-admin@example.com');
+  await page.getByLabel('密碼').fill('wrong-password-123');
+  await page.getByRole('button', { name: '登入', exact: true }).click();
+  await expect(page.getByRole('alert')).toBeVisible();
+  noErrors();
+});
+
+test('empty account offers getting-started steps and a sample project', async ({ page }) => {
+  const noErrors = watchPageErrors(page);
+  await login(page);
+  await expect(page.getByRole('heading', { name: '三個步驟開始使用' })).toBeVisible();
+  await page.getByRole('button', { name: '先用範例資料試試' }).click();
+  await expect(page).toHaveURL(/\/projects\/[^/]+\/graph$/);
+  await expect(page.getByRole('heading', { name: '知識圖譜' })).toBeVisible();
+  const assetNode = page.locator('.react-flow__node').filter({ hasText: '設備' }).first();
+  await expect(assetNode).toBeVisible({ timeout: 20_000 });
+  await assetNode.locator('.graph-node-info').click();
+  await expect(page.getByRole('dialog', { name: /對應設定/ })).toBeVisible();
+  await expect(page.getByText('對應設定 YAML')).toBeVisible();
+  noErrors();
+});
+
+test('sample project lists its source and keyboard users can open the ⋯ menu', async ({ page }) => {
+  const noErrors = watchPageErrors(page);
+  await login(page);
+  await page.getByRole('link', { name: '校園資產管理（範例）' }).first().click();
+  await page.getByRole('link', { name: '資料來源', exact: true }).click();
+  await expect(page.getByText('校園設備範例資料庫')).toBeVisible();
+  const more = page.getByRole('button', { name: /更多操作/ }).first();
+  await more.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('menu')).toBeVisible();
+  await expect(page.getByRole('menuitem').first()).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(more).toBeFocused();
+  noErrors();
+});
+
+test('create a project and connect a SQLite source in the wizard', async ({ page }) => {
+  const noErrors = watchPageErrors(page);
+  await login(page);
+  await page.getByRole('button', { name: '＋ 建立專案' }).click();
+  await page.getByLabel('專案名稱').fill('E2E 測試專案');
+  await page.getByRole('dialog').getByRole('button', { name: '建立並進入專案' }).click();
+  await expect(page).toHaveURL(/\/projects\/[^/?]+\?welcome=1$/);
+  await expect(page.locator('.next-step-banner')).toBeVisible();
+  const projectUrl = page.url().replace(/\?.*$/, '');
+  await page.goto(`${projectUrl}/build?tab=configure`);
+  await page.getByLabel('SQLite 檔案路徑').fill(demoDatabase);
+  await page.getByRole('button', { name: '連線並讀取資料表結構' }).click();
+  await expect(page.getByText('1/1 可用')).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: '下一步' }).click();
+  await expect(page.getByText('demo_campus_assets.db / borrow_records')).toBeVisible();
+  noErrors();
+});
+
+test('appearance toggle switches to dark mode and remembers it', async ({ page }) => {
+  await login(page);
+  const toggle = page.getByRole('button', { name: /^外觀：/ });
+  for (let i = 0; i < 3 && (await page.locator('html').getAttribute('data-theme')) !== 'dark'; i += 1) await toggle.click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+});

@@ -76,7 +76,7 @@ export function MoreMenu({ label, items }) {
   }, [open]);
   return <div className="more-menu" ref={root}>
     <button ref={trigger} type="button" className="icon-button" aria-label={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined} onClick={() => setOpen((value) => !value)}
-      onKeyDown={(event) => { if (event.key === 'ArrowDown' && !open) { event.preventDefault(); setOpen(true); } }}><span aria-hidden="true">⋯</span></button>
+      onKeyDown={(event) => { if (event.key === 'ArrowDown' && !open) { event.preventDefault(); event.stopPropagation(); setOpen(true); } }}><span aria-hidden="true">⋯</span></button>
     {open && <div className="more-menu-list" role="menu" id={menuId} aria-label={label}>{items.filter(Boolean).map((item) => <button key={item.label} type="button" role="menuitem" className={item.danger ? 'danger' : ''} disabled={item.disabled} onClick={() => { setOpen(false); trigger.current?.focus(); item.onSelect(); }}>{item.label}</button>)}</div>}
   </div>;
 }

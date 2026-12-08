@@ -50,6 +50,7 @@ from app.services.entity_alignment import preview_entity_alignment
 from app.adapters.source_adapter import create_source_adapter
 from app.repositories.platform_state import PlatformStateRepository
 from app.services.mapping_template_catalog import list_mapping_templates
+from app.services.sample_project import SAMPLE_DATABASE, SAMPLE_DESCRIPTION, SAMPLE_MAPPINGS, SAMPLE_NAME
 from app.services.mapping_relations import (
     mapping_relations, migrate_legacy_relations, represented_legacy_relation_ids,
 )
@@ -604,6 +605,40 @@ def create_project(request: ProjectRequest, http_request: Request):
         state_repository.add_project_member(project["id"], user["id"], "owner")
     if request.import_legacy_mappings:
         get_mapping_service(project["id"]).replace_all(mapping_service.list_mappings())
+    return project
+
+
+@router.post("/sample-projects")
+def create_sample_project(http_request: Request, background_tasks: BackgroundTasks = None):
+    """Create a ready-to-explore project from the bundled campus asset database and publish it."""
+    if not SAMPLE_DATABASE.is_file():
+        raise HTTPException(status_code=503, detail="找不到範例資料庫，請聯絡系統管理者。")
+    user = getattr(http_request.state, "user", None)
+    project_id = str(uuid.uuid4())
+    project = state_repository.create_project({"id": project_id, "name": SAMPLE_NAME, "description": SAMPLE_DESCRIPTION, "owner_user_id": user["id"] if user else None})
+    if user:
+        state_repository.add_project_member(project_id, user["id"], "owner")
+    try:
+        # Each sample project reads its own copy, so edits never touch the bundled file.
+        directory = PROJECT_IMPORT_ROOT / project_id / "sample"
+        directory.mkdir(parents=True, exist_ok=True)
+        database = directory / SAMPLE_DATABASE.name
+        shutil.copyfile(SAMPLE_DATABASE, database)
+        source_id = str(uuid.uuid4())
+        state_repository.save_source({"id": source_id, "project_id": project_id, "name": "校園設備範例資料庫", "source_type": "sqlite", "config": {"path": str(database)}})
+        service = get_mapping_service(project_id)
+        for mapping in SAMPLE_MAPPINGS:
+            item = json.loads(json.dumps(mapping))
+            item["project_id"] = project_id
+            item["ingestion"]["source_id"] = source_id
+            service.save_mapping(item)
+        _publish_build(BuildRequest(project_id=project_id, source_id=source_id), background_tasks)
+    except Exception:
+        logger.exception("Sample project setup failed")
+        shutil.rmtree(PROJECT_IMPORT_ROOT / project_id, ignore_errors=True)
+        shutil.rmtree(PROJECT_MAPPING_ROOT / project_id, ignore_errors=True)
+        state_repository.delete_project(project_id)
+        raise HTTPException(status_code=500, detail="建立範例專案時發生問題，請稍後再試。")
     return project
 
 

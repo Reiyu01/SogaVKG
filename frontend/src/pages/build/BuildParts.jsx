@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { mappingKey } from './buildModel';
 
 // Presentational pieces of the add / connect data wizard.
@@ -31,13 +31,15 @@ export function HelpTip({ children }) {
 }
 
 export function Input({ label, help, value, onChange, disabled = false, containerStyle, type = 'text' }) {
+  const id = useId();
   return (
-    <label style={{ display: 'block', marginBottom: 14, ...containerStyle }}>
+    <div style={{ display: 'block', marginBottom: 14, ...containerStyle }}>
       <div style={{ fontSize: 13, color: 'var(--text)', fontWeight: 600, marginBottom: 6 }}>
-        {label}{help && <HelpTip>{help}</HelpTip>}
+        <label htmlFor={id} style={{ display: "inline", margin: 0 }}>{label}</label>{help && <HelpTip>{help}</HelpTip>}
       </div>
 
       <input
+        id={id}
         type={type}
         value={value}
         disabled={disabled}
@@ -48,7 +50,7 @@ export function Input({ label, help, value, onChange, disabled = false, containe
           background: disabled ? 'var(--surface-sunken)' : 'var(--surface)',
         }}
       />
-    </label>
+    </div>
   );
 }
 
@@ -136,7 +138,7 @@ export function BuildStatusOverview({ buildSources, schema, schemaError, schemaL
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 }}>
         <div style={metricStyle}><div style={{ color: 'var(--muted, var(--muted))', fontSize: 12 }}>來源狀態</div><strong>{connectedCount}/{overviewSources.length} 可用</strong>{loadingCount > 0 && <small style={{ display: 'block', color: 'var(--muted, var(--muted))' }}>{loadingCount} 個讀取中</small>}{pendingCount > 0 && <small style={{ display: 'block', color: 'var(--muted, var(--muted))' }}>{pendingCount} 個待檢查</small>}</div>
         <div style={metricStyle}><div style={{ color: 'var(--muted, var(--muted))', fontSize: 12 }}>已選取資料表</div><strong>{selectedCount}/{tables.length}</strong></div>
-        <div style={metricStyle}><div style={{ color: 'var(--muted, var(--muted))', fontSize: 12 }}>Mapping 草稿</div><strong>{mappedCount}/{selectedCount}</strong></div>
+        <div style={metricStyle}><div style={{ color: 'var(--muted, var(--muted))', fontSize: 12 }}>對應設定草稿</div><strong>{mappedCount}/{selectedCount}</strong></div>
         <div style={metricStyle}><div style={{ color: 'var(--muted, var(--muted))', fontSize: 12 }}>模型驗證</div><strong style={{ color: validation ? (validation.valid ? 'var(--success, #16734a)' : 'var(--danger, var(--danger))') : 'inherit' }}>{validation ? (validation.valid ? '通過' : `需修正 · ${validation.errors?.length || 0} 項`) : '尚未檢查'}</strong></div>
       </div>
       <details style={{ marginTop: 10 }}>
@@ -160,7 +162,7 @@ export function BuildStatusOverview({ buildSources, schema, schemaError, schemaL
                     const mappedEntity = entities.find((entity) => mappingKey(entity) === key);
                     const wasValidated = mappedEntity && validation?.checked_entities?.includes(mappedEntity.entity);
                     const validationFailed = wasValidated && !validation.valid;
-                    const status = !selected ? '未納入' : validationFailed ? '驗證未通過' : wasValidated ? '驗證通過' : hasMapping ? 'Mapping 草稿已建立' : '待設定 Mapping';
+                    const status = !selected ? '未納入' : validationFailed ? '驗證未通過' : wasValidated ? '驗證通過' : hasMapping ? '對應設定草稿已建立' : '待設定對應設定';
                     return <div key={key} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '5px 0', borderTop: '1px solid var(--border, var(--border))', fontSize: 13 }}>
                       <span>{table.name}<span style={{ marginLeft: 8, color: 'var(--muted, var(--muted))', fontSize: 12 }}>{Number.isFinite(table.row_count) ? `${table.row_count} 筆` : ''}</span></span>
                       <span style={statusStyle(validationFailed ? 'danger' : wasValidated ? 'success' : 'muted')}>{status}</span>

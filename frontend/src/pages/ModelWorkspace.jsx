@@ -56,9 +56,9 @@ export default function ModelWorkspace() {
     setChangedEntities((current) => new Set([...current, mapping.entity]));
     invalidateProjectView(projectId, { clearDraft: true }); resource.reload(); setValidation(null);
     const indexNotice = result?.schema_index?.status === 'scheduled'
-      ? ' Schema 向量索引已排程更新。'
+      ? ' 資料結構索引已排程更新。'
       : result?.schema_index?.status === 'lexical_fallback'
-        ? ' Embedding 尚未設定，AI 查詢目前會使用關鍵字排序。'
+        ? ' 語意搜尋模型（Embedding）尚未設定，AI 查詢目前會使用關鍵字排序。'
         : '';
     setNotice(`模型已儲存。${indexNotice} 請至「檢查與發布」驗證並保存版本。`);
   }
@@ -108,14 +108,14 @@ export default function ModelWorkspace() {
             perform(async () => {
               await request(`/builder/mapping/${encodeURIComponent(mapping.entity)}?project_id=${encodeURIComponent(projectId)}`, { method: 'DELETE' });
               invalidateProjectView(projectId, { clearDraft: true }); resource.reload(); setValidation(null);
-              setNotice(`已移除「${mapping.label || mapping.entity}」資料類型 Mapping；原始資料未刪除。`);
+              setNotice(`已移除「${mapping.label || mapping.entity}」資料類型對應設定；原始資料未刪除。`);
             });
           } }]} /></div>
         </article>)}</div>}
         <ProjectListPagination list={entityPage} />
         {editing && <section className="card"><h3>編輯 {editing.entity}</h3><form onSubmit={(event) => { event.preventDefault(); perform(async () => { await saveMapping(editing); setEditing(null); }); }}>
           <div className="form-grid"><label>資料類型顯示名稱<input required value={editing.label || editing.entity} onChange={(event) => setEditing({ ...editing, label: event.target.value })} /></label></div>
-          <div className="mapping-description-field" style={{ marginTop: 14 }}><label htmlFor="mapping-description">資料類型語意描述</label><textarea id="mapping-description" rows={3} maxLength={1200} value={editing.description || ''} onChange={(event) => setEditing({ ...editing, description: event.target.value })} placeholder="說明此資料類型代表的領域概念與記錄內容。" /><span className="row-between"><small>AI 查詢會先依這段描述尋找相關 Schema；不會傳送資料列。</small><button type="button" disabled={busy} onClick={() => perform(async () => { const result = await request(`/builder/projects/${encodeURIComponent(projectId)}/schema-description`, { method: 'POST', body: JSON.stringify({ entity: editing.entity, label: editing.label || editing.entity, description: editing.description || '', properties: editing.properties, relations: editing.relations }) }); setEditing({ ...editing, description: result.description || '' }); })}>{busy ? 'AI 撰寫中…' : '由 AI 生成'}</button></span></div>
+          <div className="mapping-description-field" style={{ marginTop: 14 }}><label htmlFor="mapping-description">資料類型語意描述</label><textarea id="mapping-description" rows={3} maxLength={1200} value={editing.description || ''} onChange={(event) => setEditing({ ...editing, description: event.target.value })} placeholder="說明此資料類型代表的領域概念與記錄內容。" /><span className="row-between"><small>AI 查詢會先依這段描述尋找相關資料表結構；不會傳送資料列。</small><button type="button" disabled={busy} onClick={() => perform(async () => { const result = await request(`/builder/projects/${encodeURIComponent(projectId)}/schema-description`, { method: 'POST', body: JSON.stringify({ entity: editing.entity, label: editing.label || editing.entity, description: editing.description || '', properties: editing.properties, relations: editing.relations }) }); setEditing({ ...editing, description: result.description || '' }); })}>{busy ? 'AI 撰寫中…' : '由 AI 生成'}</button></span></div>
           <div className="form-grid" style={{ marginTop: 14 }}><label>圖譜節點顯示欄位<select value={editing.display_property || ''} onChange={(event) => setEditing({ ...editing, display_property: event.target.value || null })}><option value="">自動（優先 name／title／label，否則主鍵）</option>{Object.entries(editing.properties || {}).map(([field, definition]) => <option key={field} value={field}>{field} · {definition.column}</option>)}</select><small>選擇實例節點上顯示的欄位；主鍵仍用於資料識別和關聯。</small></label></div>
           <div className="table-scroll" style={{ marginTop: 16 }}><table><thead><tr><th>語意欄位</th><th>來源欄位</th><th>顯示名稱</th><th>允許搜尋</th><th>納入詞彙表 <span title="收錄原始詞值與來源欄位，供 AI 查詢時找候選值；相似寫法不會自動合併。" aria-label="詞彙表說明" role="img">ⓘ</span></th></tr></thead><tbody>{Object.entries(editing.properties).map(([field, definition]) => <tr key={field}>
             <td>{field}</td><td>{definition.column}</td><td><input aria-label={`${field} 顯示名稱`} value={definition.label || field} onChange={(event) => setEditing({ ...editing, properties: { ...editing.properties, [field]: { ...definition, label: event.target.value } } })} /></td>
@@ -146,11 +146,11 @@ export default function ModelWorkspace() {
             <label>關係識別名稱<input required pattern="[A-Za-z_][A-Za-z0-9_]*" title="使用英文字母、數字或底線，開頭不能是數字" disabled={!!relation.originalName} value={relation.name} onChange={(e) => setRelation({ ...relation, name: e.target.value })} placeholder="例如 related_to" /></label>
             <label>關係顯示名稱<input value={relation.label} onChange={(e) => setRelation({ ...relation, label: e.target.value })} placeholder="依你的領域命名" /></label>
             <label>目標顯示欄位（選填）<select value={relation.display} onChange={(e) => setRelation({ ...relation, display: e.target.value })}><option value="">預設</option>{Object.keys(relationTarget?.properties || {}).map((field) => <option key={field}>{field}</option>)}</select></label>
-          </div><Notice>儲存後會更新共用 Mapping；「檢查與發布」會確認本次異動與直接關聯來源的欄位存在，不會重新掃描所有資料列。</Notice>
+          </div><Notice>儲存後會更新共用對應設定；「檢查與發布」會確認本次異動與直接關聯來源的欄位存在，不會重新掃描所有資料列。</Notice>
           <div className="actions"><button className="primary" disabled={busy || !relationSource || !relationTarget}>儲存關係</button><button type="button" disabled={busy} onClick={() => { setRelation(null); setRelationBaseline(null); }}>取消</button></div>
         </form></section>}
       </>}
-      {tab === 'publish' && <section className="card"><h3>驗證模型與關係</h3><p className="muted">{changedEntities.size ? `檢查本次異動（${[...changedEntities].join('、')}）及其直接關聯來源的欄位；不掃描無關來源或全表資料。` : '檢查專案內 Entity、欄位 Mapping、關聯與概念對齊設定；不重新掃描來源資料。'}發布會保存設定版本。</p>
+      {tab === 'publish' && <section className="card"><h3>驗證模型與關係</h3><p className="muted">{changedEntities.size ? `檢查本次異動（${[...changedEntities].join('、')}）及其直接關聯來源的欄位；不掃描無關來源或全表資料。` : '檢查專案內資料類型、欄位對應設定、關聯與概念對齊設定；不重新掃描來源資料。'}發布會保存設定版本。</p>
           <div className="actions"><button disabled={busy || !mappings.length} onClick={() => perform(async () => { const result = await request(`/builder/projects/${projectId}/validate-mappings`, { method: 'POST', body: JSON.stringify(buildRequest()) }); setValidation(result); })}>{busy ? '處理中…' : '執行檢查'}</button>
           <button className="primary" disabled={busy || !validation?.valid} onClick={() => perform(async () => { const result = await request('/builder/build', { method: 'POST', body: JSON.stringify(buildRequest()) }); invalidateProjectView(projectId); setNotice(`已發布 v${result.mapping_version.version}，可前往版本紀錄檢視。`); setValidation(null); setChangedEntities(new Set()); })}>發布版本</button>
         </div>{validation && <><Notice error={!validation.valid ? '模型尚未通過檢查，請修正下列問題。' : undefined}>{validation.valid ? '設定檢查通過，可以發布。' : null}</Notice><ul>{validation.errors?.map((text) => <li key={text} style={{ color: 'var(--danger)' }}>{text}</li>)}{validation.warnings?.map((text) => <li key={text} style={{ color: 'var(--warning)' }}>{text}</li>)}</ul></>}

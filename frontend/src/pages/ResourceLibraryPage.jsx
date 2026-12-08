@@ -49,7 +49,7 @@ export default function ResourceLibraryPage() {
   return <main className="page resource-catalog-page">
     <PageHeader title="資源庫" description="依資源區或專案瀏覽可存取的資料物件。" />
     {(resources.loading || projects.loading) ? <Loading text="載入物件目錄…" /> : resources.error ? <Notice error={resources.error} onRetry={resources.reload} /> : <>
-      <SearchField className="resource-catalog-search" label="搜尋物件" placeholder="搜尋物件名稱、Entity 或來源資料表" value={search} onChange={setSearch} />
+      <SearchField className="resource-catalog-search" label="搜尋物件" placeholder="搜尋物件名稱、資料類型或來源資料表" value={search} onChange={setSearch} />
       {groups.length ? <div className="resource-catalog-groups">
         {groups.map((group) => {
           const collapsed = Boolean(collapsedGroups[group.key]);
@@ -74,7 +74,7 @@ export default function ResourceLibraryPage() {
             </li>)}</ul>}
           </section>;
         })}
-      </div> : <Empty title={search ? '找不到符合的物件' : '目前沒有可查看的物件'}>{search ? '試試物件名稱、Entity 名稱或來源資料表。' : '有權查看的通用資源與專案物件會列在這裡。'}</Empty>}
+      </div> : <Empty title={search ? '找不到符合的物件' : '目前沒有可查看的物件'}>{search ? '試試物件名稱、資料類型名稱或來源資料表。' : '有權查看的通用資源與專案物件會列在這裡。'}</Empty>}
     </>}
   </main>;
 }

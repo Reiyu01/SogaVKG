@@ -79,7 +79,7 @@ function displayNode(node) {
   const subtitle = node.data.kind === 'group'
     ? `${node.data.group.kind === 'drive' ? 'Drive · ' : node.data.group.kind === 'sheets' ? 'Sheets · ' : ''}${node.data.memberCount} 個概念`
     : `${node.data.kind === 'entity' ? '資料類型' : node.data.entity} · ${node.data.sourceName || '來源未標示'}`;
-  return { ...node, sourcePosition: 'right', targetPosition: 'left', data: { ...node.data, label: <div className={`graph-node-label kind-${node.data.kind}`}><strong>{node.data.displayName || node.data.entity}</strong><div className="graph-node-subtitle">{subtitle}</div>{node.data.kind === 'entity' && <button type="button" className="graph-node-info nodrag" data-node-details="true" title="查看欄位與 Mapping（也可按右鍵）" aria-label={`查看 ${node.data.displayName || node.data.entity} 的欄位與 Mapping`}>i</button>}</div> } };
+  return { ...node, sourcePosition: 'right', targetPosition: 'left', data: { ...node.data, label: <div className={`graph-node-label kind-${node.data.kind}`}><strong>{node.data.displayName || node.data.entity}</strong><div className="graph-node-subtitle">{subtitle}</div>{node.data.kind === 'entity' && <button type="button" className="graph-node-info nodrag" data-node-details="true" title="查看欄位與對應設定（也可按右鍵）" aria-label={`查看 ${node.data.displayName || node.data.entity} 的欄位與對應設定`}>i</button>}</div> } };
 }
 function writeSnapshot(projectId, snapshot) {
   if (!snapshot) return;
@@ -200,14 +200,14 @@ function ConceptMappingPanel({ concept, projectId, paging, onLoadMore, onClose }
   const ingestion = mapping.ingestion || {};
   const propertyCount = Object.keys(mapping.properties || {}).length;
   const relationCount = Object.keys(mapping.relations || {}).length;
-  return <><button type="button" className="graph-detail-backdrop" aria-label="關閉概念節點資訊" onClick={onClose} /><aside className="graph-detail-panel graph-detail-panel--concept" role="dialog" aria-modal="true" aria-label="概念節點詳細資訊與 Mapping YAML">
+  return <><button type="button" className="graph-detail-backdrop" aria-label="關閉概念節點資訊" onClick={onClose} /><aside className="graph-detail-panel graph-detail-panel--concept" role="dialog" aria-modal="true" aria-label="概念節點詳細資訊與對應設定 YAML">
     <div className="row-between"><Badge>概念節點</Badge><button ref={closeButton} onClick={onClose}>關閉</button></div>
     <h2 style={{ marginTop: 20 }}>{concept.label || concept.entity}</h2>
-    <p className="muted">Entity key：<code>{concept.entity}</code></p>
-    {loading ? <Loading text="正在讀取 Mapping…" /> : error ? <Notice error={error} /> : <>
+    <p className="muted">資料類型識別碼：<code>{concept.entity}</code></p>
+    {loading ? <Loading text="正在讀取對應設定…" /> : error ? <Notice error={error} /> : <>
       <section className="card" style={{ margin: '18px 0' }}><h3>節點資訊</h3>
         <dl style={{ display: 'grid', gridTemplateColumns: 'minmax(110px, auto) 1fr', gap: '9px 14px', margin: 0 }}>
-          <dt className="muted">建立時間</dt><dd style={{ margin: 0 }}>{details.created_at || '未記錄（此 Mapping 建立於時間記錄功能加入之前）'}</dd>
+          <dt className="muted">建立時間</dt><dd style={{ margin: 0 }}>{details.created_at || '未記錄（此對應設定建立於時間記錄功能加入之前）'}</dd>
           <dt className="muted">來源</dt><dd style={{ margin: 0 }}>{concept.sourceName || '未標示來源'}</dd>
           <dt className="muted">來源資料表</dt><dd style={{ margin: 0 }}>{ingestion.source_table || mapping.source?.table || '—'}</dd>
           <dt className="muted">主鍵</dt><dd style={{ margin: 0 }}>{ingestion.primary_key || '—'}</dd>
@@ -227,7 +227,7 @@ function ConceptMappingPanel({ concept, projectId, paging, onLoadMore, onClose }
           <button type="button" className="primary" onClick={onLoadMore} disabled={paging?.loading || (paging?.loaded > 0 && !paging?.has_more)}>{paging?.loading ? '載入中…' : paging?.loaded ? '載入下一批' : '載入實例'}</button>
         </div>
       </section>}
-      <div className="row-between" style={{ margin: '20px 0 8px' }}><h3 style={{ margin: 0 }}>Mapping YAML</h3><button onClick={copyYaml}>{copied ? '已複製' : '複製 YAML'}</button></div>
+      <div className="row-between" style={{ margin: '20px 0 8px' }}><h3 style={{ margin: 0 }}>對應設定 YAML</h3><button onClick={copyYaml}>{copied ? '已複製' : '複製 YAML'}</button></div>
       <pre className="graph-detail-yaml">{details.yaml}</pre>
     </>}
   </aside></>;
@@ -263,7 +263,7 @@ function VocabularyPanel({ projectId, onClose }) {
     <h2 style={{ marginTop: 20 }}>已收錄詞彙</h2>
     <p className="muted">保留各來源原始寫法與欄位位置。相似寫法分開顯示，不代表系統已判定它們相同。</p>
     <form className="actions" onSubmit={search} style={{ margin: '16px 0' }}><input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="搜尋詞彙或資料類型" aria-label="搜尋詞彙表" /><button type="submit">搜尋</button></form>
-    {error ? <Notice error={error} /> : loading && !items.length ? <Loading text="正在讀取詞彙…" /> : !items.length ? <Empty title="目前沒有符合的詞彙">在 Mapping 中選取「納入詞彙表」的欄位並重新發布後，詞彙會出現在這裡。</Empty> : <>
+    {error ? <Notice error={error} /> : loading && !items.length ? <Loading text="正在讀取詞彙…" /> : !items.length ? <Empty title="目前沒有符合的詞彙">在對應設定中選取「納入詞彙表」的欄位並重新發布後，詞彙會出現在這裡。</Empty> : <>
       <div className="table-scroll"><table><thead><tr><th>原始詞值</th><th>資料類型／欄位</th><th>來源</th><th>筆數</th></tr></thead><tbody>{items.map((item) => <tr key={item.term_id}><td>{item.value}</td><td>{item.entity_label} · {item.property_label || item.property}</td><td>{item.source_name} · {item.source_table}.{item.source_column}</td><td>{item.occurrences}</td></tr>)}</tbody></table></div>
       <div className="row-between" style={{ marginTop: 14 }}><small>{items.length} 筆已載入{loading ? ' · 載入中…' : ''}</small>{hasMore && <button disabled={loading} onClick={() => setOffset((current) => current + pageSize)}>載入更多</button>}</div>
     </>}
@@ -384,7 +384,7 @@ function LazyProjectedGraph({ projectId }) {
       setNodes(summaries); setRevision(graph.model_revision); setVocabularyEnabled(graph.vocabulary_enabled);
       setGroupsOffset(graph.groups.length); setMoreGroups(graph.has_more);
       setViewport(restore ? saved.viewport : null); setActiveLayout(restore ? saved.activeLayout || 'network' : 'network');
-      setStatus('點概念展開實例；點節點上的 i 或按右鍵查看欄位與 Mapping。');
+      setStatus('點概念展開實例；點節點上的 i 或按右鍵查看欄位與對應設定。');
       setReady(true);
       // With a single group there is nothing to choose: open it so the data types show right away.
       const selected = (graph.selected_group && summaries.find((item) => item.data.group.id === graph.selected_group.id))
@@ -694,7 +694,7 @@ function LazyProjectedGraph({ projectId }) {
       {error && <Notice error={error} onRetry={reset} />}
     </div>
     <div className="graph-canvas-workspace" style={{ flex: 1, minHeight: 160 }}>
-      {!ready ? <Loading text="正在載入圖譜…" /> : !nodes.length ? !error && <Empty title="還沒有可探索的資料類型">請先到資料模型建立 Entity。</Empty> : <ReactFlow nodes={nodes} edges={visibleEdges} onlyRenderVisibleElements onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onNodeClick={click} onNodeContextMenu={openConceptDetails} onInit={setFlow} onMoveEnd={(_, value) => setViewport(value)} fitView={!viewport} fitViewOptions={{ padding: .25, maxZoom: 1.1 }}><Controls /><MiniMap pannable zoomable ariaLabel="圖譜小地圖" nodeColor={(node) => graphNodeColor(node, metadata)} nodeStrokeWidth={0} maskColor="rgba(23, 44, 59, .08)" /><Background /></ReactFlow>}
+      {!ready ? <Loading text="正在載入圖譜…" /> : !nodes.length ? !error && <Empty title="還沒有可探索的資料類型">請先到資料模型建立資料類型。</Empty> : <ReactFlow nodes={nodes} edges={visibleEdges} onlyRenderVisibleElements onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onNodeClick={click} onNodeContextMenu={openConceptDetails} onInit={setFlow} onMoveEnd={(_, value) => setViewport(value)} fitView={!viewport} fitViewOptions={{ padding: .25, maxZoom: 1.1 }}><Controls /><MiniMap pannable zoomable ariaLabel="圖譜小地圖" nodeColor={(node) => graphNodeColor(node, metadata)} nodeStrokeWidth={0} maskColor="rgba(23, 44, 59, .08)" /><Background /></ReactFlow>}
       {selected && <InstancePanel key={selected.id} node={selected} projectId={projectId} onClose={() => setSelected(null)} onSave={save} />}
       {conceptDetails && <ConceptMappingPanel key={conceptDetails.entity} concept={conceptDetails} projectId={projectId} paging={entityPaging[conceptDetails.entity]} onLoadMore={() => loadNextEntityBatch(conceptDetails.entity)} onClose={() => setConceptDetails(null)} />}
       {vocabularyOpen && <VocabularyPanel projectId={projectId} onClose={() => setVocabularyOpen(false)} />}
