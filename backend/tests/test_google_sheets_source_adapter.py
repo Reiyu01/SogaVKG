@@ -58,7 +58,10 @@ class GoogleSheetsSourceAdapterTests(unittest.TestCase):
     def test_inspects_worksheet_and_reads_rows(self):
         schema = self.adapter.inspect_schema()
         self.assertEqual(schema["tables"][0]["name"], "Assets")
-        self.assertEqual(schema["tables"][0]["columns"][2]["type"], "number")
+        # Live worksheets report headers only; column types are inferred later
+        # from sample rows (data preflight) instead of reading the whole sheet.
+        self.assertEqual(schema["tables"][0]["columns"][2], {"name": "quantity", "type": "unknown", "nullable": None, "default": None, "primary_key": False})
+        self.assertEqual(schema["tables"][0]["sample_rows"][0], {"id": 1, "name": "Camera", "quantity": 2})
         self.assertEqual(self.adapter.find_rows("Assets", "id", 1, 1)[0]["name"], "Camera")
 
     def test_finds_numeric_key_when_graph_url_passes_it_as_string(self):
@@ -75,8 +78,8 @@ class GoogleSheetsSourceAdapterTests(unittest.TestCase):
         adapter = GoogleSheetsSourceAdapter({"spreadsheet_id": "sheet-id", "credential_ref": "ref"}, FakeSpreadsheet([sheet]))
 
         self.assertEqual(adapter.inspect_schema()["tables"][0]["columns"], [
-            {"name": "name", "type": "string", "nullable": False, "default": None, "primary_key": False},
-            {"name": "url", "type": "string", "nullable": False, "default": None, "primary_key": False},
+            {"name": "name", "type": "unknown", "nullable": None, "default": None, "primary_key": False},
+            {"name": "url", "type": "unknown", "nullable": None, "default": None, "primary_key": False},
         ])
 
     def test_reports_worksheet_for_interior_blank_header(self):

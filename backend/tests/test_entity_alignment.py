@@ -45,8 +45,9 @@ class EntityAlignmentTests(unittest.TestCase):
             (mappings / "ticket.yaml").write_text("entity: MaintenanceTickets\nproperties: {asset_code: {column: asset_code}}\nrelations:\n  related_to:\n    ingestion: {foreign_key: asset_code, target_key: asset_code}\n    target: {entity: Assets}\n", encoding="utf-8")
             mapper = SemanticMapper(mappings)
             description = build_schema_description(mapper, mapping_relations=mapping_relations(mapper))
-            self.assertIn("若前一步是 Assets，下一步查 MaintenanceTickets", description)
-            self.assertIn("Assets.asset_code 比對本步 MaintenanceTickets.asset_code", description)
+            # The ReAct agent may follow a relation in either direction.
+            self.assertIn("relation_id=mapping:MaintenanceTickets:related_to: 可雙向 handoff", description)
+            self.assertIn("Assets.asset_code 可連到 MaintenanceTickets.asset_code，反向亦可", description)
 
 
 if __name__ == "__main__":
