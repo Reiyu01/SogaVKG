@@ -109,6 +109,20 @@ def _mapping_write(method):
     return locked
 
 
+def validate_entity_name(entity: Any) -> str:
+    """Reject Entity names that cannot be used safely as a mapping file name."""
+    if not isinstance(entity, str) or not entity.strip():
+        raise ValueError("mapping.entity is required")
+    if (
+        entity != entity.strip()
+        or entity.startswith(".")
+        or any(character in entity for character in ("/", "\\"))
+        or any(ord(character) < 32 for character in entity)
+    ):
+        raise ValueError(f"Invalid entity name: {entity!r}")
+    return entity
+
+
 class MappingService:
     def __init__(self, mapping_dir: str | Path):
         self.mapping_dir = Path(mapping_dir)
@@ -116,6 +130,18 @@ class MappingService:
             parents=True,
             exist_ok=True,
         )
+
+    def _mapping_path(self, entity: Any) -> Path:
+        """Return the YAML file for ``entity``, kept inside this mapping directory.
+
+        Entity names come from API requests and become file names, so a name
+        such as ``../../other-project/mappings/x`` must never leave the project.
+        """
+        validate_entity_name(entity)
+        path = self.mapping_dir / f"{entity.lower()}.yaml"
+        if path.resolve().parent != self.mapping_dir.resolve():
+            raise ValueError(f"Invalid entity name: {entity!r}")
+        return path
 
     def list_mappings(self) -> list[dict[str, Any]]:
         result = []
@@ -135,7 +161,10 @@ class MappingService:
         entity: str,
     ) -> dict[str, Any] | None:
 
-        file_path = self.mapping_dir / f"{entity.lower()}.yaml"
+        try:
+            file_path = self._mapping_path(entity)
+        except ValueError:
+            return None
 
         if not file_path.exists():
             return None
@@ -158,14 +187,7 @@ class MappingService:
     ) -> Path:
 
         entity = mapping.get("entity")
-
-        if not entity:
-            raise ValueError(
-                "mapping.entity is required"
-            )
-
-        file_name = f"{entity.lower()}.yaml"
-        file_path = self.mapping_dir / file_name
+        file_path = self._mapping_path(entity)
 
         # The concept's creation time belongs to its first Mapping record.
         # Updating its label, columns, or relations must never reset that time.
@@ -216,7 +238,10 @@ class MappingService:
         entity: str,
     ) -> bool:
 
-        file_path = self.mapping_dir / f"{entity.lower()}.yaml"
+        try:
+            file_path = self._mapping_path(entity)
+        except ValueError:
+            return False
 
         if not file_path.exists():
             return False
@@ -255,9 +280,10 @@ class MappingService:
             else:
                 item.pop("metadata", None)
             prepared.append((item, entity not in existing or bool(metadata.get("created_at"))))
-        desired_files = {f"{mapping['entity'].lower()}.yaml" for mapping, _ in prepared}
-        for mapping, assign_created_at in prepared:
-            file_path = self.mapping_dir / f"{mapping['entity'].lower()}.yaml"
+        # Check every name before writing so a bad one cannot leave a half-replaced draft.
+        paths = [self._mapping_path(mapping.get("entity")) for mapping, _ in prepared]
+        desired_files = {path.name for path in paths}
+        for (mapping, assign_created_at), file_path in zip(prepared, paths):
             if existing.get(mapping["entity"]) != mapping or not file_path.exists():
                 self.save_mapping(mapping, assign_created_at=assign_created_at, preserve_graph_group=preserve_graph_group)
         for file_path in self.mapping_dir.glob("*.yaml"):

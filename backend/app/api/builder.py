@@ -5,7 +5,7 @@ import hashlib
 import re
 import sqlite3
 from asyncio import to_thread
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pathlib import Path
 import shutil
 import os
@@ -37,6 +37,7 @@ from typing import Annotated, Any, Literal
 from app.semantic.model_revision import model_fingerprint, model_fingerprint_from_mappings
 from app.services.mapping_service import (
     MappingService, load_mapping_file, mapping_catalog, mapping_manifest, mapping_write_lock,
+    validate_entity_name,
 )
 from app.services.project_graph_schema import project_graph_schema
 from app.services.data_quality import preview_mappings_by_source
@@ -131,6 +132,11 @@ class MappingRequest(BaseModel):
     display_property: str | None = None
     relations: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("entity")
+    @classmethod
+    def _safe_entity(cls, value: str) -> str:
+        return validate_entity_name(value)
 
 class MappingReplaceRequest(BaseModel):
     project_id: str
@@ -3043,11 +3049,17 @@ def _finish_published_build(request: BuildRequest, background_tasks: BackgroundT
 @router.get("/build/{job_id}")
 def get_build_status(
     job_id: str,
+    project_id: str | None = None,
 ):
 
     job = get_job(
         job_id
     )
+
+    # Non-admin callers are authorized for the project_id they pass, so a job
+    # from any other project must look the same as a missing one.
+    if job is not None and project_id is not None and job.to_dict().get("project_id") != project_id:
+        job = None
 
     if job is None:
         raise HTTPException(

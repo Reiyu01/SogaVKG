@@ -451,7 +451,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
     const timer = setInterval(async () => {
         try {
         const res = await authenticatedFetch(
-            apiUrl(`/builder/build/${jobId}`)
+            apiUrl(`/builder/build/${encodeURIComponent(jobId)}?project_id=${encodeURIComponent(projectId)}`)
         );
 
         if (!res.ok) {
@@ -494,7 +494,7 @@ export default function BuildPage({ projectId: fixedProjectId, initialSourceId =
     }, 1200);
 
     return () => clearInterval(timer);
-    }, [jobId, fixedProjectId, navigate, saveToResourceLibrary, resourceVisibilityScope, knowledgeName]);
+    }, [jobId, projectId, fixedProjectId, navigate, saveToResourceLibrary, resourceVisibilityScope, knowledgeName]);
 
 async function recommendVocabularyFields() {
   const selected = entities.filter((entity) => selectedTables.includes(mappingKey(entity)));
