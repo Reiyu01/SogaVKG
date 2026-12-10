@@ -6,7 +6,7 @@
 
 ## 介面
 
-- 在 `backend/` 執行 `python3 -m app.workers.automation_worker`。`main()` 會安裝 `SIGINT`、`SIGTERM` 處理常式，每輪向 SQLite 取得到期流程，並於一輪處理完後等待 5 秒。 [automation_worker.py:main] [../repositories/platform_state.py:PlatformStateRepository.claim_due_automation_flows]
+- 在 `backend/` 執行 `python3 -m app.workers.automation_worker`。`main()` 會安裝 `SIGINT`、`SIGTERM` 處理常式，每輪向平台資料庫認領到期流程，並於一輪處理完後等待 5 秒。 [automation_worker.py:main] [../repositories/platform_state.py:PlatformStateRepository.claim_due_automation_flows]
 
 ## 不變條件
 
@@ -20,7 +20,7 @@
 
 ## 結構與風險
 
-- **排程認領與執行分開提交。** SQLite 先推進整批到期流程的 `next_run_at`，worker 再逐一執行。若程序在兩步之間中止，已認領的流程可能跳過當期執行。[認領](../repositories/platform_state.py#L1564)／[輪詢](./automation_worker.py#L91)
+- **排程認領與執行分開提交。** 先推進整批到期流程的 `next_run_at`，worker 再逐一執行。若程序在兩步之間中止，已認領的流程可能跳過當期執行。[認領](../repositories/platform_state.py#L1564)／[輪詢](./automation_worker.py#L91)
 - **資料變更快照先於動作提交。** 快照保存後若流程失敗，下一輪以新快照為基準，可能略過原差異。比較範圍為當次讀取的最多 500 筆資料。[快照與執行](./automation_worker.py#L50)
 
 ## 驗證

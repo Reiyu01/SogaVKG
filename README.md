@@ -4,6 +4,8 @@ SogaVKG 是把分散的表格資料轉成可理解、可探索、可查詢知識
 
 平台採用**即時投影**。系統依 Mapping 從 SQLite、PostgreSQL、Google Sheets、HTTP JSON 或上傳資料讀取並顯示圖譜。Builder 發布保存 Mapping 版本，圖譜繼續從設定的來源讀取資料。
 
+> 📘 **完整技術文件**：[docs/TECHNICAL_OVERVIEW.md](./docs/TECHNICAL_OVERVIEW.md) 彙整定位、架構、功能清單、資料持久化、AI 查詢、安全、部署、測試結果、已知限制，以及「已實作／規劃」對照表，可直接交給他人或 AI agent 撰寫計畫書與簡報。
+
 ## System Overview
 
 React/Vite 前端以 Cookie 工作階段呼叫 FastAPI，外部程式以專案 API Key 呼叫整合端點。API 啟動時載入後端設定，掛載權限、請求大小限制與 CORS 中介層，再註冊路由。自動化排程 worker 是獨立程序，和 API 共用平台狀態。[前端 API](./frontend/src/api.js)／[API 啟動](./backend/app/main.py)／[Worker](./backend/app/workers/README.md)
@@ -54,10 +56,17 @@ flowchart LR
 | 位置 | 內容 |
 | --- | --- |
 | `SOGAVKG_DATABASE_URL`；未設定時為 `PLATFORM_STATE_DB_PATH`，預設 `backend/data/platform_state.db` | 平台資料庫（PostgreSQL 或 SQLite）保存帳號、權限、來源設定、加密憑證、Mapping 版本、建置／查詢稽核、索引、文件和自動化工作狀態。結構由 Alembic 管理。[平台狀態規格](./backend/app/repositories/README.md)／[連線層](./backend/app/core/database.py) |
-| `SOGAVKG_PROJECT_MAPPING_DIR`，預設 `semantic/projects` | 每專案 `{project_id}/mappings/` 保存活躍模型的 YAML，Builder、Query 與多個流程共用。發布版本另外保存於平台資料庫。[設定](./backend/app/core/config.py)／[查詢載入](./backend/app/api/query.py#L51) |
+| `SOGAVKG_PROJECT_MAPPING_DIR`，預設 `semantic/projects` | 每專案 `{project_id}/mappings/` 保存活躍模型的 YAML，Builder、Query 與多個流程共用。**此目錄不在 Git（`.gitignore` 排除）也不在平台資料庫**；平台資料庫只保存已發布的版本快照。見下方[Mapping YAML 注意事項](#mapping-yaml-注意事項)。[設定](./backend/app/core/config.py)／[查詢載入](./backend/app/api/query.py#L53) |
 | `SOGAVKG_PROJECT_IMPORT_DIR`，預設 `backend/data/project_imports` | 專案上傳、個人工作區與資源庫的檔案區，含原檔、metadata、列快取，以及 SQLite 模式下的整理資料集。[設定](./backend/app/core/config.py)／[資源庫](./backend/app/api/resource_library.py#L26)／[列快取](./backend/app/services/upload_snapshot.py) |
 | `SOGAVKG_DATA_DIR`，預設 `backend/data` | SQLite 模式下，文件流程結果在 `document_pipelines/{project_id}/{pipeline_id}.sqlite3`，由流程發布並登錄為專案來源；PostgreSQL 模式改存 `doc_…` schema。[文件發布](./backend/app/api/pipelines.py#L337) |
 | Adapter 指向的位置 | 平台記錄來源設定，各 adapter 連到原始來源、上傳或整理資料。SQLite 和 PostgreSQL adapter 可寫回部分已 Mapping 欄位。[來源規格](./backend/app/adapters/README.md) |
+
+### Mapping YAML 注意事項
+
+圖譜與 AI 查詢讀的是磁碟上的專案 Mapping YAML。預設目錄 `semantic/projects/` 位於程式碼目錄內且被 Git 忽略，所以**換目錄、重新 clone、換機器或重建容器後，專案、來源與版本紀錄都還在資料庫，但 YAML 不見，專案會變成沒有任何實體**。
+
+- **預防**：正式環境把 `SOGAVKG_PROJECT_MAPPING_DIR` 設到程式碼目錄以外的持久化路徑（例如 `/var/lib/sogavkg/projects`），並和平台資料庫一起備份與搬移。
+- **補救**：專案若發布過，到「資料模型 → 版本」還原最近的版本（`POST /builder/projects/{project_id}/mapping-versions/{version}/restore`），系統會把該版本寫回 YAML 目錄。未發布的草稿只存在 YAML，遺失後無法找回。
 
 ## Subdirectories & System Boundaries
 
@@ -68,7 +77,7 @@ flowchart LR
 | [tools](./tools/README.md) | Google Sheets／Google Drive 批次建置、續跑、關係補建。 |
 | [examples](./examples/README.md) | 合成資料與實驗室圖譜兩階段建置範例。 |
 
-- `semantic/` 放置歷史範例 Mapping 與 ontology 定義。建立專案時可選匯入 `semantic/mappings/`。現行專案載入從各專案的 Mapping 目錄讀取。[相容匯入](./backend/app/api/builder.py#L537)／[語意載入](./backend/app/semantic/mapper.py)
+- `semantic/` 放置歷史範例 Mapping 與 ontology 定義。建立專案時可選匯入 `semantic/mappings/`。現行專案載入從各專案的 Mapping 目錄讀取。[相容匯入](./backend/app/api/builder.py#L606)／[語意載入](./backend/app/semantic/mapper.py)
 - `backend/data/` 中受版控的 SQL、範本與示範資料支援開發及範例。各專案的 runtime 狀態由啟動設定決定。[後端資料邊界](./backend/README.md)
 - `docs/` 保存 API、整合與操作說明；`legacy/` 保存以 `.txt` 封存的前後端歷史程式。[API 規格](./docs/API_SPEC.md)／[歷史程式](./legacy/README.md)
 
@@ -88,20 +97,23 @@ flowchart LR
 
 | 優先級 | 發現與可能影響 | 程式碼與模組規格 |
 | --- | --- | --- |
-| 高 | **儲存草稿就可能改變線上圖譜及查詢。** 建置 UI 在驗證、預覽及使用者最後確認前就儲存 Mapping。查詢以同一組 YAML 為準，取消或失敗後仍會讀到該次儲存，還原版本也會寫進此目錄。 | [前端發布流程](./frontend/src/pages/BuildPage.jsx#L918)／[查詢載入](./backend/app/api/query.py#L51)／[API 風險](./backend/app/api/README.md#結構與風險) |
+| 高 | **儲存草稿就可能改變線上圖譜及查詢。** 建置 UI 在驗證、預覽及使用者最後確認前就儲存 Mapping。查詢以同一組 YAML 為準，取消或失敗後仍會讀到該次儲存，還原版本也會寫進此目錄。 | [前端發布流程](./frontend/src/pages/BuildPage.jsx#L620)／[查詢載入](./backend/app/api/query.py#L53)／[API 風險](./backend/app/api/README.md#結構與風險) |
 | 高 | **文件發布中途失敗可能留下已寫入的列。** 文件 SQLite、來源資料、Mapping 與執行狀態分段提交，後段出錯後，同一執行的重試可能重複加入列。 | [文件發布](./backend/app/api/pipelines.py#L337) |
-| 高 | **AI 查詢缺少整次執行預算。** 同步與 SSE 的工具代理設極高的遞迴上限。獨立 planner/session 的步驟和列數預算未套進現行 AI API。 | [AI 查詢](./backend/app/services/nl_query_graph.py#L643)／[服務風險](./backend/app/services/README.md#結構與風險) |
+| 高 | **AI 查詢缺少整次執行預算。** 同步與 SSE 的工具代理設極高的遞迴上限。獨立 planner/session 的步驟和列數預算未套進現行 AI API。 | [AI 查詢](./backend/app/services/nl_query_graph.py#L668)／[服務風險](./backend/app/services/README.md#結構與風險) |
 | 中 | **資料異動排程先保存差異，再執行流程。** 快照提交後若執行失敗，下一輪可能跳過該批差異；偵測只比較該次取得的最多 500 筆。 | [Worker](./backend/app/workers/automation_worker.py#L50)／[Worker 規格](./backend/app/workers/README.md) |
-| 中 | **同一分頁切換登入可能恢復先前使用者內容。** 圖譜實例與 AI 對話的 sessionStorage 以專案為鍵，登出未清除。下一位也可存取同專案的使用者可能看到先前的本機狀態。 | [圖譜快取](./frontend/src/LazyProjectedGraph.jsx#L77)／[對話快取](./frontend/src/pages/AskPage.jsx#L33)／[登出](./frontend/src/auth.jsx#L17) |
-| 中 | **批次續跑規則不一致。** Sheets 的 `--resume` 與指定 `--manifest` 的重建行為不同，完整舊清單可能重新排入完成的表。Drive 另有收據對帳，API 收據在程序中止時可能停留在處理中。 | [Sheets CLI](./tools/bulk_auto_build.py#L675)／[CLI 契約](./tools/README.md)／[收據處理](./backend/app/api/builder.py#L1434) |
+| 中 | **同一分頁切換登入可能恢復先前使用者內容。** 圖譜實例與 AI 對話的 sessionStorage 以專案為鍵，登出未清除。下一位也可存取同專案的使用者可能看到先前的本機狀態。 | [圖譜快取](./frontend/src/LazyProjectedGraph.jsx#L87)／[對話快取](./frontend/src/pages/AskPage.jsx#L14)／[登出](./frontend/src/auth.jsx#L17) |
+| 中 | **批次續跑規則不一致。** Sheets 的 `--resume` 與指定 `--manifest` 的重建行為不同，完整舊清單可能重新排入完成的表。Drive 另有收據對帳，API 收據在程序中止時可能停留在處理中。 | [Sheets CLI](./tools/bulk_auto_build.py#L675)／[CLI 契約](./tools/README.md)／[收據處理](./backend/app/api/builder.py#L1597) |
+| 中 | **欄名過長的整理資料集仍為 SQLite。** PostgreSQL 識別字上限 63 bytes，欄位名稱超過此長度（約 21 個中文字）的整理資料集無法建成 PostgreSQL 資料表，會保留為 SQLite 檔。可正常讀取，但不享有 PostgreSQL 的並行寫入與備份。 | [資料表管理](./backend/app/services/managed_tables.py)／[搬移腳本](./backend/scripts/migrate_platform_state_to_postgres.py) |
 | 中 | **主要模組責任集中。** `builder.py` 與 `BuildPage.jsx` 各自承擔多個子流程，`platform_state.py` 集中各領域資料表與寫入行為。跨流程問題常需同時追蹤 UI、路由、服務與檔案。 | [API 規格](./backend/app/api/README.md)／[前端頁面規格](./frontend/src/pages/README.md)／[儲存層規格](./backend/app/repositories/README.md) |
 
 ## System Verification
 
-- 後端從 `backend/` 執行 `PYTHONPATH=. python -m unittest discover -s tests -v`。本次使用現有 Python 3.10 venv 與暫存資料目錄。工作樹 107 項測試，5 項失敗、7 項錯誤；用相同環境執行 `HEAD` 的 106 項測試，重現同一組 12 項問題。工作樹新增的上傳快取測試通過。正式部署文件要求 Python 3.12。
-- 前端從 `frontend/` 執行 `node --test tests/*.test.js`、`npm run lint` 與 `npm run build`。三項指令均完成，lint 有 29 項警告，build 提示主要 chunk 大於 500 kB。
-- 核對開發模式實際產生的 FastAPI OpenAPI，134 條 HTTP 路由與文件索引一致。[HTTP 路由索引](./backend/app/api/README.md#http-路由索引)
-- 掃描以目前工作樹為準。目錄規格涵蓋應用程式、CLI 與示範腳本；指南、歷史快照、SQL／YAML 範例及測試依其與執行路徑的關係引用。外部資料庫、Google、郵件與模型服務的實際部署連線未在本次驗證執行。
+2026-12-10 對 `main`（`e90771e`）實測：
+
+- 後端：在 `backend/` 執行 `python -m pytest`（SQLite 模式）：137 通過、6 略過（PostgreSQL 專用）、1 失敗。失敗的是 `test_project_api_keys.py::test_key_is_denied_after_membership_is_removed`，為既知問題，另案處理。CI 以 Python 3.12 在 SQLite 與 PostgreSQL 16 各跑一次。
+- 前端：`npm run lint` 通過（29 個警告）、`npm run build` 通過（主程式 chunk 約 228 kB）、`npm test` 3 項全過。CI 另跑 Playwright 端對端測試（主要流程與手機版）。
+- FastAPI OpenAPI 共 137 個 HTTP 操作，路由索引見 [API 規格](./backend/app/api/README.md#http-路由索引)。
+- 外部資料庫、Google、郵件與模型服務的實際部署連線未在本次驗證執行。
 
 ## 想解決什麼問題？
 
@@ -127,6 +139,11 @@ SogaVKG 讓資料具有一致且可查詢的語意：
 | Mapping 版本 | Builder 發布建立 Mapping 版本，可檢視紀錄並將定義還原到專案 YAML。 |
 | 圖譜探索 | 顯示概念圖、資料節點、節點屬性與關係展開。合格來源可寫回已 Mapping 的非鍵欄位。 |
 | 查詢 | 設定相容模型服務後，可使用 Mapping 驅動的自然語言查詢。 |
+| 資料導入預檢 | 建模前剖析欄位、全表檢查主鍵、AI 建議實體與主鍵策略、找出跨表關係候選，可建立整理資料集。 |
+| 文件流程 | 以模型從文件抽取結構化列，人工審閱核准後發布成專案來源與 Mapping。 |
+| 自動化 | 手動、Webhook、排程或資料異動觸發的流程，含人工核准、平台通知、Gmail、Sheets、Calendar 與 Webhook 動作。 |
+| 外部整合 | 專案 API Key 呼叫 AI 查詢與 Auto-build；`tools/` 提供 Google Sheets／Drive 批次建置 CLI。 |
+| 範例專案 | 專案列表可一鍵建立「校園資產管理（範例）」，直接探索圖譜與試問 AI。 |
 
 產品規劃與已知待辦見 [TODO.md](TODO.md)。
 
@@ -239,6 +256,8 @@ SOGAVKG_DATABASE_URL=postgresql+psycopg://sogavkg:<密碼>@localhost:5432/sogavk
 4. 在 `backend/.env` 設定 `SOGAVKG_DATABASE_URL` 並啟動 API 與 worker，確認登入、專案列表、圖譜查詢與 API Key 正常後再開放使用者。
 5. `SOGAVKG_TOKEN_ENCRYPTION_KEY` 必須沿用原值，否則已加密的來源憑證與 Google refresh token 會失效。
 
+已知限制：欄位名稱超過 63 bytes（PostgreSQL 識別字上限，約 21 個中文字）的整理資料集無法搬進 PostgreSQL，會保留為 SQLite 檔繼續使用。
+
 原 SQLite 檔與資料集檔案都不會被修改或刪除。開放使用者之前若要退回，移除 `SOGAVKG_DATABASE_URL` 重啟即可；切換後新寫入的資料不會回寫到 SQLite。若部分資料集搬移失敗，修正後可用 `--data-only` 重跑，已搬過的會略過。
 
 #### 備份與搬機
@@ -247,7 +266,7 @@ SOGAVKG_DATABASE_URL=postgresql+psycopg://sogavkg:<密碼>@localhost:5432/sogavk
 
 - 平台資料庫：PostgreSQL 請以 `pg_dump -Fc` 排程備份；SQLite 為 `SOGAVKG_DATA_DIR` 下的 `platform_state.db`（或 `PLATFORM_STATE_DB_PATH`）。
 - `SOGAVKG_DATA_DIR`：SQLite 模式下的文件流程發布資料庫。
-- `SOGAVKG_PROJECT_MAPPING_DIR`：各專案 Mapping YAML。
+- `SOGAVKG_PROJECT_MAPPING_DIR`：各專案 Mapping YAML（**不在 Git 也不在資料庫**，遺失後專案會變空，務必備份）。
 - `SOGAVKG_PROJECT_IMPORT_DIR`：專案匯入原檔、資料集 metadata、資源庫檔案，以及 SQLite 模式下的整理資料集。
 - 原始 SQLite 檔案（如果來源不是外部 PostgreSQL／Google Sheets）。
 
@@ -303,31 +322,43 @@ Google Sheets API 有每分鐘讀取額度。平台會快取短時間內的 sche
 
 ## 驗證與檢查
 
-後端測試不需要 Neo4j 或示範資料：
+後端測試不需要外部服務或示範資料：
 
 ```bash
 cd backend
-PYTHONPATH=. python3 -m unittest discover -s tests -v
+pip install pytest httpx
+python -m pytest -q
+# 對 PostgreSQL 跑同一套測試（每個測試使用獨立 schema）
+SOGAVKG_TEST_DATABASE_URL=postgresql+psycopg://sogavkg@localhost:5432/sogavkg_test python -m pytest -q
 ```
 
 前端檢查：
 
 ```bash
 cd frontend
-node --test tests/*.test.js
+npm test            # node --test tests/*.test.js
 npm run lint
 npm run build
+npm run test:e2e    # Playwright 端對端測試，會自動啟動後端
 ```
 
 ## 專案結構
 
 ```text
-backend/app/          FastAPI API、資料來源 adapter、Mapping 與圖譜服務
-frontend/src/         React 操作介面
-semantic/projects/    各專案的 Mapping YAML
-backend/data/         示範資料與預設本機平台資料目錄
-tools/                批次建置 CLI
-examples/             示範腳本與合成資料
-backend/tests/        後端自動化測試
-TODO.md               已完成與規劃中的功能
+backend/app/              FastAPI API、資料來源 adapter、Mapping 與圖譜服務、自動化 worker
+backend/migrations/       Alembic 平台資料庫結構版本
+backend/scripts/          SQLite → PostgreSQL 搬移與舊版資料腳本
+backend/tests/            後端自動化測試
+backend/data/             示範資料、Mapping 範本與預設本機平台資料目錄
+frontend/src/             React 操作介面
+frontend/e2e/             Playwright 端對端測試
+frontend/public/docs/     介面內嵌的操作教學
+semantic/projects/        各專案的 Mapping YAML（預設位置，不在 Git）
+semantic/mappings/        早期範例 Mapping，建立專案時可選匯入
+tools/                    Google Sheets／Drive 批次建置 CLI
+examples/                 示範腳本與合成資料
+docs/                     技術文件、API 規格與整合指南
+legacy/                   封存的舊版程式（Neo4j 時期）
+docker-compose.postgres.yml  平台資料庫 PostgreSQL 範例
+TODO.md                   已完成與規劃中的功能
 ```

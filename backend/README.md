@@ -2,7 +2,7 @@
 
 ## 概覽
 
-後端以 FastAPI 提供資料來源建置、語意查詢與圖譜投影，以及團隊、文件流程和自動化等功能。API 與自動化背景程序各自啟動，共用 SQLite 平台狀態。 [app/main.py:app] [app/workers/automation_worker.py:main] [app/workers/automation_worker.py:state]
+後端以 FastAPI 提供資料來源建置、語意查詢與圖譜投影，以及團隊、文件流程和自動化等功能。API 與自動化背景程序各自啟動，共用平台資料庫（`SOGAVKG_DATABASE_URL` 指定的 PostgreSQL，未設定時為 SQLite 檔），結構由 Alembic（`migrations/`）管理。 [app/main.py:app] [app/workers/automation_worker.py:main] [app/workers/automation_worker.py:state]
 
 ## 子目錄與邊界
 
@@ -44,4 +44,5 @@ SOGAVKG_SMTP_FROM=SogaVKG <no-reply@example.com>
 
 ## 驗證
 
-- 從 `backend/` 執行 `PYTHONPATH=. python3 -m unittest discover -s tests -v`。
+- 從 `backend/` 執行 `python -m pytest -q`（需 `pytest`、`httpx`）。設定 `SOGAVKG_TEST_DATABASE_URL=postgresql+psycopg://…/sogavkg_test` 可對 PostgreSQL 跑同一套測試。
+- 平台資料庫從 SQLite 搬到 PostgreSQL 的步驟見[儲存庫 README](../README.md#從既有-sqlite-搬到-postgresql)；完整技術總覽見 [docs/TECHNICAL_OVERVIEW.md](../docs/TECHNICAL_OVERVIEW.md)。
