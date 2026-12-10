@@ -48,7 +48,9 @@ from sqlalchemy import BigInteger, Integer, MetaData, inspect, text  # noqa: E40
 from app.core.config import DATA_DIR, PLATFORM_STATE_DB_PATH, PROJECT_IMPORT_ROOT  # noqa: E402
 from app.core.database import get_engine, is_postgres_url, normalize_database_url, redact_url, sqlite_url  # noqa: E402
 from app.core.migrations import upgrade_platform_schema  # noqa: E402
+import app.semantic  # noqa: E402,F401  (load before the services below: mapping_service and app.semantic import each other)
 from app.services.managed_tables import ManagedTableStore, document_pipeline_schema, prepared_dataset_schema  # noqa: E402
+from app.services.prepared_dataset import prepared_dataset_directory  # noqa: E402
 
 SKIPPED_TABLES = {"alembic_version"}
 BATCH_SIZE = 1000
@@ -199,7 +201,6 @@ def migrate_managed_data(target_url: str, import_root: Path, data_dir: Path) -> 
         config = json.loads(source["config_json"])
         try:
             if source["source_type"] == "prepared_dataset":
-                from app.services.prepared_dataset import prepared_dataset_directory
                 directory = prepared_dataset_directory(import_root, config["project_id"], config["dataset_id"])
                 metadata_path = directory / "metadata.json"
                 metadata = json.loads(metadata_path.read_text(encoding="utf-8"))

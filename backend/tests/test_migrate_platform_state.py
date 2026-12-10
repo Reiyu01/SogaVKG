@@ -107,3 +107,14 @@ class MigratePlatformDataTablesTests(unittest.TestCase):
 
             # A second data-only run has nothing left to copy.
             self.assertEqual(migrate.main(["--target", target, "--data-only", "--import-root", str(import_root), "--data-dir", str(data_dir)]), 0)
+
+
+class MigrationScriptImportTests(unittest.TestCase):
+    def test_script_imports_cleanly_in_a_fresh_process(self):
+        # The test process has already imported most of app, which hid a circular
+        # import the script hit when run on its own.
+        import subprocess
+        import sys
+
+        result = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, cwd=SCRIPT.parents[1])
+        self.assertEqual(result.returncode, 0, result.stderr)
