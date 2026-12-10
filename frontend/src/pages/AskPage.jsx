@@ -71,8 +71,27 @@ function AnswerActions({ item, question, onRetry, disabled }) {
     {question && <button type="button" className="toolbar-button" disabled={disabled} onClick={() => onRetry(question)}>重新查詢</button>}
   </div>;
 }
+const formatTokens = (value) => (value === null || value === undefined ? '—' : Number(value).toLocaleString());
+function PerformanceSummary({ performance }) {
+  const calls = performance.model_call_details || [];
+  const hasModelTiming = performance.model_ms !== undefined && performance.model_ms !== null;
+  return <details style={{ marginTop: 12 }}>
+    <summary>效能摘要 · {performance.total_ms ?? '—'} ms</summary>
+    <div className="muted" style={{ marginTop: 8 }}>
+      資料結構檢索 {performance.initial_schema_ms ?? '—'} ms
+      {hasModelTiming
+        ? <> · 模型回應 {performance.model_ms} ms（{performance.model_calls ?? calls.length} 次，輸入 {formatTokens(performance.model_input_tokens)} / 輸出 {formatTokens(performance.model_output_tokens)} tokens） · 工具執行 {performance.tool_execution_ms ?? 0} ms（{performance.tool_calls ?? 0} 次）</>
+        : <> · AI 與工具流程 {performance.agent_runtime_ms ?? '—'} ms · 工具 {performance.tool_calls ?? 0} 次</>}
+      {' '}· 來源讀取 {performance.source_read_ms ?? '—'} ms · 掃描 {performance.source_rows_scanned ?? 0} 列 / {performance.source_cells_read ?? 0} 格
+    </div>
+    {calls.length > 0 && <ol className="muted" style={{ marginTop: 6, paddingLeft: 20 }}>
+      {calls.map((call, index) => <li key={index}>第 {index + 1} 次模型呼叫 · {call.duration_ms ?? '—'} ms · 輸入 {formatTokens(call.input_tokens)} / 輸出 {formatTokens(call.output_tokens)} tokens{call.error ? ` · 失敗（${call.error}）` : ''}</li>)}
+    </ol>}
+  </details>;
+}
 function Answer({ item, question, onRetry, busy }) {
-  if (item.loading) return <><Loading text={item.activity || 'AI 正在查詢資料…'} />{item.trace?.length > 0 && <ol className="step-list">{item.trace.map((step, index) => <li key={index}><span className="step-number">{step.error ? '!' : step.done ? '✓' : '…'}</span><div><strong>{step.entity || step.tool}</strong><div className="muted">{step.source || '正在選擇資料來源'}{step.done ? ` · ${step.count ?? 0} 筆${step.hasMore ? ' · 還有後續資料' : step.complete ? ' · 本次結果完整' : ''}` : ''}</div>{step.error && <small>{step.error}</small>}</div></li>)}</ol>}</>;
+  // While the model writes its answer, show the text as it arrives below the finished steps.
+  if (item.loading) return <>{!item.draft && <Loading text={item.activity || 'AI 正在查詢資料…'} />}{item.trace?.length > 0 && <ol className="step-list">{item.trace.map((step, index) => <li key={index}><span className="step-number">{step.error ? '!' : step.done ? '✓' : '…'}</span><div><strong>{step.entity || step.tool}</strong><div className="muted">{step.source || '正在選擇資料來源'}{step.done ? ` · ${step.count ?? 0} 筆${step.hasMore ? ' · 還有後續資料' : step.complete ? ' · 本次結果完整' : ''}` : ''}</div>{step.error && <small>{step.error}</small>}</div></li>)}</ol>}{item.draft && <Markdown source={item.draft} className="chat-answer-markdown markdown-body" />}</>;
   const data = item.response;
   const rows = data?.result?.data || [];
   const aggregation = data?.result?.aggregation;
@@ -96,7 +115,7 @@ function Answer({ item, question, onRetry, busy }) {
     {item.timedOut && item.activity && <p className="muted">最後進度 · {item.activity}</p>}
     {data?.reply && <Markdown source={data.reply} className="chat-answer-markdown markdown-body" />}
     {data?.notice && <p className="muted">{data.notice}</p>}
-    {performance && <details style={{ marginTop: 12 }}><summary>效能摘要 · {performance.total_ms ?? '—'} ms</summary><div className="muted" style={{ marginTop: 8 }}>資料結構檢索 {performance.initial_schema_ms ?? '—'} ms · AI 與工具流程 {performance.agent_runtime_ms ?? '—'} ms · 來源讀取 {performance.source_read_ms ?? '—'} ms · 工具 {performance.tool_calls ?? 0} 次 · 掃描 {performance.source_rows_scanned ?? 0} 列 / {performance.source_cells_read ?? 0} 格</div></details>}
+    {performance && <PerformanceSummary performance={performance} />}
     {partial && <p className="muted">以下為最後成功步驟的資料，可能尚未回答原始問題。</p>}
     {data?.result && (aggregation?.operation === 'row_count' ? <div className="card metric" style={{ marginTop: 14 }}><span>{aggregation.exact ? '符合條件的資料總筆數（精確）' : '符合條件的資料筆數'}</span><strong>{aggregation.value}</strong></div> : <><small>{aggregation?.operation === 'group_count' ? `精確分組統計 · 共 ${aggregation.total_record_count ?? data.result.count ?? rows.length} 筆來源資料` : resultLabel}</small>{rows.length ? <div className="table-scroll" style={{ marginTop: 10 }}><table><thead><tr>{fields.map((field) => <th key={field}>{field === 'related_count' ? '關聯資料筆數' : field === 'value' && aggregation?.operation === 'group_count' ? aggregation.group_by : field === 'count' && aggregation?.operation === 'group_count' ? '筆數' : field}</th>)}</tr></thead><tbody>{rows.map((row, i) => <tr key={i}>{fields.map((field) => <td key={field}>{cellText(row[field])}</td>)}</tr>)}</tbody></table></div> : <p className="muted">此步驟沒有符合的資料，可確認搜尋名稱或調整條件。</p>}</>)}
     {data?.verified_aggregations?.filter((item) => item.aggregation?.operation === 'group_count' && !(aggregation?.operation === 'group_count' && data.result?.entity === item.entity && aggregation.group_by === item.aggregation.group_by)).map((item, index) => <section className="card" style={{ marginTop: 14 }} key={`${item.entity}-${item.aggregation.group_by}-${index}`}><strong>系統精確分組統計 · {item.entity} · {item.aggregation.group_by}</strong><small style={{ display: 'block', marginTop: 5 }}>共統計 {item.aggregation.total_record_count} 筆有效資料{item.display_truncated ? `；以下顯示前 ${item.data.length} 個分組` : ''}</small><div className="table-scroll" style={{ marginTop: 10 }}><table><thead><tr><th>{item.aggregation.group_by}</th><th>筆數</th></tr></thead><tbody>{(item.data || []).map((group, groupIndex) => <tr key={`${String(group.value)}-${groupIndex}`}><td>{cellText(group.value)}</td><td>{group.count}</td></tr>)}</tbody></table></div></section>)}
@@ -179,6 +198,10 @@ export default function AskPage({ projectId }) {
             if (pending) activity = `正在查詢 ${pending.entity}…`;
             return { ...item, activity, trace };
           }));
+        } else if (event.type === 'answer_delta') {
+          setMessages((items) => items.map((item) => item.id === id ? { ...item, draft: `${item.draft || ''}${event.text || ''}` } : item));
+        } else if (event.type === 'answer_reset') {
+          setMessages((items) => items.map((item) => item.id === id ? { ...item, draft: '' } : item));
         } else if (event.type === 'complete') finalResponse = event.response;
         else if (event.type === 'error') throw new Error(event.message || '查詢失敗');
       };

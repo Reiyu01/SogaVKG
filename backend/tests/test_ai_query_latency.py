@@ -70,6 +70,59 @@ class AiQueryLatencyTests(unittest.TestCase):
             self.assertEqual(next(events)["type"], "complete")
             self.assertEqual(agent.stream.call_args.kwargs["config"]["recursion_limit"], AGENT_RECURSION_LIMIT)
 
+    def test_stream_sends_answer_text_as_it_is_generated(self):
+        from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
+
+        from app.services.nl_query_graph import NLQueryGraph
+
+        graph = NLQueryGraph.__new__(NLQueryGraph)
+        graph.schema_navigation = None
+        call = {"name": "count_records", "args": {"entity": "Asset"}, "id": "c1"}
+        agent = Mock()
+        agent.stream.return_value = iter([
+            # The first model turn says something, then calls a tool: that text is withdrawn.
+            ("messages", (AIMessageChunk(content="讓我查一下"), {})),
+            ("updates", {"model": {"messages": [AIMessage(content="讓我查一下", tool_calls=[call])]}}),
+            ("updates", {"tools": {"messages": [ToolMessage(content='{"entity": "Asset", "count": 3}', tool_call_id="c1", name="count_records")]}}),
+            # The answer turn streams; a <think> block never reaches the user.
+            ("messages", (AIMessageChunk(content="<think>先算"), {})),
+            ("messages", (AIMessageChunk(content="一下</think>共有 "), {})),
+            ("messages", (AIMessageChunk(content="3 台。"), {})),
+            ("updates", {"model": {"messages": [AIMessage(content="<think>先算一下</think>共有 3 台。")]}}),
+        ])
+        with patch.object(graph, "_make_agent", return_value=agent), patch.object(graph, "_messages", return_value=[]):
+            events = list(graph.stream_events("How many assets?"))
+
+        kinds = [event["type"] for event in events]
+        self.assertLess(kinds.index("answer_reset"), kinds.index("tool_call", 1))
+        deltas = [event["text"] for event in events if event["type"] == "answer_delta"]
+        self.assertEqual(deltas, ["讓我查一下", "共有 ", "3 台。"])
+        self.assertEqual(events[-1]["type"], "complete")
+        self.assertEqual(events[-1]["response"]["reply"], "共有 3 台。")
+        self.assertEqual(agent.stream.call_args.kwargs["stream_mode"], ["messages", "updates"])
+
+    def test_performance_reports_each_model_call(self):
+        from types import SimpleNamespace as NS
+        from uuid import uuid4
+
+        from langchain_core.messages import AIMessage
+
+        from app.services.nl_query_graph import NLQueryGraph, _ModelCallTimer
+
+        timer = _ModelCallTimer()
+        for usage in ({"input_tokens": 1200, "output_tokens": 40, "total_tokens": 1240}, None):
+            run_id = uuid4()
+            timer.on_chat_model_start({}, [], run_id=run_id)
+            message = AIMessage(content="ok", usage_metadata=usage) if usage else AIMessage(content="ok")
+            timer.on_llm_end(NS(generations=[[NS(message=message)]], llm_output=None), run_id=run_id)
+        response = NLQueryGraph._response([], [], "ok", [], {"total_ms": 10, "agent_runtime_ms": 9, "model_calls": timer.calls})
+        performance = response["query_performance"]
+        self.assertEqual(performance["model_calls"], 2)
+        self.assertEqual(performance["model_input_tokens"], 1200)
+        self.assertEqual(performance["model_output_tokens"], 40)
+        self.assertEqual([call["input_tokens"] for call in performance["model_call_details"]], [1200, None])
+        self.assertEqual(performance["model_ms"], sum(call["duration_ms"] for call in timer.calls))
+
     def test_provider_timeout_and_agent_step_limit_have_actionable_errors(self):
         for error, detail in (
             (APITimeoutError(httpx.Request("POST", "http://model.invalid")), "AI 模型回應逾時"),

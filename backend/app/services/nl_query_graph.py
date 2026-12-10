@@ -10,6 +10,7 @@ from time import perf_counter
 from typing import Any, Literal
 
 from langchain.agents import create_agent
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain.tools import tool
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -113,6 +114,11 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
+def _sum_known(values) -> int | None:
+    known = [int(value) for value in values if value is not None]
+    return sum(known) if known else None
+
+
 def _message_text(message: Any) -> str:
     content = getattr(message, "content", "")
     if isinstance(content, str):
@@ -120,6 +126,70 @@ def _message_text(message: Any) -> str:
     if isinstance(content, list):
         return "\n".join(str(item.get("text", "")) if isinstance(item, dict) else str(item) for item in content)
     return str(content or "")
+
+
+class _ModelCallTimer(BaseCallbackHandler):
+    """Record how long each model call took and how many tokens it used."""
+
+    def __init__(self):
+        self.calls: list[dict[str, Any]] = []
+        self._started: dict[Any, float] = {}
+
+    def on_chat_model_start(self, serialized, messages, *, run_id, **kwargs):
+        self._started[run_id] = perf_counter()
+
+    def on_llm_start(self, serialized, prompts, *, run_id, **kwargs):
+        self._started[run_id] = perf_counter()
+
+    def _finish(self, run_id, response=None, error: str | None = None) -> None:
+        started = self._started.pop(run_id, None)
+        if started is None:
+            return
+        usage: dict[str, Any] = {}
+        if response is not None:
+            generation = next((item for batch in response.generations for item in batch), None)
+            usage = getattr(getattr(generation, "message", None), "usage_metadata", None) or {}
+            if not usage:
+                token_usage = (response.llm_output or {}).get("token_usage") or {}
+                usage = {"input_tokens": token_usage.get("prompt_tokens"), "output_tokens": token_usage.get("completion_tokens")}
+        self.calls.append({
+            "duration_ms": round((perf_counter() - started) * 1000),
+            "input_tokens": usage.get("input_tokens"),
+            "output_tokens": usage.get("output_tokens"),
+            **({"error": error} if error else {}),
+        })
+
+    def on_llm_end(self, response, *, run_id, **kwargs):
+        self._finish(run_id, response)
+
+    def on_llm_error(self, error, *, run_id, **kwargs):
+        self._finish(run_id, error=type(error).__name__)
+
+
+class _AnswerTextFilter:
+    """Pass model text through, minus any <think>...</think> reasoning block."""
+
+    def __init__(self):
+        self.in_think = False
+
+    def feed(self, text: str) -> str:
+        visible = []
+        while text:
+            if self.in_think:
+                end = text.find("</think>")
+                if end < 0:
+                    return "".join(visible)
+                text = text[end + len("</think>"):]
+                self.in_think = False
+            else:
+                start = text.find("<think>")
+                if start < 0:
+                    visible.append(text)
+                    break
+                visible.append(text[:start])
+                text = text[start + len("<think>"):]
+                self.in_think = True
+        return "".join(visible)
 
 
 class NLQueryGraph:
@@ -146,6 +216,8 @@ class NLQueryGraph:
             api_key=os.environ.get("MY_MODEL_API_KEY", "not-needed"),
             timeout=MODEL_TIMEOUT_SECONDS,
             max_retries=0,
+            # Ask the server to report token usage for streamed answers too.
+            stream_usage=True,
         )
 
     def _make_agent(self, trace: list[dict[str, Any]], results: list[dict[str, Any]], question: str = "", schema_context: str = "", schema_trace: list[dict[str, Any]] | None = None):
@@ -577,21 +649,35 @@ class NLQueryGraph:
         results: list[dict[str, Any]],
         reply: str,
         schema_trace: list[dict[str, Any]] | None = None,
-        performance: dict[str, int] | None = None,
+        performance: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         schema_trace = schema_trace or []
+        reply = _AnswerTextFilter().feed(reply or "").strip() if reply else reply
         source_reads = [item.get("source_read") for item in trace if isinstance(item.get("source_read"), dict)]
+        model_calls = list((performance or {}).get("model_calls") or [])
         query_performance = {
             "total_ms": (performance or {}).get("total_ms"),
             "initial_schema_ms": next((item.get("duration_ms") for item in schema_trace if item.get("tool") == "schema_navigation"), 0),
             "schema_search_ms": sum(int(item.get("duration_ms", 0) or 0) for item in schema_trace),
             "agent_runtime_ms": (performance or {}).get("agent_runtime_ms"),
+            "model_calls": len(model_calls),
+            "model_ms": sum(int(item.get("duration_ms", 0) or 0) for item in model_calls),
+            "model_input_tokens": _sum_known(item.get("input_tokens") for item in model_calls),
+            "model_output_tokens": _sum_known(item.get("output_tokens") for item in model_calls),
+            "model_call_details": model_calls,
             "tool_calls": len(trace),
             "tool_execution_ms": sum(int(item.get("duration_ms", 0) or 0) for item in trace),
             "source_read_ms": sum(int(item.get("duration_ms", 0) or 0) for item in source_reads),
             "source_rows_scanned": sum(int(item.get("rows_scanned", 0) or 0) for item in source_reads),
             "source_cells_read": sum(int(item.get("cells_read", 0) or 0) for item in source_reads),
         }
+        logger.info(
+            "AI query total_ms=%s model_calls=%d model_ms=%d tool_calls=%d tool_ms=%d input_tokens=%s output_tokens=%s per_call=%s",
+            query_performance["total_ms"], query_performance["model_calls"], query_performance["model_ms"],
+            query_performance["tool_calls"], query_performance["tool_execution_ms"],
+            query_performance["model_input_tokens"], query_performance["model_output_tokens"],
+            [item.get("duration_ms") for item in model_calls],
+        )
         if not trace:
             if schema_trace:
                 response = {
@@ -662,15 +748,38 @@ class NLQueryGraph:
         agent = self._make_agent(trace, results, question, schema_context, schema_trace)
         latest_reply = ""
         reported_entries: set[int] = set()
+        timer = _ModelCallTimer()
         agent_started = perf_counter()
-        for update in agent.stream(
+        answer_filter = _AnswerTextFilter()
+        streamed_answer = False
+        for mode, update in agent.stream(
             {"messages": self._messages(question, history)},
-            config={"recursion_limit": AGENT_RECURSION_LIMIT},
-            stream_mode="updates",
+            config={"recursion_limit": AGENT_RECURSION_LIMIT, "callbacks": [timer]},
+            stream_mode=["messages", "updates"],
         ):
+            if mode == "messages":
+                # Model text as it is generated. Text from a turn that ends in a
+                # tool call is cleared again below, so only the answer remains.
+                chunk = update[0] if isinstance(update, tuple) else update
+                if getattr(chunk, "type", "") in {"AIMessageChunk", "ai"} and not getattr(chunk, "tool_call_chunks", None):
+                    text = answer_filter.feed(_message_text(chunk))
+                    if text:
+                        streamed_answer = True
+                        yield {"type": "answer_delta", "text": text}
+                continue
+            if not isinstance(update, dict):
+                continue
             for node_update in update.values():
+                if not isinstance(node_update, dict):
+                    continue
                 for message in node_update.get("messages", []):
                     calls = getattr(message, "tool_calls", []) or []
+                    if getattr(message, "type", "") == "ai":
+                        # One model turn finished; the next turn starts with fresh text.
+                        answer_filter = _AnswerTextFilter()
+                        if calls and streamed_answer:
+                            streamed_answer = False
+                            yield {"type": "answer_reset"}
                     for call in calls:
                         args = call.get("args", {})
                         yield {"type": "tool_call", "call_id": call.get("id"), "tool": call.get("name"), "entity": args.get("entity"), "query": args.get("query")}
@@ -700,7 +809,7 @@ class NLQueryGraph:
         agent_runtime_ms = round((perf_counter() - agent_started) * 1000)
         response = self._response(
             trace, results, latest_reply, schema_trace,
-            {"total_ms": round((perf_counter() - query_started) * 1000), "agent_runtime_ms": agent_runtime_ms},
+            {"total_ms": round((perf_counter() - query_started) * 1000), "agent_runtime_ms": agent_runtime_ms, "model_calls": timer.calls},
         )
         yield {"type": "complete", "response": response}
 
@@ -718,10 +827,11 @@ class NLQueryGraph:
                              "retrieval": initial_schema.get("retrieval"), "entities": [item["entity"] for item in initial_schema.get("schemas", [])],
                              "duration_ms": initial_schema_ms})
         agent = self._make_agent(trace, results, question, schema_context, schema_trace)
+        timer = _ModelCallTimer()
         agent_started = perf_counter()
         result = agent.invoke(
             {"messages": self._messages(question, history)},
-            config={"recursion_limit": AGENT_RECURSION_LIMIT},
+            config={"recursion_limit": AGENT_RECURSION_LIMIT, "callbacks": [timer]},
         )
         agent_runtime_ms = round((perf_counter() - agent_started) * 1000)
         messages = result.get("messages", [])
@@ -729,7 +839,7 @@ class NLQueryGraph:
         reply = _message_text(final_message) if final_message is not None else "查詢已完成。"
         return self._response(
             trace, results, reply, schema_trace,
-            {"total_ms": round((perf_counter() - query_started) * 1000), "agent_runtime_ms": agent_runtime_ms},
+            {"total_ms": round((perf_counter() - query_started) * 1000), "agent_runtime_ms": agent_runtime_ms, "model_calls": timer.calls},
         )
 
     @staticmethod
