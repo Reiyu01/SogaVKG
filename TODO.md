@@ -10,7 +10,10 @@
 ## 大型專案的服務擴充
 
 - [ ] 將大量匯入、關聯探索與向量索引移至獨立 Worker。API 回傳任務 ID，Worker 保存批次進度、支援中斷續跑及重試，並限制平行批次數。驗收時同時執行批次建置、開頁、展開圖譜和 AI 查詢。
-- [ ] 將平台狀態由 SQLite 遷移到 PostgreSQL，包括帳號、權限、專案、Mapping 版本、任務和通知。透過 repository 維持現有 API，驗證資料筆數、外鍵、權限與舊版本還原，並準備備份和回復流程。已連接的使用者資料來源及上傳檔資料集有各自的儲存方式。
+- [x] 將平台狀態由 SQLite 遷移到 PostgreSQL，包括帳號、權限、專案、Mapping 版本、任務和通知。透過 repository 維持現有 API，以 Alembic 管理結構，提供含預檢、列數與雜湊比對的搬移腳本；整理資料集與文件流程結果在 PostgreSQL 模式改存資料庫 schema。
+  - [ ] 欄位名稱超過 63 bytes 的整理資料集仍保留為 SQLite 檔（PostgreSQL 識別字上限）。
+  - [ ] 修正 `test_key_is_denied_after_membership_is_removed`：成員移除後 API Key 測試失敗。
+- [ ] 將專案 Mapping YAML 納入平台資料庫或提供一鍵匯出／還原，避免換目錄後專案變空；並分離草稿與生效模型。
 
 ## Phase 1 — Project workspace MVP
 
