@@ -4,7 +4,7 @@ import '@xyflow/react/dist/style.css';
 import { Badge, Empty, Loading, Notice } from './ui';
 import { request, useUnsavedChanges } from './api';
 import GraphSourceLegend from './GraphSourceLegend';
-import { confirmDialog } from './feedback';
+import { confirmDialog, toast } from './feedback';
 
 const stateKey = (projectId) => `sogavkg:graph-view:${projectId}`;
 // Data-type colors: the brand teal first, then hues that stay distinguishable on white.
@@ -77,9 +77,9 @@ function createGraphExportSvg(nodes, edges, metadata) {
 }
 function displayNode(node) {
   const subtitle = node.data.kind === 'group'
-    ? `${node.data.group.kind === 'drive' ? 'Drive · ' : node.data.group.kind === 'sheets' ? 'Sheets · ' : ''}${node.data.memberCount} 個概念`
+    ? `${node.data.group.kind === 'folder' ? '資料夾 · ' : node.data.group.kind === 'drive' ? 'Drive · ' : node.data.group.kind === 'sheets' ? 'Sheets · ' : ''}${node.data.memberCount} 個概念`
     : `${node.data.kind === 'entity' ? '資料類型' : node.data.entity} · ${node.data.sourceName || '來源未標示'}`;
-  return { ...node, sourcePosition: 'right', targetPosition: 'left', data: { ...node.data, label: <div className={`graph-node-label kind-${node.data.kind}`}><strong>{node.data.displayName || node.data.entity}</strong><div className="graph-node-subtitle">{subtitle}</div>{node.data.kind === 'entity' && <button type="button" className="graph-node-info nodrag" data-node-details="true" title="查看欄位與對應設定（也可按右鍵）" aria-label={`查看 ${node.data.displayName || node.data.entity} 的欄位與對應設定`}>i</button>}</div> } };
+  return { ...node, sourcePosition: 'right', targetPosition: 'left', data: { ...node.data, label: <div className={`graph-node-label kind-${node.data.kind}`}><strong>{node.data.displayName || node.data.entity}</strong><div className="graph-node-subtitle">{subtitle}</div>{node.data.kind === 'entity' && <button type="button" className="graph-node-info nodrag" data-node-details="true" title="查看欄位與對應設定" aria-label={`查看 ${node.data.displayName || node.data.entity} 的欄位與對應設定`}>i</button>}</div> } };
 }
 function writeSnapshot(projectId, snapshot) {
   if (!snapshot) return;
@@ -87,12 +87,18 @@ function writeSnapshot(projectId, snapshot) {
     sessionStorage.setItem(stateKey(projectId), JSON.stringify(snapshot));
   } catch { /* The graph remains usable when storage is unavailable. */ }
 }
-function groupNode(group, index) {
+const folderStyle = { width: 210, border: '1.5px dashed var(--accent)', borderLeft: '6px solid var(--accent)', borderRadius: 12, background: 'var(--surface)', boxShadow: '0 2px 8px rgba(23, 44, 59, .08)' };
+function groupNode(group, index, position) {
   return displayNode({
-    id: `group:${group.id}`, position: { x: 70 + index % 4 * 245, y: 70 + Math.floor(index / 4) * 125 },
+    id: `group:${group.id}`, position: position || { x: 70 + index % 4 * 245, y: 70 + Math.floor(index / 4) * 125 },
+    className: group.kind === 'folder' ? 'graph-folder-node' : undefined,
     data: { kind: 'group', group, displayName: group.label, memberCount: group.member_count },
-    style: { width: 210, border: '1.5px solid var(--accent)', borderLeft: '6px solid var(--accent)', borderRadius: 12, background: 'var(--accent-soft)', boxShadow: '0 2px 8px rgba(23, 44, 59, .08)' },
+    style: group.kind === 'folder' ? folderStyle : { width: 210, border: '1.5px solid var(--accent)', borderLeft: '6px solid var(--accent)', borderRadius: 12, background: 'var(--accent-soft)', boxShadow: '0 2px 8px rgba(23, 44, 59, .08)' },
   });
+}
+// Change a group's member count and label in place, keeping its position.
+function updateGroupNode(node, group) {
+  return displayNode({ ...node, data: { ...node.data, group: { ...node.data.group, ...group }, displayName: group.label ?? node.data.displayName, memberCount: group.member_count ?? node.data.memberCount } });
 }
 
 function conceptNodes(page, position, offset) {
@@ -270,7 +276,135 @@ function VocabularyPanel({ projectId, onClose }) {
   </aside></>;
 }
 
-function LazyProjectedGraph({ projectId }) {
+function ConceptQuickEditPanel({ concept, projectId, onClose, onSaved }) {
+  const [original, setOriginal] = useState(null);
+  const [form, setForm] = useState(null);
+  const [columns, setColumns] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const firstField = useRef(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const params = new URLSearchParams({ project_id: projectId });
+    request(`/query/graph/concepts/${encodeURIComponent(concept.entity)}/mapping?${params}`, { signal: controller.signal })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        const mapping = result.mapping || {};
+        const properties = Object.entries(mapping.properties || {});
+        const snapshot = {
+          label: String(mapping.label || concept.entity), description: String(mapping.description || ''),
+          properties: Object.fromEntries(properties.map(([name, definition]) => [name, String(definition?.label || '')])),
+        };
+        setOriginal(snapshot); setForm(snapshot);
+        setColumns(Object.fromEntries(properties.map(([name, definition]) => [name, definition?.column || ''])));
+      })
+      .catch((cause) => { if (!controller.signal.aborted) setError(cause.message); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [concept.entity, projectId]);
+  const changedProperties = form ? Object.keys(form.properties).filter((name) => form.properties[name].trim() !== original.properties[name]) : [];
+  const dirty = !!form && (form.label.trim() !== original.label || form.description.trim() !== original.description || changedProperties.length > 0);
+  useUnsavedChanges(dirty);
+  const close = useCallback(async () => {
+    if (busy) return;
+    if (!dirty || await confirmDialog({ title: '捨棄尚未儲存的修改？', message: '關閉後，這次修改的名稱與說明會遺失。', confirmLabel: '捨棄並關閉', danger: true })) onClose();
+  }, [busy, dirty, onClose]);
+  useEffect(() => { if (!loading) firstField.current?.focus(); }, [loading]);
+  useEffect(() => {
+    const handle = (event) => { if (event.key === 'Escape') close(); };
+    document.addEventListener('keydown', handle);
+    return () => document.removeEventListener('keydown', handle);
+  }, [close]);
+  async function save(event) {
+    event.preventDefault();
+    if (busy || !dirty) return;
+    if (!form.label.trim()) { setError('顯示名稱不可空白。'); return; }
+    setBusy(true); setError('');
+    try {
+      const result = await request(`/builder/projects/${encodeURIComponent(projectId)}/graph/concepts/${encodeURIComponent(concept.entity)}/display`, {
+        method: 'PATCH',
+        body: JSON.stringify({ project_id: projectId, label: form.label.trim(), description: form.description.trim(),
+          properties: Object.fromEntries(changedProperties.map((name) => [name, form.properties[name].trim()])), expected: original }),
+      });
+      onSaved(result);
+    } catch (cause) { setError(cause.message); setBusy(false); }
+  }
+  const setProperty = (name, value) => setForm((current) => ({ ...current, properties: { ...current.properties, [name]: value } }));
+  return <><button type="button" className="graph-detail-backdrop" aria-label="關閉快速編輯" onClick={close} /><aside className="graph-detail-panel graph-detail-panel--concept" role="dialog" aria-modal="true" aria-label="快速編輯概念名稱與欄位">
+    <div className="row-between"><Badge>快速編輯</Badge><button type="button" disabled={busy} onClick={close}>關閉</button></div>
+    <h2 style={{ marginTop: 20 }}>{concept.label || concept.entity}</h2>
+    <p className="muted">只修改顯示名稱與說明。資料類型代號 <code>{concept.entity}</code>、來源欄位對應和關係不會變動；要調整這些請到「資料模型」。</p>
+    {loading ? <Loading text="正在讀取對應設定…" /> : !form ? <Notice error={error} /> : <form onSubmit={save} className="graph-quick-edit">
+      <label>顯示名稱<input ref={firstField} value={form.label} maxLength={200} required onChange={(event) => setForm({ ...form, label: event.target.value })} /></label>
+      <label>說明<textarea rows={3} value={form.description} maxLength={1200} placeholder="這個概念代表什麼，AI 查詢時也會參考" onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
+      <h3>欄位顯示名稱</h3>
+      {!Object.keys(form.properties).length ? <p className="muted">這個概念沒有對應欄位。</p> : <div className="table-scroll"><table><thead><tr><th>欄位代號</th><th>來源欄位</th><th>顯示名稱</th></tr></thead><tbody>
+        {Object.keys(form.properties).map((name) => <tr key={name}><td><code>{name}</code></td><td className="muted">{columns[name] || '—'}</td>
+          <td><input aria-label={`${name} 的顯示名稱`} value={form.properties[name]} placeholder={name} maxLength={200} onChange={(event) => setProperty(name, event.target.value)} /></td></tr>)}
+      </tbody></table></div>}
+      <Notice error={error} />
+      <div className="actions" style={{ marginTop: 18 }}><button type="submit" className="primary" disabled={busy || !dirty}>{busy ? '儲存中…' : '儲存並套用'}</button><button type="button" disabled={busy} onClick={close}>取消</button></div>
+    </form>}
+  </aside></>;
+}
+
+function FolderNameDialog({ title, initialName = '', confirmLabel, onSubmit, onClose }) {
+  const [name, setName] = useState(initialName);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const input = useRef(null);
+  useEffect(() => { input.current?.focus(); input.current?.select(); }, []);
+  useEffect(() => {
+    const handle = (event) => { if (event.key === 'Escape' && !busy) onClose(); };
+    document.addEventListener('keydown', handle);
+    return () => document.removeEventListener('keydown', handle);
+  }, [busy, onClose]);
+  async function submit(event) {
+    event.preventDefault();
+    if (!name.trim() || busy) return;
+    setBusy(true); setError('');
+    try { await onSubmit(name.trim()); } catch (cause) { setError(cause.message); setBusy(false); }
+  }
+  return <><button type="button" className="graph-detail-backdrop" aria-label="取消" onClick={() => !busy && onClose()} /><form className="graph-folder-dialog" role="dialog" aria-modal="true" aria-label={title} onSubmit={submit}>
+    <h3>{title}</h3>
+    <label>資料夾名稱<input ref={input} value={name} maxLength={80} placeholder="例如：主檔、交易、設備管理" onChange={(event) => setName(event.target.value)} /></label>
+    <p className="muted"><small>資料夾只用來整理圖譜畫面，不會改變資料模型或 AI 查詢。</small></p>
+    <Notice error={error} />
+    <div className="actions"><button type="submit" className="primary" disabled={busy || !name.trim()}>{busy ? '儲存中…' : confirmLabel}</button><button type="button" disabled={busy} onClick={onClose}>取消</button></div>
+  </form></>;
+}
+
+function GraphContextMenu({ menu, onClose }) {
+  const root = useRef(null);
+  useEffect(() => {
+    const items = () => [...(root.current?.querySelectorAll('[role="menuitem"]:not(:disabled)') || [])];
+    items()[0]?.focus();
+    const outside = (event) => { if (!root.current?.contains(event.target)) onClose(); };
+    const keys = (event) => {
+      if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); onClose(); return; }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      const list = items();
+      if (!list.length) return;
+      event.preventDefault();
+      const index = list.indexOf(document.activeElement);
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? list.length - 1
+        : event.key === 'ArrowDown' ? (index + 1) % list.length : (index - 1 + list.length) % list.length;
+      list[next].focus();
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', keys);
+    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', keys); };
+  }, [onClose]);
+  return <div ref={root} className="more-menu-list graph-context-menu" role="menu" aria-label={menu.title} style={{ left: menu.x, top: menu.y }} onContextMenu={(event) => event.preventDefault()}>
+    {menu.title && <div className="graph-context-menu-title" aria-hidden="true">{menu.title}</div>}
+    {menu.items.map((item, index) => item.heading
+      ? <div key={`heading-${index}`} className="graph-context-menu-heading" aria-hidden="true">{item.heading}</div>
+      : <button key={`${item.label}-${index}`} type="button" role="menuitem" className={item.danger ? 'danger' : ''} disabled={item.disabled} onClick={() => { onClose(); item.onSelect(); }}>{item.label}</button>)}
+  </div>;
+}
+
+function LazyProjectedGraph({ projectId, canEdit = false }) {
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
   const [flow, setFlow] = useState(null);
@@ -306,6 +440,11 @@ function LazyProjectedGraph({ projectId }) {
   const [searchBusy, setSearchBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [searchMessage, setSearchMessage] = useState('');
+  const [contextMenu, setContextMenu] = useState(null);
+  const [quickEdit, setQuickEdit] = useState(null);
+  const [folderDialog, setFolderDialog] = useState(null);
+  const [dropTarget, setDropTarget] = useState('');
+  const canvas = useRef(null);
   const expanding = useRef(new Map());
   const groupRequests = useRef(new Map());
   const groupListRequest = useRef(null);
@@ -364,6 +503,7 @@ function LazyProjectedGraph({ projectId }) {
     const pending = expanding.current;
     const pendingGroups = groupRequests.current;
     setReady(false); setError(''); setSelected(null); setConceptDetails(null); setVocabularyOpen(false);
+    setContextMenu(null); setQuickEdit(null); setFolderDialog(null); setDropTarget('');
     setNodes([]); setEdges([]); setGroupPaging({}); setEntityPaging({}); setLastGroup(null);
     setGroupsLoading(false); setGroupsError(''); setSearchResults([]); setSearchMessage(''); setSearchBusy(false);
     setSearchEntity(''); setTableEntity(''); setTableOpen(false);
@@ -377,14 +517,14 @@ function LazyProjectedGraph({ projectId }) {
     request(`/query/graph/groups?${params}`, { signal: controller.signal }).then((graph) => {
       if (controller.signal.aborted) return;
       const restore = saved?.revision === graph.model_revision;
-      const summaries = graph.groups.map(groupNode);
+      const summaries = graph.groups.map((group, index) => groupNode(group, index));
       if (graph.selected_group && !summaries.some((item) => item.data.group.id === graph.selected_group.id)) {
         summaries.push(groupNode(graph.selected_group, summaries.length));
       }
       setNodes(summaries); setRevision(graph.model_revision); setVocabularyEnabled(graph.vocabulary_enabled);
       setGroupsOffset(graph.groups.length); setMoreGroups(graph.has_more);
       setViewport(restore ? saved.viewport : null); setActiveLayout(restore ? saved.activeLayout || 'network' : 'network');
-      setStatus('點概念展開實例；點節點上的 i 或按右鍵查看欄位與對應設定。');
+      setStatus('');
       setReady(true);
       // With a single group there is nothing to choose: open it so the data types show right away.
       const selected = (graph.selected_group && summaries.find((item) => item.data.group.id === graph.selected_group.id))
@@ -540,8 +680,158 @@ function LazyProjectedGraph({ projectId }) {
     await expandNode(node);
   }
   function openConceptDetails(event, node) {
-    event.preventDefault();
+    event?.preventDefault();
     if (node.data.kind === 'entity') setConceptDetails({ entity: node.data.entity, label: node.data.displayName, sourceName: node.data.sourceName, groupId: node.data.groupId });
+  }
+  const builderGraphPath = `/builder/projects/${encodeURIComponent(projectId)}/graph`;
+  const folderNodes = nodes.filter((node) => node.data.kind === 'group' && node.data.group.kind === 'folder');
+  function menuPosition(event) {
+    const rect = canvas.current?.getBoundingClientRect() || { left: 0, top: 0, width: 0, height: 0 };
+    const x = event.clientX - rect.left, y = event.clientY - rect.top;
+    return { x: Math.max(8, Math.min(x, rect.width - 240)), y: Math.max(8, Math.min(y, rect.height - 280)) };
+  }
+  function openNodeMenu(event, node) {
+    event.preventDefault();
+    const position = menuPosition(event);
+    let items;
+    if (node.data.kind === 'entity') {
+      const current = nodes.find((item) => item.id === `group:${node.data.groupId}`);
+      const inFolder = current?.data.group.kind === 'folder';
+      const targets = folderNodes.filter((folder) => folder.data.group.id !== node.data.groupId);
+      items = [
+        canEdit && { label: '快速編輯名稱與欄位…', onSelect: () => openQuickEdit(node) },
+        { label: '查看欄位與對應設定', onSelect: () => openConceptDetails(null, node) },
+        ...(canEdit && targets.length ? [{ heading: '移到資料夾' }, ...targets.slice(0, 12).map((folder) => ({ label: folder.data.displayName, onSelect: () => moveConcept(node, folder) }))] : []),
+        canEdit && inFolder && { label: `移出「${current.data.displayName}」`, onSelect: () => moveConcept(node, null) },
+        canEdit && !targets.length && { label: '新增資料夾並移入…', onSelect: () => setFolderDialog({ mode: 'create', concept: node }) },
+      ];
+    } else if (node.data.kind === 'group') {
+      const folder = node.data.group.kind === 'folder';
+      const page = groupPaging[node.data.group.id];
+      items = [
+        { label: page?.expanded || page?.loading ? '收合' : '展開', onSelect: () => toggleGroup(node) },
+        canEdit && folder && { label: '重新命名…', onSelect: () => setFolderDialog({ mode: 'rename', node }) },
+        canEdit && folder && { label: '刪除資料夾', danger: true, onSelect: () => deleteFolder(node) },
+      ];
+    } else {
+      items = [{ label: '查看資料', onSelect: () => setSelected(node) }];
+    }
+    setContextMenu({ ...position, title: node.data.displayName, items: items.filter(Boolean) });
+  }
+  function openPaneMenu(event) {
+    event.preventDefault();
+    const position = menuPosition(event);
+    const flowPosition = flow?.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+    setContextMenu({ ...position, title: '圖譜', items: [
+      canEdit && { label: '新增資料夾…', onSelect: () => setFolderDialog({ mode: 'create', position: flowPosition }) },
+      { label: '適合視窗', onSelect: () => flow?.fitView({ padding: .25 }) },
+      { label: '重新載入', onSelect: reset },
+    ].filter(Boolean) });
+  }
+  function openQuickEdit(node) {
+    setConceptDetails(null); setSelected(null);
+    setQuickEdit({ entity: node.data.entity, label: node.data.displayName });
+  }
+  function quickEditSaved(result) {
+    setQuickEdit(null);
+    setRevision(result.model_revision);
+    setNodes((current) => current.map((item) => item.id === `entity:${result.entity}` ? displayNode({ ...item, data: { ...item.data, displayName: result.label } }) : item));
+    if (result.published_version) window.dispatchEvent(new Event('project-updated'));
+    const message = !result.changed?.length ? '沒有需要儲存的變更。'
+      : result.published_version ? `已套用「${result.label}」並發布為 v${result.published_version.version}。`
+        : result.draft_pending ? `已套用「${result.label}」。專案另有尚未發布的模型變更，下次發布時會一起記入版本。` : `已套用「${result.label}」。`;
+    setStatus(message); toast(message);
+  }
+  // Remove concept or record nodes from the canvas along with what depends on them.
+  function hideNodes(removed) {
+    if (!removed.size) return;
+    setEdges((current) => current.filter((edge) => !removed.has(edge.source) && !removed.has(edge.target)));
+    setEntityPaging((current) => Object.fromEntries(Object.entries(current).filter(([entity]) => !removed.has(`entity:${entity}`))));
+    setSelected((current) => current && removed.has(current.id) ? null : current);
+    setConceptDetails((current) => current && removed.has(`entity:${current.entity}`) ? null : current);
+    if (removed.has(`entity:${tableEntity}`)) { setTableEntity(''); setTableOpen(false); }
+    if (removed.has(`entity:${searchEntity}`)) setSearchEntity('');
+  }
+  async function moveConcept(node, target) {
+    const label = node.data.displayName;
+    let result;
+    try {
+      result = await request(`${builderGraphPath}/concepts/${encodeURIComponent(node.data.entity)}/folder`, {
+        method: 'PUT', body: JSON.stringify({ project_id: projectId, folder_id: target ? target.data.group.id : null }),
+      });
+    } catch (cause) { setStatus(`無法移動「${label}」：${cause.message}`); return; }
+    const { group, previous_group: previous } = result;
+    const targetId = `group:${group.id}`, previousId = `group:${previous.id}`;
+    const show = !!groupPaging[group.id]?.expanded;
+    const dropPreviousGroup = previous.member_count === 0 && previous.kind !== 'folder';
+    const removed = show ? new Set() : new Set(nodes.filter((item) => item.id === node.id || (item.data.kind === 'record' && item.data.entity === node.data.entity)).map((item) => item.id));
+    setRevision(result.model_revision);
+    setNodes((current) => {
+      let next = current.map((item) => item.id === previousId ? updateGroupNode(item, previous) : item.id === targetId ? updateGroupNode(item, group) : item);
+      if (!next.some((item) => item.id === targetId)) next.push(groupNode(group, next.filter((item) => item.data.kind === 'group').length));
+      if (dropPreviousGroup) next = next.filter((item) => item.id !== previousId);
+      if (!show) return next.filter((item) => !removed.has(item.id));
+      const anchor = next.find((item) => item.id === targetId);
+      return next.map((item) => {
+        if (item.id === node.id) {
+          const overlaps = Math.abs(item.position.x - anchor.position.x) < 210 && Math.abs(item.position.y - anchor.position.y) < 90;
+          return { ...item, position: overlaps ? { x: anchor.position.x, y: anchor.position.y + 115 } : item.position, data: { ...item.data, groupId: group.id } };
+        }
+        return item.data.kind === 'record' && item.data.entity === node.data.entity ? { ...item, data: { ...item.data, groupId: group.id } } : item;
+      });
+    });
+    hideNodes(removed);
+    setGroupPaging((current) => {
+      const next = { ...current };
+      if (dropPreviousGroup) delete next[previous.id];
+      else if (next[previous.id]?.nextOffset) next[previous.id] = { ...next[previous.id], nextOffset: next[previous.id].nextOffset - 1 };
+      return next;
+    });
+    if (dropPreviousGroup && lastGroup === previous.id) setLastGroup(null);
+    setStatus(!target ? `已把「${label}」移出資料夾，回到「${group.label}」。`
+      : show ? `已把「${label}」移到「${group.label}」。` : `已把「${label}」收進「${group.label}」；展開資料夾即可看到。`);
+  }
+  function dragTargetFor(node) {
+    if (!canEdit || node.data.kind !== 'entity' || !flow) return null;
+    return flow.getIntersectingNodes(node).find((item) => item.data?.kind === 'group' && item.id !== `group:${node.data.groupId}`) || null;
+  }
+  function dragConcept(_, node) {
+    const id = dragTargetFor(node)?.id || '';
+    if (id !== dropTarget) setDropTarget(id);
+  }
+  function dropConcept(_, node) {
+    const target = dragTargetFor(node);
+    setDropTarget('');
+    if (!target) return;
+    if (target.data.group.kind === 'folder') return moveConcept(node, target);
+    const current = nodes.find((item) => item.id === `group:${node.data.groupId}`);
+    if (current?.data.group.kind === 'folder') return moveConcept(node, null);
+    setStatus('概念只能拖進資料夾；原本的分組由資料來源決定。可在空白處按右鍵新增資料夾。');
+  }
+  async function createFolder(name, { position, concept } = {}) {
+    const result = await request(`${builderGraphPath}/folders`, { method: 'POST', body: JSON.stringify({ project_id: projectId, name }) });
+    const node = groupNode(result.group, nodes.filter((item) => item.data.kind === 'group').length, position);
+    setNodes((current) => [...current, node]);
+    setRevision(result.model_revision);
+    setFolderDialog(null);
+    setStatus(`已新增資料夾「${result.group.label}」；把概念拖進資料夾即可收納。`);
+    if (concept) await moveConcept(concept, node);
+  }
+  async function renameFolder(node, name) {
+    const result = await request(`${builderGraphPath}/folders/${encodeURIComponent(node.data.group.id)}`, { method: 'PATCH', body: JSON.stringify({ project_id: projectId, name }) });
+    setNodes((current) => current.map((item) => item.id === node.id ? updateGroupNode(item, result.group) : item));
+    setRevision(result.model_revision);
+    setFolderDialog(null);
+    setStatus(`資料夾已改名為「${result.group.label}」。`);
+  }
+  async function deleteFolder(node) {
+    const count = node.data.memberCount;
+    if (!await confirmDialog({ title: `刪除資料夾「${node.data.displayName}」？`, message: count ? `裡面的 ${count} 個概念會回到原本的分組，資料模型不受影響。` : '這個資料夾是空的。', confirmLabel: '刪除資料夾', danger: true })) return;
+    try {
+      await request(`${builderGraphPath}/folders/${encodeURIComponent(node.data.group.id)}`, { method: 'DELETE' });
+      toast(`已刪除資料夾「${node.data.displayName}」。`);
+      reset();
+    } catch (cause) { setStatus(`刪除失敗：${cause.message}`); }
   }
   function loadNextEntityBatch(entity) {
     const node = nodes.find((item) => item.data.kind === 'entity' && item.data.entity === entity);
@@ -654,6 +944,7 @@ function LazyProjectedGraph({ projectId }) {
   const selectedGroup = nodes.find((node) => node.id === `group:${lastGroup}`);
   const selectedGroupPage = groupPaging[lastGroup];
   const groupNodes = nodes.filter((node) => node.data.kind === 'group');
+  const renderedNodes = dropTarget ? nodes.map((node) => node.id === dropTarget ? { ...node, className: `${node.className || ''} graph-drop-target` } : node) : nodes;
   return <div className="graph-workspace" aria-busy={!ready} style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: 0 }}>
     <div className={`graph-toolbar${toolsOpen ? ' tools-open' : ''}`}>
       <div className="graph-toolbar-row">
@@ -689,15 +980,20 @@ function LazyProjectedGraph({ projectId }) {
         </form>
         <div className="graph-locate"><select aria-label="定位節點" value={locate} onChange={(event) => { setLocate(event.target.value); const node = nodes.find((item) => item.id === event.target.value); if (node) flow?.fitView({ nodes: [node], maxZoom: 1.3, padding: .5 }); }}><option value="">定位節點…</option>{nodes.map((node) => <option key={node.id} value={node.id}>{node.data.displayName} · {node.data.kind === 'group' ? '分組' : node.data.entity}</option>)}</select></div>
       </div>
-      <div className="graph-status-row"><small role="status">{searchMessage || status}</small><GraphSourceLegend key={projectId} metadata={typeLegend} /></div>
+      <div className="graph-status-row"><small role="status">{searchMessage || status || (canEdit ? '點概念展開實例；按右鍵可快速編輯名稱、查看對應設定，或在空白處新增資料夾。' : '點概念展開實例；點節點上的 i 或按右鍵查看欄位與對應設定。')}</small><GraphSourceLegend key={projectId} metadata={typeLegend} /></div>
       {!!searchResults.length && <div className="actions" style={{ marginTop: 8, flexWrap: 'wrap' }} aria-label="圖譜搜尋結果">{searchResults.map((item) => <button type="button" key={item.id} onClick={() => openSearchResult(item)}>{item.label} <small>· {item.group?.label || '未分組'} / {item.entity}</small></button>)}</div>}
       {error && <Notice error={error} onRetry={reset} />}
     </div>
-    <div className="graph-canvas-workspace" style={{ flex: 1, minHeight: 160 }}>
-      {!ready ? <Loading text="正在載入圖譜…" /> : !nodes.length ? !error && <Empty title="還沒有可探索的資料類型">請先到資料模型建立資料類型。</Empty> : <ReactFlow nodes={nodes} edges={visibleEdges} onlyRenderVisibleElements onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onNodeClick={click} onNodeContextMenu={openConceptDetails} onInit={setFlow} onMoveEnd={(_, value) => setViewport(value)} fitView={!viewport} fitViewOptions={{ padding: .25, maxZoom: 1.1 }}><Controls /><MiniMap pannable zoomable ariaLabel="圖譜小地圖" nodeColor={(node) => graphNodeColor(node, metadata)} nodeStrokeWidth={0} maskColor="rgba(23, 44, 59, .08)" /><Background /></ReactFlow>}
+    <div ref={canvas} className="graph-canvas-workspace" style={{ flex: 1, minHeight: 160, position: 'relative' }}>
+      {!ready ? <Loading text="正在載入圖譜…" /> : !nodes.length ? !error && <Empty title="還沒有可探索的資料類型">請先到資料模型建立資料類型。</Empty> : <ReactFlow nodes={renderedNodes} edges={visibleEdges} onlyRenderVisibleElements onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onNodeClick={click} onNodeContextMenu={openNodeMenu} onPaneContextMenu={openPaneMenu} onNodeDrag={canEdit ? dragConcept : undefined} onNodeDragStop={canEdit ? dropConcept : undefined} onPaneClick={() => setContextMenu(null)} onMoveStart={() => setContextMenu(null)} onInit={setFlow} onMoveEnd={(_, value) => setViewport(value)} fitView={!viewport} fitViewOptions={{ padding: .25, maxZoom: 1.1 }}><Controls /><MiniMap pannable zoomable ariaLabel="圖譜小地圖" nodeColor={(node) => graphNodeColor(node, metadata)} nodeStrokeWidth={0} maskColor="rgba(23, 44, 59, .08)" /><Background /></ReactFlow>}
       {selected && <InstancePanel key={selected.id} node={selected} projectId={projectId} onClose={() => setSelected(null)} onSave={save} />}
       {conceptDetails && <ConceptMappingPanel key={conceptDetails.entity} concept={conceptDetails} projectId={projectId} paging={entityPaging[conceptDetails.entity]} onLoadMore={() => loadNextEntityBatch(conceptDetails.entity)} onClose={() => setConceptDetails(null)} />}
       {vocabularyOpen && <VocabularyPanel projectId={projectId} onClose={() => setVocabularyOpen(false)} />}
+      {quickEdit && <ConceptQuickEditPanel key={quickEdit.entity} concept={quickEdit} projectId={projectId} onClose={() => setQuickEdit(null)} onSaved={quickEditSaved} />}
+      {folderDialog && <FolderNameDialog title={folderDialog.mode === 'rename' ? '重新命名資料夾' : folderDialog.concept ? `新增資料夾並移入「${folderDialog.concept.data.displayName}」` : '新增資料夾'}
+        initialName={folderDialog.mode === 'rename' ? folderDialog.node.data.displayName : ''} confirmLabel={folderDialog.mode === 'rename' ? '儲存名稱' : '建立資料夾'}
+        onSubmit={(name) => folderDialog.mode === 'rename' ? renameFolder(folderDialog.node, name) : createFolder(name, folderDialog)} onClose={() => setFolderDialog(null)} />}
+      {contextMenu && <GraphContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />}
     </div>
       {tableOpen && <section className="graph-table-panel">
       <div className="row-between"><div className="actions"><select aria-label="列表資料類型" value={tableEntity} onChange={(event) => { setTableEntity(event.target.value); setKeyword(''); }}><option value="">選擇資料類型</option>{Object.keys(metadata).map((entity) => <option key={entity}>{entity}</option>)}</select><input aria-label="搜尋實例" placeholder="搜尋映射欄位" value={keyword} onChange={(event) => setKeyword(event.target.value)} /><small>最多顯示 50 筆 · 已載入 {table.data.length} 筆</small></div><button onClick={() => setTableOpen(false)}>關閉列表</button></div>

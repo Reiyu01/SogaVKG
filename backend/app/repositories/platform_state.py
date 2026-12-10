@@ -875,6 +875,106 @@ class PlatformStateRepository:
                 (str(uuid.uuid4()), project_id, entity, str(source_id), _json_dumps(sorted(changed_fields)), datetime.now(timezone.utc).isoformat()),
             )
 
+    # Graph folders: people's own grouping of concept nodes on the graph page.
+    # A concept with no member row stays in its Mapping's ``graph_group``.
+
+    def list_graph_folders(self, project_id: str) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT id, project_id, name, created_at, updated_at FROM graph_folders WHERE project_id = ? ORDER BY created_at, id",
+                (project_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_graph_folder_members(self, project_id: str) -> dict[str, str]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT entity, folder_id FROM graph_folder_members WHERE project_id = ? ORDER BY entity",
+                (project_id,),
+            ).fetchall()
+        return {row["entity"]: row["folder_id"] for row in rows}
+
+    def get_graph_folder(self, project_id: str, folder_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT id, project_id, name, created_at, updated_at FROM graph_folders WHERE project_id = ? AND id = ?",
+                (project_id, folder_id),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def create_graph_folder(self, project_id: str, name: str) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        folder = {"id": uuid.uuid4().hex, "project_id": project_id, "name": name, "created_at": now, "updated_at": now}
+        with self._connection() as connection:
+            connection.execute(
+                "INSERT INTO graph_folders (id, project_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (folder["id"], project_id, name, now, now),
+            )
+        return folder
+
+    def rename_graph_folder(self, project_id: str, folder_id: str, name: str) -> dict[str, Any] | None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connection() as connection:
+            cursor = connection.execute(
+                "UPDATE graph_folders SET name = ?, updated_at = ? WHERE project_id = ? AND id = ?",
+                (name, now, project_id, folder_id),
+            )
+            if cursor.rowcount != 1:
+                return None
+        return self.get_graph_folder(project_id, folder_id)
+
+    def delete_graph_folder(self, project_id: str, folder_id: str) -> bool:
+        """Delete a folder. Its concepts return to their Mapping groups."""
+        with self._connection() as connection:
+            connection.begin_write()
+            connection.execute("DELETE FROM graph_folder_members WHERE project_id = ? AND folder_id = ?", (project_id, folder_id))
+            cursor = connection.execute("DELETE FROM graph_folders WHERE project_id = ? AND id = ?", (project_id, folder_id))
+            return cursor.rowcount == 1
+
+    def set_graph_folder_member(self, project_id: str, entity: str, folder_id: str | None) -> bool:
+        """Put ``entity`` in ``folder_id``, or take it out of any folder when ``folder_id`` is None.
+
+        Returns False when the folder does not belong to the project.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connection() as connection:
+            connection.begin_write()
+            if folder_id is not None and connection.execute(
+                "SELECT 1 FROM graph_folders WHERE project_id = ? AND id = ?", (project_id, folder_id)
+            ).fetchone() is None:
+                return False
+            connection.execute("DELETE FROM graph_folder_members WHERE project_id = ? AND entity = ?", (project_id, entity))
+            if folder_id is not None:
+                connection.execute(
+                    "INSERT INTO graph_folder_members (project_id, entity, folder_id, updated_at) VALUES (?, ?, ?, ?)",
+                    (project_id, entity, folder_id, now),
+                )
+        return True
+
+    def delete_graph_folder_members(self, project_id: str, entities: list[str]) -> None:
+        if not entities:
+            return
+        with self._connection() as connection:
+            connection.executemany(
+                "DELETE FROM graph_folder_members WHERE project_id = ? AND entity = ?",
+                [(project_id, entity) for entity in entities],
+            )
+
+    def record_concept_display_audit_event(self, project_id: str, entity: str, user_id: str | None, changes: dict[str, Any]) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                "INSERT INTO concept_display_audit_events (id, project_id, entity, user_id, changes_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (str(uuid.uuid4()), project_id, entity, user_id, _json_dumps(changes), datetime.now(timezone.utc).isoformat()),
+            )
+
+    def list_concept_display_audit_events(self, project_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM concept_display_audit_events WHERE project_id = ? ORDER BY created_at DESC LIMIT ?",
+                (project_id, limit),
+            ).fetchall()
+        return [{**dict(row), "changes": json.loads(row["changes_json"])} for row in rows]
+
     def save_document_pipeline(self, pipeline: dict[str, Any]) -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
         with self._connection() as connection:

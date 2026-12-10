@@ -773,3 +773,17 @@ form :user-invalid:focus-visible { outline-color: var(--danger); }
   .guide-doc-markdown table { min-width: 680px; }
   .guide-doc-markdown .markdown-table-wrap { overflow-x: auto; }
 }
+
+/* Graph right-click menu, quick edit and folders */
+.more-menu-list.graph-context-menu { position: absolute; right: auto; bottom: auto; z-index: 40; width: 232px; max-height: 420px; overflow-y: auto; }
+.graph-context-menu-title { overflow: hidden; padding: 6px 10px 8px; border-bottom: 1px solid var(--border); margin-bottom: 4px; color: var(--muted); font-size: var(--text-sm); text-overflow: ellipsis; white-space: nowrap; }
+.graph-context-menu-heading { padding: 8px 10px 2px; color: var(--muted); font-size: var(--text-xs, 12px); font-weight: 600; }
+.graph-quick-edit { display: grid; gap: 14px; }
+.graph-quick-edit label { display: grid; gap: 6px; }
+.graph-quick-edit h3 { margin: 6px 0 0; }
+.graph-quick-edit td input { width: 100%; min-width: 120px; }
+.graph-folder-dialog { position: absolute; z-index: 41; top: 50%; left: 50%; display: grid; gap: 12px; width: min(380px, calc(100% - 32px)); padding: 20px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-lg); transform: translate(-50%, -50%); }
+.graph-folder-dialog h3 { margin: 0; }
+.graph-folder-dialog label { display: grid; gap: 6px; }
+.graph-folder-dialog p { margin: 0; }
+.graph-canvas-workspace .react-flow__node.graph-drop-target { box-shadow: 0 0 0 4px var(--accent-ring), var(--shadow-md) !important; }

@@ -105,7 +105,7 @@ class LegacySqliteUpgradeTests(unittest.TestCase):
             with sqlite3.connect(path) as connection:
                 columns = [row[1] for row in connection.execute("PRAGMA table_info(source_profiles)")]
                 self.assertIn("project_id", columns)
-                self.assertEqual(connection.execute("SELECT version_num FROM alembic_version").fetchone()[0], "0003_query_audit_index")
+                self.assertEqual(connection.execute("SELECT version_num FROM alembic_version").fetchone()[0], "0004_graph_folders")
             # Opening again is a no-op.
             PlatformStateRepository(path)
 
