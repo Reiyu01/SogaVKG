@@ -267,6 +267,9 @@ def save_pipeline(project_id: str, request: PipelineRequest):
     _project(project_id)
     _validate_definition(request.definition)
     pipeline_id = request.definition.get("id") or str(uuid.uuid4())
+    # The ID names the pipeline's SQLite records file, so keep it a plain token.
+    if not isinstance(pipeline_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", pipeline_id):
+        raise HTTPException(400, "Pipeline ID may contain only letters, digits, '-' and '_'")
     saved = state.save_document_pipeline({"id": pipeline_id, "project_id": project_id, "name": request.name.strip(), "definition": request.definition})
     if saved is None:
         raise HTTPException(409, "Pipeline ID is already used by another project")

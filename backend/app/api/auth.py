@@ -321,10 +321,17 @@ async def auth_scope_middleware(request: Request, call_next):
             project_id = body.get("project_id") if isinstance(body, dict) else None
         except (ValueError, TypeError):
             project_id = None
-    source_match = re.search(r"/sources/([^/]+)", path)
-    if not project_id and source_match:
+    source_match = re.match(r"^/builder/sources/([^/]+)", path)
+    if source_match:
+        # A saved source belongs to exactly one project. Authorize against that
+        # project, never against a project_id the caller supplied alongside it,
+        # so membership in one project cannot reach another project's source.
         source = await to_thread(state.get_source, source_match.group(1))
-        project_id = source.get("project_id") if source else None
+        source_project_id = source.get("project_id") if source else None
+        if source_project_id:
+            if project_id and project_id != source_project_id:
+                return JSONResponse({"detail": "Source profile not found"}, status_code=404)
+            project_id = source_project_id
     if project_id:
         project_role = await to_thread(state.project_role, project_id, user["id"])
         required_role = "viewer"
