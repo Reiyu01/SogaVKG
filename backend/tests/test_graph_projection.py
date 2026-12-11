@@ -239,5 +239,30 @@ class GraphProjectionTests(unittest.TestCase):
             self.assertEqual({(edge["source"], edge["target"]) for edge in result["edges"]}, {("UCL:184", "IAI:1"), ("UCL:184", "IAI:2")})
 
 
+    def test_concept_search_finds_unloaded_concepts_by_name_table_and_group(self):
+        mappings = {
+            f"Table{index:03}": {"label": f"表{index:03}", "ingestion": {"source_table": f"raw_{index:03}"},
+                                 "metadata": {"graph_group": {"kind": "sheets", "key": "bulk", "label": "Bulk"}}}
+            for index in range(150)
+        }
+        mappings["Asset"] = {"label": "設備", "ingestion": {"source_table": "campus_assets"},
+                             "metadata": {"graph_folder": {"id": "f1", "label": "設備管理"}}}
+        mappings["AssetLoan"] = {"label": "設備借用", "ingestion": {"source_table": "loans"}}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repository = PlatformStateRepository(root / "state.db")
+            index = project_graph_groups(repository, "p", root / "mappings", lambda: SimpleNamespace(mappings=mappings))
+            # Exact name first, then names that start with the keyword.
+            self.assertEqual([item["entity"] for item in index.search_concepts("設備", 10)], ["Asset", "AssetLoan"])
+            found = index.search_concepts("raw_149", 10)
+            self.assertEqual(found[0]["entity"], "Table149")
+            self.assertEqual(found[0]["group"]["label"], "Bulk")
+            self.assertEqual(found[0]["source_table"], "raw_149")
+            self.assertEqual(index.search_concepts("設備管理", 10)[0]["group"]["kind"], "folder")
+            self.assertEqual(len(index.search_concepts("table", 20)), 20)
+            self.assertEqual(index.search_concepts("   ", 10), [])
+            # The group page can load exactly the concept that was found.
+            self.assertEqual(index.page(found[0]["group"]["id"], 0, 30, "Table149")["nodes"][0]["id"], "Table149")
+
 if __name__ == "__main__":
     unittest.main()

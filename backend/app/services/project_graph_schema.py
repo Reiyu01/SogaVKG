@@ -126,6 +126,43 @@ class ProjectGraphGroups:
             "has_more": offset + limit < len(self.groups),
         }
 
+    def search_concepts(self, keyword, limit):
+        """Find concepts by display name, Entity name, source table or group name.
+
+        Reads only the in-memory index, never a data source, so it stays fast
+        for projects with hundreds of tables.
+        """
+        needle = " ".join(str(keyword).split()).casefold()
+        if not needle:
+            return []
+        ranked = []
+        for entity, mapping in self.mappings.items():
+            ingestion = mapping.get("ingestion") or {}
+            label = str(mapping.get("label") or entity)
+            table = str(ingestion.get("source_table") or (mapping.get("source") or {}).get("table") or "")
+            group = self.groups[self.entity_groups[entity]]
+            names = [label.casefold(), entity.casefold()]
+            if needle in names:
+                rank = 0
+            elif any(name.startswith(needle) for name in names):
+                rank = 1
+            elif any(needle in name for name in names):
+                rank = 2
+            elif needle in table.casefold():
+                rank = 3
+            elif needle in str(group["label"]).casefold():
+                rank = 4
+            else:
+                continue
+            ranked.append((rank, label.casefold(), entity, table, group))
+        ranked.sort(key=lambda item: item[:3])
+        results = []
+        for _, _, entity, table, group in ranked[:limit]:
+            node = _entity_node(entity, self.mappings[entity], self.sources)
+            results.append({"entity": entity, "label": node["label"], "source_name": node["source_name"],
+                            "source_table": table, "group": group})
+        return results
+
     def page(self, group_id, offset, limit, entity=None):
         members = self.members[group_id]
         names = [entity] if entity is not None else members[offset:offset + limit]

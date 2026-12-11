@@ -325,6 +325,17 @@ def get_graph_group_members(
     return index.page(group_id, offset, limit, entity)
 
 
+@router.get("/graph/concepts/search")
+def search_graph_concepts(
+    project_id: str,
+    keyword: str = Query(min_length=1, max_length=200),
+    limit: int = Query(default=20, ge=1, le=50),
+):
+    """Find concept nodes that are not loaded on the graph yet, with the group that holds each one."""
+    index = _graph_groups(project_id)
+    return {"concepts": index.search_concepts(keyword, limit), "model_revision": index.revision}
+
+
 @router.get("/graph/vocabulary")
 def get_project_vocabulary(
     project_id: str,
