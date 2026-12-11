@@ -44,7 +44,7 @@ export default function ProjectWorkspace() {
     </header>
     {context.error && !project && <Notice error={`專案狀態載入失敗：${context.error}`} onRetry={context.reload} />}
     <main className="workspace-content" key={projectId}>
-      {isGraphPage ? <Suspense fallback={<PageSkeleton variant="graph" />}><LazyProjectedGraph projectId={projectId} /></Suspense> : <WorkspaceContext.Provider value={true}><Suspense fallback={<PageSkeleton />}><Outlet context={{ ...overview, project }} /></Suspense></WorkspaceContext.Provider>}
+      {isGraphPage ? <Suspense fallback={<PageSkeleton variant="graph" />}><LazyProjectedGraph projectId={projectId} canEdit={canEdit} /></Suspense> : <WorkspaceContext.Provider value={true}><Suspense fallback={<PageSkeleton />}><Outlet context={{ ...overview, project }} /></Suspense></WorkspaceContext.Provider>}
     </main>
   </div>;
 }

@@ -202,6 +202,13 @@ class MappingService:
         metadata = dict(supplied_metadata) if isinstance(supplied_metadata, dict) else {}
         if preserve_graph_group and isinstance(current_metadata, dict) and "graph_group" in current_metadata:
             metadata.setdefault("graph_group", current_metadata["graph_group"])
+        # A graph folder is the person's own layout choice: keep it through
+        # Builder saves and rebuilds unless the caller sets it explicitly.
+        # ``graph_folder: None`` takes the concept out of its folder.
+        if "graph_folder" not in metadata and isinstance(current_metadata, dict) and current_metadata.get("graph_folder"):
+            metadata["graph_folder"] = current_metadata["graph_folder"]
+        if metadata.get("graph_folder") is None:
+            metadata.pop("graph_folder", None)
         if current_created_at:
             metadata["created_at"] = current_created_at
         elif metadata.get("created_at"):

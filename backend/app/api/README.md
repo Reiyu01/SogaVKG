@@ -232,3 +232,16 @@
 ## Verification
 
 從 `backend/` 執行 `PYTHONPATH=. python -m unittest discover -s tests -v`。相關涵蓋專案隔離、工作區、外部 Key、批次建置與圖譜投影。路由由 [main.py](../main.py) 註冊。
+
+## 圖譜快速編輯與資料夾
+
+| 端點 | 說明 |
+| --- | --- |
+| `PATCH /builder/projects/{project_id}/graph/concepts/{entity}/display` | 只修改概念的顯示名稱、說明與欄位顯示名稱，不動 Entity 代號、來源欄位對應與關係。 |
+| `GET /builder/projects/{project_id}/graph/concepts/display-audit-events` | 列出快速編輯與資料夾移動的稽核紀錄。 |
+| `POST /builder/projects/{project_id}/graph/folders` | 新增圖譜資料夾（一層，可為空）。 |
+| `PATCH` / `DELETE /builder/projects/{project_id}/graph/folders/{folder_id}` | 重新命名或刪除資料夾；改名會更新成員 Mapping 裡的名稱，刪除後概念回到原本分組。 |
+| `PUT /builder/projects/{project_id}/graph/concepts/{entity}/folder` | 把概念放進資料夾，`folder_id: null` 則移出。 |
+
+資料夾清單存在 `graph_folders`（空資料夾也要能顯示）；概念屬於哪個資料夾寫在該概念 Mapping 的 `metadata.graph_folder`（`{id, label}`），Builder 儲存時未提到就保留。
+這些「只影響呈現」的修改都立即生效：草稿原本與最新發布版本一致時，直接改寫最新版本（`amend_latest_mapping_version`），不增加版本號；草稿另有未發布變更時則併入草稿。每次修改寫入 `concept_display_audit_events`。

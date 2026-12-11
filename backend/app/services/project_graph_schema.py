@@ -22,6 +22,14 @@ def _graph_inputs(repository, project_id, directory):
     return files, sources, alignments, legacy
 
 
+def _group_inputs(repository, project_id, directory):
+    # Folders are part of the group index revision: creating or renaming a
+    # folder must invalidate pages loaded under the old layout. Membership is
+    # in the Mapping files, which the manifest already covers.
+    folders = repository.list_graph_folders(project_id)
+    return (*_graph_inputs(repository, project_id, directory), folders)
+
+
 def _entity_node(entity, mapping, sources):
     source_id = (mapping.get("ingestion") or {}).get("source_id")
     properties = mapping.get("properties") or {}
@@ -40,6 +48,15 @@ def _entity_node(entity, mapping, sources):
     }
 
 
+def entity_folder(mapping):
+    """Return ``(folder_id, label)`` from a Mapping's ``metadata.graph_folder``, or None."""
+    metadata = mapping.get("metadata")
+    folder = metadata.get("graph_folder") if isinstance(metadata, dict) else None
+    if isinstance(folder, dict) and isinstance(folder.get("id"), str) and folder["id"].strip():
+        return folder["id"].strip(), str(folder.get("label") or "資料夾").strip() or "資料夾"
+    return None
+
+
 def _entity_group(mapping):
     metadata = mapping.get("metadata")
     group = metadata.get("graph_group") if isinstance(metadata, dict) else None
@@ -52,7 +69,7 @@ def _entity_group(mapping):
 
 
 class ProjectGraphGroups:
-    def __init__(self, mappings, sources, alignments, revision):
+    def __init__(self, mappings, sources, alignments, revision, folders=()):
         self.mappings = mappings
         self.sources = {source["id"]: source for source in sources}
         self.revision = revision
@@ -62,24 +79,40 @@ class ProjectGraphGroups:
         self.alignments = {}
         self.vocabulary_enabled = False
         group_dates = {}
+        for folder in folders:
+            # Folders show even when empty, so people can create one first and fill it later.
+            self.groups[folder["id"]] = {"id": folder["id"], "label": folder["name"], "kind": "folder"}
+            self.members[folder["id"]] = []
         for entity in sorted(mappings, key=str.casefold):
             mapping = mappings[entity]
-            group_id, label, kind = _entity_group(mapping)
-            self.members.setdefault(group_id, []).append(entity)
-            self.entity_groups[entity] = group_id
-            metadata = mapping.get("metadata") or {}
-            created = str(metadata.get("created_at") or "") if isinstance(metadata, dict) else ""
-            if group_id not in group_dates or created > group_dates[group_id]:
-                group_dates[group_id] = created
-                self.groups[group_id] = {"id": group_id, "label": label, "kind": kind}
+            folder = entity_folder(mapping)
+            if folder:
+                folder_id, label = folder
+                if folder_id not in self.groups:
+                    # A Mapping can name a folder this database does not list
+                    # (for example after importing another project's YAML).
+                    self.groups[folder_id] = {"id": folder_id, "label": label, "kind": "folder"}
+                    self.members[folder_id] = []
+                self.members[folder_id].append(entity)
+                self.entity_groups[entity] = folder_id
+            else:
+                group_id, label, kind = _entity_group(mapping)
+                self.members.setdefault(group_id, []).append(entity)
+                self.entity_groups[entity] = group_id
+                metadata = mapping.get("metadata") or {}
+                created = str(metadata.get("created_at") or "") if isinstance(metadata, dict) else ""
+                if group_id not in group_dates or created > group_dates[group_id]:
+                    group_dates[group_id] = created
+                    self.groups[group_id] = {"id": group_id, "label": label, "kind": kind}
             self.vocabulary_enabled |= any(
                 isinstance(definition, dict) and bool(definition.get("vocabulary_index"))
                 for definition in (mapping.get("properties") or {}).values()
             )
         for group_id, summary in self.groups.items():
             summary["member_count"] = len(self.members[group_id])
+        # People's folders first, then groups derived from sources, "未分組" last.
         self.ordered_groups = sorted(self.groups.values(), key=lambda group: (
-            group["id"] == "ungrouped", group["label"].casefold(), group["id"],
+            group["kind"] != "folder", group["id"] == "ungrouped", group["label"].casefold(), group["id"],
         ))
         for alignment in alignments:
             self.alignments.setdefault(alignment["source_entity"], []).append(alignment)
@@ -115,23 +148,23 @@ class ProjectGraphGroups:
 
 def project_graph_groups(repository, project_id, directory, load_mapper):
     key = repository.path, directory, project_id
-    inputs = _graph_inputs(repository, project_id, directory)
+    inputs = _group_inputs(repository, project_id, directory)
     with _cache_lock:
         previous = _group_indexes.get(key)
         if previous and previous[0] == inputs:
             _group_indexes.move_to_end(key)
             return previous[1]
     with mapping_write_lock(directory):
-        inputs = _graph_inputs(repository, project_id, directory)
+        inputs = _group_inputs(repository, project_id, directory)
         with _cache_lock:
             previous = _group_indexes.get(key)
             if previous and previous[0] == inputs:
                 return previous[1]
         mapper = load_mapper()
         if inputs[3]:
-            inputs = _graph_inputs(repository, project_id, directory)
+            inputs = _group_inputs(repository, project_id, directory)
         revision = hashlib.sha256(json.dumps(inputs, default=str, sort_keys=True).encode()).hexdigest()
-        index = ProjectGraphGroups(mapper.mappings, inputs[1], inputs[2], revision)
+        index = ProjectGraphGroups(mapper.mappings, inputs[1], inputs[2], revision, inputs[4])
         with _cache_lock:
             _group_indexes[key] = (inputs, index)
             _group_indexes.move_to_end(key)

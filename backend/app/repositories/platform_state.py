@@ -744,6 +744,28 @@ class PlatformStateRepository:
                     raise RuntimeError("Auto-build attempt no longer owns publication")
         return result
 
+    def amend_latest_mapping_version(self, project_id: str, version: int, mappings: list[dict[str, Any]], entity_alignments: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+        """Rewrite the latest published version in place.
+
+        Only for presentation changes (display names, descriptions, graph
+        folders) that should apply at once without adding a version number.
+        Returns None when ``version`` is no longer the latest one.
+        """
+        fingerprint = model_fingerprint(mappings, entity_alignments or [])
+        with self._connection() as connection:
+            connection.begin_write()
+            latest = connection.execute("SELECT MAX(version) FROM mapping_versions WHERE project_id = ?", (project_id,)).fetchone()[0]
+            if latest != version:
+                return None
+            mappings_json, is_delta = self._mapping_version_payload(connection, project_id, version, mappings)
+            connection.execute(
+                "UPDATE mapping_versions SET mappings_json = ?, entity_alignments_json = ?, is_delta = ?, model_fingerprint = ? "
+                "WHERE project_id = ? AND version = ?",
+                (mappings_json, _json_dumps(entity_alignments or []), is_delta, fingerprint, project_id, version),
+            )
+            row = connection.execute("SELECT id, version, created_at FROM mapping_versions WHERE project_id = ? AND version = ?", (project_id, version)).fetchone()
+        return dict(row)
+
     def latest_mapping_version(self, project_id: str) -> dict[str, Any] | None:
         with self._connection() as connection:
             row = connection.execute("SELECT id, version, created_at FROM mapping_versions WHERE project_id = ? ORDER BY version DESC LIMIT 1", (project_id,)).fetchone()
@@ -874,6 +896,66 @@ class PlatformStateRepository:
                 "INSERT INTO graph_edit_audit_events VALUES (?, ?, ?, ?, ?, ?)",
                 (str(uuid.uuid4()), project_id, entity, str(source_id), _json_dumps(sorted(changed_fields)), datetime.now(timezone.utc).isoformat()),
             )
+
+    # Graph folders: people's own grouping of concept nodes on the graph page.
+    # Membership lives in each Mapping's ``metadata.graph_folder``.
+
+    def list_graph_folders(self, project_id: str) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT id, project_id, name, created_at, updated_at FROM graph_folders WHERE project_id = ? ORDER BY created_at, id",
+                (project_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_graph_folder(self, project_id: str, folder_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT id, project_id, name, created_at, updated_at FROM graph_folders WHERE project_id = ? AND id = ?",
+                (project_id, folder_id),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def create_graph_folder(self, project_id: str, name: str) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        folder = {"id": uuid.uuid4().hex, "project_id": project_id, "name": name, "created_at": now, "updated_at": now}
+        with self._connection() as connection:
+            connection.execute(
+                "INSERT INTO graph_folders (id, project_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (folder["id"], project_id, name, now, now),
+            )
+        return folder
+
+    def rename_graph_folder(self, project_id: str, folder_id: str, name: str) -> dict[str, Any] | None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connection() as connection:
+            cursor = connection.execute(
+                "UPDATE graph_folders SET name = ?, updated_at = ? WHERE project_id = ? AND id = ?",
+                (name, now, project_id, folder_id),
+            )
+            if cursor.rowcount != 1:
+                return None
+        return self.get_graph_folder(project_id, folder_id)
+
+    def delete_graph_folder(self, project_id: str, folder_id: str) -> bool:
+        with self._connection() as connection:
+            cursor = connection.execute("DELETE FROM graph_folders WHERE project_id = ? AND id = ?", (project_id, folder_id))
+            return cursor.rowcount == 1
+
+    def record_concept_display_audit_event(self, project_id: str, entity: str, user_id: str | None, changes: dict[str, Any]) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                "INSERT INTO concept_display_audit_events (id, project_id, entity, user_id, changes_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (str(uuid.uuid4()), project_id, entity, user_id, _json_dumps(changes), datetime.now(timezone.utc).isoformat()),
+            )
+
+    def list_concept_display_audit_events(self, project_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM concept_display_audit_events WHERE project_id = ? ORDER BY created_at DESC LIMIT ?",
+                (project_id, limit),
+            ).fetchall()
+        return [{**dict(row), "changes": json.loads(row["changes_json"])} for row in rows]
 
     def save_document_pipeline(self, pipeline: dict[str, Any]) -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()

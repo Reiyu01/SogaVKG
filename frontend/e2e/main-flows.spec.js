@@ -35,6 +35,52 @@ test('empty account offers getting-started steps and a sample project', async ({
   noErrors();
 });
 
+test('graph right-click quick edit renames a concept and folders hold concepts', async ({ page }) => {
+  const noErrors = watchPageErrors(page);
+  await login(page);
+  await page.getByRole('link', { name: '校園資產管理（範例）' }).first().click();
+  await page.getByRole('link', { name: '知識圖譜', exact: true }).click();
+  const nodeTitled = (name) => page.locator('.react-flow__node').filter({ has: page.locator('strong', { hasText: new RegExp(`^${name}$`) }) });
+  const assetNode = nodeTitled('設備');
+  await expect(assetNode).toBeVisible({ timeout: 20_000 });
+
+  // Right-click a concept: quick edit changes its display name only.
+  await assetNode.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '快速編輯名稱與欄位…' }).click();
+  const editor = page.getByRole('dialog', { name: '快速編輯概念名稱與欄位' });
+  await expect(editor.getByLabel('顯示名稱', { exact: true })).toHaveValue('設備');
+  await editor.getByLabel('顯示名稱', { exact: true }).fill('校園設備');
+  await editor.getByRole('button', { name: '儲存並套用' }).click();
+  await expect(editor).toHaveCount(0);
+  const renamed = nodeTitled('校園設備');
+  await expect(renamed).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: '已更新發布中的 v1' }).first()).toBeVisible();
+
+  // Right-click the empty canvas: create a folder, then move the concept into it.
+  const pane = page.locator('.react-flow__pane');
+  const box = await pane.boundingBox();
+  await pane.click({ button: 'right', position: { x: box.width - 60, y: 30 } });
+  await page.getByRole('menuitem', { name: '新增資料夾…' }).click();
+  await page.getByRole('dialog', { name: '新增資料夾' }).getByLabel('資料夾名稱').fill('設備管理');
+  await page.getByRole('button', { name: '建立資料夾' }).click();
+  const folder = nodeTitled('設備管理');
+  await expect(folder).toContainText('資料夾 · 0 個概念');
+
+  await renamed.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '設備管理' }).click();
+  await expect(folder).toContainText('資料夾 · 1 個概念');
+  await expect(renamed).toHaveCount(0);
+  await folder.click();
+  await expect(renamed).toBeVisible();
+
+  // The layout survives a reload because folders are stored on the server.
+  await page.reload();
+  await expect(page.getByRole('status').filter({ hasText: '在空白處新增資料夾' })).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: '適合視窗' }).click();
+  await expect(folder).toContainText('1 個概念', { timeout: 20_000 });
+  noErrors();
+});
+
 test('sample project lists its source and keyboard users can open the ⋯ menu', async ({ page }) => {
   const noErrors = watchPageErrors(page);
   await login(page);
