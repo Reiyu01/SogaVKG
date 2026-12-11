@@ -23,11 +23,11 @@ def _graph_inputs(repository, project_id, directory):
 
 
 def _group_inputs(repository, project_id, directory):
-    # Folders are part of the group index revision: moving a concept or
-    # renaming a folder must invalidate pages loaded under the old layout.
+    # Folders are part of the group index revision: creating or renaming a
+    # folder must invalidate pages loaded under the old layout. Membership is
+    # in the Mapping files, which the manifest already covers.
     folders = repository.list_graph_folders(project_id)
-    members = repository.list_graph_folder_members(project_id)
-    return (*_graph_inputs(repository, project_id, directory), folders, members)
+    return (*_graph_inputs(repository, project_id, directory), folders)
 
 
 def _entity_node(entity, mapping, sources):
@@ -48,6 +48,15 @@ def _entity_node(entity, mapping, sources):
     }
 
 
+def entity_folder(mapping):
+    """Return ``(folder_id, label)`` from a Mapping's ``metadata.graph_folder``, or None."""
+    metadata = mapping.get("metadata")
+    folder = metadata.get("graph_folder") if isinstance(metadata, dict) else None
+    if isinstance(folder, dict) and isinstance(folder.get("id"), str) and folder["id"].strip():
+        return folder["id"].strip(), str(folder.get("label") or "資料夾").strip() or "資料夾"
+    return None
+
+
 def _entity_group(mapping):
     metadata = mapping.get("metadata")
     group = metadata.get("graph_group") if isinstance(metadata, dict) else None
@@ -60,7 +69,7 @@ def _entity_group(mapping):
 
 
 class ProjectGraphGroups:
-    def __init__(self, mappings, sources, alignments, revision, folders=(), folder_members=None):
+    def __init__(self, mappings, sources, alignments, revision, folders=()):
         self.mappings = mappings
         self.sources = {source["id"]: source for source in sources}
         self.revision = revision
@@ -70,17 +79,20 @@ class ProjectGraphGroups:
         self.alignments = {}
         self.vocabulary_enabled = False
         group_dates = {}
-        folder_ids = set()
         for folder in folders:
             # Folders show even when empty, so people can create one first and fill it later.
             self.groups[folder["id"]] = {"id": folder["id"], "label": folder["name"], "kind": "folder"}
             self.members[folder["id"]] = []
-            folder_ids.add(folder["id"])
-        folder_members = folder_members or {}
         for entity in sorted(mappings, key=str.casefold):
             mapping = mappings[entity]
-            folder_id = folder_members.get(entity)
-            if folder_id in folder_ids:
+            folder = entity_folder(mapping)
+            if folder:
+                folder_id, label = folder
+                if folder_id not in self.groups:
+                    # A Mapping can name a folder this database does not list
+                    # (for example after importing another project's YAML).
+                    self.groups[folder_id] = {"id": folder_id, "label": label, "kind": "folder"}
+                    self.members[folder_id] = []
                 self.members[folder_id].append(entity)
                 self.entity_groups[entity] = folder_id
             else:
@@ -152,7 +164,7 @@ def project_graph_groups(repository, project_id, directory, load_mapper):
         if inputs[3]:
             inputs = _group_inputs(repository, project_id, directory)
         revision = hashlib.sha256(json.dumps(inputs, default=str, sort_keys=True).encode()).hexdigest()
-        index = ProjectGraphGroups(mapper.mappings, inputs[1], inputs[2], revision, inputs[4], inputs[5])
+        index = ProjectGraphGroups(mapper.mappings, inputs[1], inputs[2], revision, inputs[4])
         with _cache_lock:
             _group_indexes[key] = (inputs, index)
             _group_indexes.move_to_end(key)

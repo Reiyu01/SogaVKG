@@ -29,7 +29,7 @@
 - 登入狀態確認完成前顯示載入狀態，無登入使用者時掛載登入頁。`FrontendErrorBoundary` 於路徑變更時重置失敗狀態。 `[App.jsx:RoutedApp]` `[App.jsx:FrontendErrorBoundary]`
 - `request` 以可解析且非 `null` 的 JSON 為成功回應，串流使用 `authenticatedFetch` 直接處理 `Response`。`useResource` 以路徑與重載版本辨識資料，切換路徑或卸載時中止請求。 `[api.js:request]` `[api.js:authenticatedFetch]` `[api.js:useResource]` `[pages/AskPage.jsx:submit]`
 - 圖譜只有在快照 `revision` 與 API 的 `model_revision` 一致且快照含節點時才還原。每次載入下一批時，會移除該 Entity 舊批次的實例及相關畫面連線，並以節點及邊 ID 去重。 `[LazyProjectedGraph.jsx:LazyProjectedGraph]` `[LazyProjectedGraph.jsx:expandNode]`
-- 圖譜右鍵選單：概念節點可「快速編輯名稱與欄位」（只改顯示名稱、說明與欄位顯示名稱，送出 `PATCH /builder/projects/{id}/graph/concepts/{entity}/display`，附上開啟時的值 `expected` 以防覆寫他人修改）、查看對應設定、移入／移出資料夾；空白畫布可新增資料夾；資料夾節點可展開、重新命名、刪除。編輯者可把概念拖到資料夾上收納。檢視者只看到唯讀項目。 `[LazyProjectedGraph.jsx:GraphContextMenu]` `[LazyProjectedGraph.jsx:ConceptQuickEditPanel]` `[LazyProjectedGraph.jsx:FolderNameDialog]`
+- 圖譜右鍵選單：概念節點可「快速編輯名稱與欄位」（只改顯示名稱、說明與欄位顯示名稱，送出 `PATCH /builder/projects/{id}/graph/concepts/{entity}/display`，附上開啟時的值 `expected` 以防覆寫他人修改）、查看對應設定、移入／移出資料夾；空白畫布可新增資料夾；資料夾節點可展開、重新命名、刪除。編輯者可把概念拖到資料夾上收納；資料夾歸屬寫入概念的 Mapping，立即生效且不增加版本號。檢視者只看到唯讀項目。 `[LazyProjectedGraph.jsx:GraphContextMenu]` `[LazyProjectedGraph.jsx:ConceptQuickEditPanel]` `[LazyProjectedGraph.jsx:FolderNameDialog]`
 - 圖譜記錄編輯依 API 的 `editable_fields` 顯示可編輯欄位。儲存資料連同已變更欄位的預期原值 `expected` 傳送。 `[LazyProjectedGraph.jsx:InstancePanel]`
 - `modelDiff` 依 `entity` 分組，比對時忽略最上層 `project_id` 並排序物件鍵，保留陣列順序與 `id` 欄位。 `[modelInsights.js:canonical]` `[modelInsights.js:modelDiff]`
 

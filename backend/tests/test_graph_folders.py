@@ -49,7 +49,7 @@ class GraphFolderAndDisplayEditTests(unittest.TestCase):
                 "properties": {}, "expected": current, **changes}
         return builder.update_concept_display("p", "Asset", builder.ConceptDisplayUpdate(**body), _request(), BackgroundTasks())
 
-    def test_display_edit_changes_labels_only_and_publishes_when_draft_was_clean(self):
+    def test_display_edit_changes_labels_only_and_updates_published_version_in_place(self):
         self.state.create_mapping_version("p", self.service.list_mappings())
         result = self._display(label="資產", description="學校的設備", properties={"id": "設備編號", "name": ""})
         saved = self.service.get_mapping("Asset")
@@ -61,9 +61,12 @@ class GraphFolderAndDisplayEditTests(unittest.TestCase):
         self.assertEqual(saved["ingestion"], self.asset["ingestion"])
         self.assertEqual(saved["relations"], self.asset["relations"])
         self.assertEqual(saved["metadata"]["graph_group"], self.asset["metadata"]["graph_group"])
-        self.assertEqual(result["published_version"]["version"], 2)
+        self.assertEqual(result["published_version"]["version"], 1)
         self.assertFalse(result["draft_pending"])
+        self.assertEqual(len(self.state.list_mapping_versions("p")), 1)
         self.assertEqual(builder.project_overview("p")["draft_status"], "published")
+        published = {item["entity"]: item for item in self.state.get_mapping_version("p", 1)["mappings"]}
+        self.assertEqual(published["Asset"]["label"], "資產")
         events = self.state.list_concept_display_audit_events("p")
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["user_id"], "u1")
@@ -103,7 +106,16 @@ class GraphFolderAndDisplayEditTests(unittest.TestCase):
         summary = builder._graph_group_index("p").summary(0, 30)
         self.assertEqual(summary["groups"][0]["id"], folder["id"])
 
+        self.state.create_mapping_version("p", self.service.list_mappings())
         moved = builder.move_concept_to_folder("p", "Asset", builder.GraphFolderMemberRequest(project_id="p", folder_id=folder["id"]))
+        # The folder is written into the Mapping and the published version, without a new version number.
+        self.assertEqual(self.service.get_mapping("Asset")["metadata"]["graph_folder"], {"id": folder["id"], "label": "核心 資料"})
+        self.assertEqual(moved["published_version"]["version"], 1)
+        self.assertEqual(len(self.state.list_mapping_versions("p")), 1)
+        self.assertEqual(builder.project_overview("p")["draft_status"], "published")
+        # A Builder save that does not mention the folder keeps it.
+        self.service.save_mapping({**self.asset}, preserve_graph_group=True)
+        self.assertEqual(self.service.get_mapping("Asset")["metadata"]["graph_folder"]["id"], folder["id"])
         self.assertEqual(moved["group"]["id"], folder["id"])
         self.assertEqual(moved["group"]["member_count"], 1)
         self.assertEqual(moved["previous_group"]["label"], "Campus")
@@ -113,6 +125,7 @@ class GraphFolderAndDisplayEditTests(unittest.TestCase):
 
         renamed = builder.rename_graph_folder("p", folder["id"], builder.GraphFolderRequest(project_id="p", name="主檔"))
         self.assertEqual(renamed["group"]["label"], "主檔")
+        self.assertEqual(self.service.get_mapping("Asset")["metadata"]["graph_folder"]["label"], "主檔")
         with self.assertRaises(HTTPException) as duplicate:
             builder.create_graph_folder("p", builder.GraphFolderRequest(project_id="p", name="主檔"))
         self.assertEqual(duplicate.exception.status_code, 409)
@@ -121,9 +134,11 @@ class GraphFolderAndDisplayEditTests(unittest.TestCase):
         self.assertEqual(back["group"]["label"], "Campus")
         builder.move_concept_to_folder("p", "Asset", builder.GraphFolderMemberRequest(project_id="p", folder_id=folder["id"]))
         builder.delete_graph_folder("p", folder["id"])
-        self.assertEqual(self.state.list_graph_folder_members("p"), {})
+        self.assertNotIn("graph_folder", self.service.get_mapping("Asset")["metadata"])
+        self.assertEqual(self.state.list_graph_folders("p"), [])
+        self.assertEqual(len(self.state.list_mapping_versions("p")), 1)
+        self.assertEqual(builder.project_overview("p")["draft_status"], "published")
         self.assertEqual(builder._graph_group_index("p").groups[back["group"]["id"]]["label"], "Campus")
-        # The Mapping files never change for folder operations.
         self.assertEqual(self.service.get_mapping("Asset")["metadata"]["graph_group"], self.asset["metadata"]["graph_group"])
 
     def test_folders_stay_inside_their_project(self):
@@ -139,11 +154,13 @@ class GraphFolderAndDisplayEditTests(unittest.TestCase):
             self.assertEqual(refused.exception.status_code, 404)
         self.assertEqual(len(self.state.list_graph_folders("q")), 1)
 
-    def test_removing_a_concept_clears_its_folder_membership_and_project_delete_clears_folders(self):
+    def test_moves_join_a_pending_draft_and_project_delete_clears_folders(self):
+        self.state.create_mapping_version("p", self.service.list_mappings())
+        self.service.save_mapping({**self.room, "display_property": "id"})
         folder = builder.create_graph_folder("p", builder.GraphFolderRequest(project_id="p", name="F"))["group"]
-        builder.move_concept_to_folder("p", "Room", builder.GraphFolderMemberRequest(project_id="p", folder_id=folder["id"]))
-        builder.remove_project_entities("p", {"Room"})
-        self.assertEqual(self.state.list_graph_folder_members("p"), {})
+        moved = builder.move_concept_to_folder("p", "Room", builder.GraphFolderMemberRequest(project_id="p", folder_id=folder["id"]))
+        self.assertIsNone(moved["published_version"])
+        self.assertNotIn("graph_folder", (self.state.get_mapping_version("p", 1)["mappings"][1].get("metadata") or {}))
         self.state.delete_project("p")
         self.assertEqual(self.state.list_graph_folders("p"), [])
 

@@ -369,7 +369,7 @@ function FolderNameDialog({ title, initialName = '', confirmLabel, onSubmit, onC
   return <><button type="button" className="graph-detail-backdrop" aria-label="取消" onClick={() => !busy && onClose()} /><form className="graph-folder-dialog" role="dialog" aria-modal="true" aria-label={title} onSubmit={submit}>
     <h3>{title}</h3>
     <label>資料夾名稱<input ref={input} value={name} maxLength={80} placeholder="例如：主檔、交易、設備管理" onChange={(event) => setName(event.target.value)} /></label>
-    <p className="muted"><small>資料夾只用來整理圖譜畫面，不會改變資料模型或 AI 查詢。</small></p>
+    <p className="muted"><small>資料夾會記在各概念的 Mapping 裡，立即生效，不會增加版本號。</small></p>
     <Notice error={error} />
     <div className="actions"><button type="submit" className="primary" disabled={busy || !name.trim()}>{busy ? '儲存中…' : confirmLabel}</button><button type="button" disabled={busy} onClick={onClose}>取消</button></div>
   </form></>;
@@ -738,7 +738,7 @@ function LazyProjectedGraph({ projectId, canEdit = false }) {
     setNodes((current) => current.map((item) => item.id === `entity:${result.entity}` ? displayNode({ ...item, data: { ...item.data, displayName: result.label } }) : item));
     if (result.published_version) window.dispatchEvent(new Event('project-updated'));
     const message = !result.changed?.length ? '沒有需要儲存的變更。'
-      : result.published_version ? `已套用「${result.label}」並發布為 v${result.published_version.version}。`
+      : result.published_version ? `已套用「${result.label}」，已更新發布中的 v${result.published_version.version}。`
         : result.draft_pending ? `已套用「${result.label}」。專案另有尚未發布的模型變更，下次發布時會一起記入版本。` : `已套用「${result.label}」。`;
     setStatus(message); toast(message);
   }
@@ -760,7 +760,8 @@ function LazyProjectedGraph({ projectId, canEdit = false }) {
         method: 'PUT', body: JSON.stringify({ project_id: projectId, folder_id: target ? target.data.group.id : null }),
       });
     } catch (cause) { setStatus(`無法移動「${label}」：${cause.message}`); return; }
-    const { group, previous_group: previous } = result;
+    const { group } = result;
+    const previous = result.previous_group || { id: node.data.groupId, member_count: 0, kind: null };
     const targetId = `group:${group.id}`, previousId = `group:${previous.id}`;
     const show = !!groupPaging[group.id]?.expanded;
     const dropPreviousGroup = previous.member_count === 0 && previous.kind !== 'folder';
@@ -826,7 +827,7 @@ function LazyProjectedGraph({ projectId, canEdit = false }) {
   }
   async function deleteFolder(node) {
     const count = node.data.memberCount;
-    if (!await confirmDialog({ title: `刪除資料夾「${node.data.displayName}」？`, message: count ? `裡面的 ${count} 個概念會回到原本的分組，資料模型不受影響。` : '這個資料夾是空的。', confirmLabel: '刪除資料夾', danger: true })) return;
+    if (!await confirmDialog({ title: `刪除資料夾「${node.data.displayName}」？`, message: count ? `裡面的 ${count} 個概念會回到原本的分組。` : '這個資料夾是空的。', confirmLabel: '刪除資料夾', danger: true })) return;
     try {
       await request(`${builderGraphPath}/folders/${encodeURIComponent(node.data.group.id)}`, { method: 'DELETE' });
       toast(`已刪除資料夾「${node.data.displayName}」。`);

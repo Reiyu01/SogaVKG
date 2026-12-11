@@ -1,10 +1,10 @@
 """Graph folders and concept display edit audit.
 
 People can group concept nodes on the knowledge graph into their own folders,
-much like database schemas. A folder can be empty, so folders live in their own
-table instead of the Mapping YAML; ``graph_folder_members`` records which folder
-holds each concept. A concept without a row stays in the group derived from its
-Mapping (``metadata.graph_group``).
+much like database schemas. Which folder holds a concept is written in that
+concept's Mapping (``metadata.graph_folder``), so it is versioned and exported
+with the model. A folder can be empty, so the folders themselves and their
+names live in ``graph_folders``.
 
 ``concept_display_audit_events`` records quick edits of a concept's display
 name, description and field display names made from the graph.
@@ -34,14 +34,6 @@ def upgrade() -> None:
     )
     op.create_index("idx_graph_folders_project", "graph_folders", ["project_id"])
     op.create_table(
-        "graph_folder_members",
-        sa.Column("project_id", sa.Text(), primary_key=True),
-        sa.Column("entity", sa.Text(), primary_key=True),
-        sa.Column("folder_id", sa.Text(), nullable=False),
-        sa.Column("updated_at", sa.Text(), nullable=False),
-    )
-    op.create_index("idx_graph_folder_members_folder", "graph_folder_members", ["folder_id"])
-    op.create_table(
         "concept_display_audit_events",
         sa.Column("id", sa.Text(), primary_key=True),
         sa.Column("project_id", sa.Text(), nullable=False),
@@ -56,7 +48,5 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_index("idx_concept_display_audit_project_created", table_name="concept_display_audit_events")
     op.drop_table("concept_display_audit_events")
-    op.drop_index("idx_graph_folder_members_folder", table_name="graph_folder_members")
-    op.drop_table("graph_folder_members")
     op.drop_index("idx_graph_folders_project", table_name="graph_folders")
     op.drop_table("graph_folders")

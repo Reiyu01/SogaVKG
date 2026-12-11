@@ -744,6 +744,28 @@ class PlatformStateRepository:
                     raise RuntimeError("Auto-build attempt no longer owns publication")
         return result
 
+    def amend_latest_mapping_version(self, project_id: str, version: int, mappings: list[dict[str, Any]], entity_alignments: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+        """Rewrite the latest published version in place.
+
+        Only for presentation changes (display names, descriptions, graph
+        folders) that should apply at once without adding a version number.
+        Returns None when ``version`` is no longer the latest one.
+        """
+        fingerprint = model_fingerprint(mappings, entity_alignments or [])
+        with self._connection() as connection:
+            connection.begin_write()
+            latest = connection.execute("SELECT MAX(version) FROM mapping_versions WHERE project_id = ?", (project_id,)).fetchone()[0]
+            if latest != version:
+                return None
+            mappings_json, is_delta = self._mapping_version_payload(connection, project_id, version, mappings)
+            connection.execute(
+                "UPDATE mapping_versions SET mappings_json = ?, entity_alignments_json = ?, is_delta = ?, model_fingerprint = ? "
+                "WHERE project_id = ? AND version = ?",
+                (mappings_json, _json_dumps(entity_alignments or []), is_delta, fingerprint, project_id, version),
+            )
+            row = connection.execute("SELECT id, version, created_at FROM mapping_versions WHERE project_id = ? AND version = ?", (project_id, version)).fetchone()
+        return dict(row)
+
     def latest_mapping_version(self, project_id: str) -> dict[str, Any] | None:
         with self._connection() as connection:
             row = connection.execute("SELECT id, version, created_at FROM mapping_versions WHERE project_id = ? ORDER BY version DESC LIMIT 1", (project_id,)).fetchone()
@@ -876,7 +898,7 @@ class PlatformStateRepository:
             )
 
     # Graph folders: people's own grouping of concept nodes on the graph page.
-    # A concept with no member row stays in its Mapping's ``graph_group``.
+    # Membership lives in each Mapping's ``metadata.graph_folder``.
 
     def list_graph_folders(self, project_id: str) -> list[dict[str, Any]]:
         with self._connection() as connection:
@@ -885,14 +907,6 @@ class PlatformStateRepository:
                 (project_id,),
             ).fetchall()
         return [dict(row) for row in rows]
-
-    def list_graph_folder_members(self, project_id: str) -> dict[str, str]:
-        with self._connection() as connection:
-            rows = connection.execute(
-                "SELECT entity, folder_id FROM graph_folder_members WHERE project_id = ? ORDER BY entity",
-                (project_id,),
-            ).fetchall()
-        return {row["entity"]: row["folder_id"] for row in rows}
 
     def get_graph_folder(self, project_id: str, folder_id: str) -> dict[str, Any] | None:
         with self._connection() as connection:
@@ -924,41 +938,9 @@ class PlatformStateRepository:
         return self.get_graph_folder(project_id, folder_id)
 
     def delete_graph_folder(self, project_id: str, folder_id: str) -> bool:
-        """Delete a folder. Its concepts return to their Mapping groups."""
         with self._connection() as connection:
-            connection.begin_write()
-            connection.execute("DELETE FROM graph_folder_members WHERE project_id = ? AND folder_id = ?", (project_id, folder_id))
             cursor = connection.execute("DELETE FROM graph_folders WHERE project_id = ? AND id = ?", (project_id, folder_id))
             return cursor.rowcount == 1
-
-    def set_graph_folder_member(self, project_id: str, entity: str, folder_id: str | None) -> bool:
-        """Put ``entity`` in ``folder_id``, or take it out of any folder when ``folder_id`` is None.
-
-        Returns False when the folder does not belong to the project.
-        """
-        now = datetime.now(timezone.utc).isoformat()
-        with self._connection() as connection:
-            connection.begin_write()
-            if folder_id is not None and connection.execute(
-                "SELECT 1 FROM graph_folders WHERE project_id = ? AND id = ?", (project_id, folder_id)
-            ).fetchone() is None:
-                return False
-            connection.execute("DELETE FROM graph_folder_members WHERE project_id = ? AND entity = ?", (project_id, entity))
-            if folder_id is not None:
-                connection.execute(
-                    "INSERT INTO graph_folder_members (project_id, entity, folder_id, updated_at) VALUES (?, ?, ?, ?)",
-                    (project_id, entity, folder_id, now),
-                )
-        return True
-
-    def delete_graph_folder_members(self, project_id: str, entities: list[str]) -> None:
-        if not entities:
-            return
-        with self._connection() as connection:
-            connection.executemany(
-                "DELETE FROM graph_folder_members WHERE project_id = ? AND entity = ?",
-                [(project_id, entity) for entity in entities],
-            )
 
     def record_concept_display_audit_event(self, project_id: str, entity: str, user_id: str | None, changes: dict[str, Any]) -> None:
         with self._connection() as connection:

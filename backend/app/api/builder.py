@@ -427,7 +427,6 @@ def remove_project_entities(project_id: str, entities: set[str]) -> int:
         for alignment in state_repository.list_entity_alignments(project_id):
             if alignment.get("source_entity") in entities or alignment.get("target_entity") in entities:
                 state_repository.delete_entity_alignment(project_id, alignment["id"])
-        state_repository.delete_graph_folder_members(project_id, sorted(entities))
     return len(entities)
 
 
@@ -3155,6 +3154,36 @@ def _draft_matches_published(project_id: str, latest: dict[str, Any] | None) -> 
     return published == model_fingerprint_from_mappings(fingerprint, state_repository.list_entity_alignments(project_id))
 
 
+def _save_presentation_change(project_id: str, service: MappingService, mappings: list[dict[str, Any]]):
+    """Save Mapping changes that only affect how the model reads or is laid out.
+
+    The caller holds the Mapping write lock. When the draft equalled the latest
+    published version, that version is updated in place so the change applies
+    at once without adding a version number. Otherwise the change joins the
+    pending draft. Returns ``(published_version, draft_pending, mapper)``.
+    """
+    latest = state_repository.latest_mapping_version(project_id)
+    was_published = _draft_matches_published(project_id, latest)
+    for mapping in mappings:
+        service.save_mapping(mapping, preserve_graph_group=True)
+    mapper = get_mapper(project_id)
+    if not was_published:
+        return None, latest is not None, mapper
+    amended = state_repository.amend_latest_mapping_version(
+        project_id, latest["version"], list(mapper.mappings.values()), state_repository.list_entity_alignments(project_id),
+    )
+    return amended, amended is None, mapper
+
+
+def _version_summary(version: dict[str, Any] | None) -> dict[str, Any] | None:
+    return {"version": version["version"], "created_at": version["created_at"]} if version else None
+
+
+def _request_user_id(request: Request | None) -> str | None:
+    user = getattr(getattr(request, "state", None), "user", None)
+    return user.get("id") if isinstance(user, dict) else None
+
+
 def _display_snapshot(mapping: dict[str, Any]) -> dict[str, Any]:
     properties = mapping.get("properties") or {}
     return {
@@ -3183,9 +3212,8 @@ def update_concept_display(project_id: str, entity: str, body: ConceptDisplayUpd
     """Change only how a concept reads: its display name, description and field display names.
 
     The Entity name, source table, column mapping and relations stay untouched,
-    so relations, Identity Mapping and stored versions keep resolving. When the
-    draft had no other unpublished change the edit is published as a new
-    Mapping version right away, so the project does not show a pending draft.
+    so relations, Identity Mapping and stored versions keep resolving. The edit
+    applies at once (see ``_save_presentation_change``) and is audited.
     """
     if body.project_id != project_id:
         raise HTTPException(status_code=400, detail="project_id 不一致")
@@ -3243,24 +3271,9 @@ def update_concept_display(project_id: str, entity: str, body: ConceptDisplayUpd
         published_version = None
         draft_pending = False
         if changes:
-            latest = state_repository.latest_mapping_version(project_id)
-            was_published = _draft_matches_published(project_id, latest)
-            service.save_mapping(updated, preserve_graph_group=True)
-            mapper = get_mapper(project_id)
-            if was_published:
-                try:
-                    published_version = state_repository.create_mapping_version(
-                        project_id, list(mapper.mappings.values()),
-                        state_repository.list_entity_alignments(project_id), [],
-                        expected_version=latest["version"],
-                    )
-                except ValueError:
-                    draft_pending = True
-            else:
-                draft_pending = latest is not None
-            user = getattr(request.state, "user", None)
+            published_version, draft_pending, mapper = _save_presentation_change(project_id, service, [updated])
             state_repository.record_concept_display_audit_event(
-                project_id, entity, user.get("id") if user else None,
+                project_id, entity, _request_user_id(request),
                 {**changes, "published_version": published_version["version"] if published_version else None},
             )
             schedule_schema_navigation_refresh(project_id, background_tasks, mapper=mapper)
@@ -3268,7 +3281,7 @@ def update_concept_display(project_id: str, entity: str, body: ConceptDisplayUpd
     index = _graph_group_index(project_id)
     return {
         "entity": entity, **after, "changed": sorted(changes),
-        "published_version": {"version": published_version["version"], "created_at": published_version["created_at"]} if published_version else None,
+        "published_version": _version_summary(published_version),
         "draft_pending": draft_pending, "model_revision": index.revision,
     }
 
@@ -3318,44 +3331,90 @@ def create_graph_folder(project_id: str, body: GraphFolderRequest):
     return {"group": _folder_group(index, folder["id"]), "model_revision": index.revision}
 
 
+def _folder_members(service: MappingService, folder_id: str) -> list[dict[str, Any]]:
+    return [mapping for mapping in service.list_mappings()
+            if ((mapping.get("metadata") or {}).get("graph_folder") or {}).get("id") == folder_id]
+
+
+def _with_folder(mapping: dict[str, Any], folder: dict[str, Any] | None) -> dict[str, Any]:
+    metadata = dict(mapping.get("metadata") or {})
+    metadata["graph_folder"] = {"id": folder["id"], "label": folder["name"]} if folder else None
+    return {**mapping, "metadata": metadata}
+
+
 @router.patch("/projects/{project_id}/graph/folders/{folder_id}")
-def rename_graph_folder(project_id: str, folder_id: str, body: GraphFolderRequest):
+def rename_graph_folder(project_id: str, folder_id: str, body: GraphFolderRequest, request: Request = None):
     if body.project_id != project_id:
         raise HTTPException(status_code=400, detail="project_id 不一致")
-    project_mapping_dir(project_id)
-    if state_repository.get_graph_folder(project_id, folder_id) is None:
-        raise HTTPException(status_code=404, detail="找不到資料夾")
-    if state_repository.rename_graph_folder(project_id, folder_id, _folder_name(project_id, body.name, folder_id)) is None:
-        raise HTTPException(status_code=404, detail="找不到資料夾")
+    service = get_mapping_service(project_id)
+    with mapping_write_lock(service.mapping_dir):
+        if state_repository.get_graph_folder(project_id, folder_id) is None:
+            raise HTTPException(status_code=404, detail="找不到資料夾")
+        folder = state_repository.rename_graph_folder(project_id, folder_id, _folder_name(project_id, body.name, folder_id))
+        if folder is None:
+            raise HTTPException(status_code=404, detail="找不到資料夾")
+        members = _folder_members(service, folder_id)
+        published_version = None
+        if members:
+            published_version, _, _ = _save_presentation_change(project_id, service, [_with_folder(item, folder) for item in members])
     index = _graph_group_index(project_id)
-    return {"group": _folder_group(index, folder_id), "model_revision": index.revision}
+    return {"group": _folder_group(index, folder_id), "model_revision": index.revision,
+            "published_version": _version_summary(published_version)}
 
 
 @router.delete("/projects/{project_id}/graph/folders/{folder_id}")
-def delete_graph_folder(project_id: str, folder_id: str):
-    project_mapping_dir(project_id)
-    if not state_repository.delete_graph_folder(project_id, folder_id):
-        raise HTTPException(status_code=404, detail="找不到資料夾")
+def delete_graph_folder(project_id: str, folder_id: str, request: Request = None):
+    """Delete a folder. Its concepts return to the groups their sources give them."""
+    service = get_mapping_service(project_id)
+    with mapping_write_lock(service.mapping_dir):
+        if state_repository.get_graph_folder(project_id, folder_id) is None:
+            raise HTTPException(status_code=404, detail="找不到資料夾")
+        members = _folder_members(service, folder_id)
+        if members:
+            _save_presentation_change(project_id, service, [_with_folder(item, None) for item in members])
+            user_id = _request_user_id(request)
+            for item in members:
+                state_repository.record_concept_display_audit_event(
+                    project_id, item["entity"], user_id, {"folder": {"before": folder_id, "after": None}})
+        state_repository.delete_graph_folder(project_id, folder_id)
     index = _graph_group_index(project_id)
     return {"status": "deleted", "model_revision": index.revision}
 
 
 @router.put("/projects/{project_id}/graph/concepts/{entity}/folder")
-def move_concept_to_folder(project_id: str, entity: str, body: GraphFolderMemberRequest):
-    """Put a concept in one of the project's graph folders, or take it out (``folder_id`` null)."""
+def move_concept_to_folder(project_id: str, entity: str, body: GraphFolderMemberRequest, request: Request = None):
+    """Put a concept in one of the project's graph folders, or take it out (``folder_id`` null).
+
+    The folder is written to the concept's Mapping (``metadata.graph_folder``)
+    and applies at once without a new version number.
+    """
     if body.project_id != project_id:
         raise HTTPException(status_code=400, detail="project_id 不一致")
     before = _graph_group_index(project_id)
-    if entity not in before.entity_groups:
-        raise HTTPException(status_code=404, detail=f"找不到概念：{entity}")
-    if not state_repository.set_graph_folder_member(project_id, entity, body.folder_id):
-        raise HTTPException(status_code=404, detail="找不到資料夾")
+    service = get_mapping_service(project_id)
+    published_version = None
+    with mapping_write_lock(service.mapping_dir):
+        mapping = service.get_mapping(entity)
+        if not mapping or mapping.get("entity") != entity:
+            raise HTTPException(status_code=404, detail=f"找不到概念：{entity}")
+        folder = None
+        if body.folder_id is not None:
+            folder = state_repository.get_graph_folder(project_id, body.folder_id)
+            if folder is None:
+                raise HTTPException(status_code=404, detail="找不到資料夾")
+        current = ((mapping.get("metadata") or {}).get("graph_folder") or {}).get("id")
+        if current != (folder or {}).get("id"):
+            published_version, _, _ = _save_presentation_change(project_id, service, [_with_folder(mapping, folder)])
+            state_repository.record_concept_display_audit_event(
+                project_id, entity, _request_user_id(request), {"folder": {"before": current, "after": (folder or {}).get("id")}})
     index = _graph_group_index(project_id)
-    previous_id, group_id = before.entity_groups[entity], index.entity_groups[entity]
+    previous_id, group_id = before.entity_groups.get(entity), index.entity_groups[entity]
+    previous = ({**index.groups[previous_id], "member_count": len(index.members[previous_id])} if previous_id in index.groups
+                else {**before.groups[previous_id], "member_count": 0} if previous_id in before.groups else None)
     return {
         "entity": entity,
         "group": {**index.groups[group_id], "member_count": len(index.members[group_id])},
-        "previous_group": ({**index.groups[previous_id], "member_count": len(index.members[previous_id])}
-                           if previous_id in index.groups else {**before.groups[previous_id], "member_count": 0}),
+        "previous_group": previous,
         "model_revision": index.revision,
+        "published_version": _version_summary(published_version),
     }

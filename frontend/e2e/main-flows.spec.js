@@ -54,7 +54,7 @@ test('graph right-click quick edit renames a concept and folders hold concepts',
   await expect(editor).toHaveCount(0);
   const renamed = nodeTitled('校園設備');
   await expect(renamed).toBeVisible();
-  await expect(page.getByRole('status').filter({ hasText: '發布為 v2' }).first()).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: '已更新發布中的 v1' }).first()).toBeVisible();
 
   // Right-click the empty canvas: create a folder, then move the concept into it.
   const pane = page.locator('.react-flow__pane');
