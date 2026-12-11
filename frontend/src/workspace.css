@@ -787,3 +787,6 @@ form :user-invalid:focus-visible { outline-color: var(--danger); }
 .graph-folder-dialog label { display: grid; gap: 6px; }
 .graph-folder-dialog p { margin: 0; }
 .graph-canvas-workspace .react-flow__node.graph-drop-target { box-shadow: 0 0 0 4px var(--accent-ring), var(--shadow-md) !important; }
+.graph-search-results { flex-wrap: wrap; margin-top: 8px; }
+.graph-search-kind { margin-right: 6px; padding: 1px 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-strong); font-size: 11px; font-weight: 600; }
+.graph-canvas-workspace .react-flow__node.graph-search-hit { box-shadow: 0 0 0 4px var(--warning, #f59e0b), var(--shadow-md) !important; }

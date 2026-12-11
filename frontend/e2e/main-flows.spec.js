@@ -81,6 +81,29 @@ test('graph right-click quick edit renames a concept and folders hold concepts',
   noErrors();
 });
 
+test('graph search finds a concept that is not loaded and brings it onto the graph', async ({ page }) => {
+  const noErrors = watchPageErrors(page);
+  await login(page);
+  await page.getByRole('link', { name: '校園資產管理（範例）' }).first().click();
+  await page.getByRole('link', { name: '知識圖譜', exact: true }).click();
+  const nodeTitled = (name) => page.locator('.react-flow__node').filter({ has: page.locator('strong', { hasText: new RegExp(`^${name}$`) }) });
+  const ungrouped = nodeTitled('未分組');
+  await expect(ungrouped).toBeVisible({ timeout: 20_000 });
+  // Collapse the group so its concepts are no longer on the graph.
+  await page.getByLabel('選擇圖譜分組').selectOption({ label: '未分組' });
+  if (await page.getByRole('button', { name: '收合分組' }).isVisible()) await page.getByRole('button', { name: '收合分組' }).click();
+  await expect(nodeTitled('維修紀錄')).toHaveCount(0);
+
+  await page.getByRole('textbox', { name: '搜尋概念或實例' }).fill('維修');
+  await page.getByRole('button', { name: '搜尋', exact: true }).click();
+  const result = page.getByRole('group', { name: '概念搜尋結果' }).or(page.getByLabel('概念搜尋結果')).getByRole('button', { name: /維修紀錄/ });
+  await expect(result).toBeVisible();
+  await result.click();
+  await expect(nodeTitled('維修紀錄')).toBeVisible();
+  await expect(nodeTitled('維修紀錄')).toHaveClass(/graph-search-hit/);
+  noErrors();
+});
+
 test('sample project lists its source and keyboard users can open the ⋯ menu', async ({ page }) => {
   const noErrors = watchPageErrors(page);
   await login(page);

@@ -437,6 +437,7 @@ function LazyProjectedGraph({ projectId, canEdit = false }) {
   const [graphSearch, setGraphSearch] = useState('');
   const [searchEntity, setSearchEntity] = useState('');
   const [searchResults, setSearchResults] = useState([]);
+  const [conceptResults, setConceptResults] = useState([]);
   const [searchBusy, setSearchBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [searchMessage, setSearchMessage] = useState('');
@@ -505,7 +506,7 @@ function LazyProjectedGraph({ projectId, canEdit = false }) {
     setReady(false); setError(''); setSelected(null); setConceptDetails(null); setVocabularyOpen(false);
     setContextMenu(null); setQuickEdit(null); setFolderDialog(null); setDropTarget('');
     setNodes([]); setEdges([]); setGroupPaging({}); setEntityPaging({}); setLastGroup(null);
-    setGroupsLoading(false); setGroupsError(''); setSearchResults([]); setSearchMessage(''); setSearchBusy(false);
+    setGroupsLoading(false); setGroupsError(''); setSearchResults([]); setConceptResults([]); setSearchMessage(''); setSearchBusy(false);
     setSearchEntity(''); setTableEntity(''); setTableOpen(false);
     let saved;
     try {
@@ -841,19 +842,52 @@ function LazyProjectedGraph({ projectId, canEdit = false }) {
   async function searchGraph(event) {
     event?.preventDefault();
     const query = graphSearch.trim();
-    if (query.length < 2) { setSearchMessage('請輸入至少 2 個字元。'); setSearchResults([]); return; }
+    if (!query) { setSearchMessage('請輸入要找的概念或實例。'); setSearchResults([]); setConceptResults([]); return; }
     const active = lifecycle.current;
     setSearchBusy(true); setSearchMessage('');
-    try {
-      const params = new URLSearchParams({ project_id: projectId, keyword: query, limit: '30', include_group: 'true' });
-      if (searchEntity) params.set('entity', searchEntity);
-      const result = await request(`/query/graph/projection/search?${params}`, { signal: active.signal });
+    // Concepts come from the graph index and never touch a data source; an
+    // entity filter means the person is looking for instances only.
+    const conceptRequest = searchEntity ? Promise.resolve(null)
+      : request(`/query/graph/concepts/search?${new URLSearchParams({ project_id: projectId, keyword: query, limit: '20' })}`, { signal: active.signal });
+    const instanceParams = new URLSearchParams({ project_id: projectId, keyword: query, limit: '30', include_group: 'true' });
+    if (searchEntity) instanceParams.set('entity', searchEntity);
+    const instanceRequest = query.length < 2 ? Promise.resolve(null) : request(`/query/graph/projection/search?${instanceParams}`, { signal: active.signal });
+    const [concepts, instances] = await Promise.allSettled([conceptRequest, instanceRequest]);
+    if (active.signal.aborted) return;
+    setSearchBusy(false);
+    const stale = [concepts, instances].some((item) => item.status === 'fulfilled' && item.value && item.value.model_revision !== revision);
+    if (stale) { setSearchResults([]); setConceptResults([]); setSearchMessage('專案模型已變更，請重新載入圖譜。'); return; }
+    const conceptList = concepts.status === 'fulfilled' ? concepts.value?.concepts || [] : [];
+    const instanceList = instances.status === 'fulfilled' ? instances.value?.nodes || [] : [];
+    setConceptResults(conceptList); setSearchResults(instanceList);
+    const parts = [];
+    if (conceptList.length) parts.push(`${conceptList.length} 個概念`);
+    if (instanceList.length) parts.push(`${instanceList.length} 筆實例`);
+    const failure = instances.status === 'rejected' ? `實例搜尋失敗：${instances.reason?.message || '請稍後再試'}` : concepts.status === 'rejected' ? `概念搜尋失敗：${concepts.reason?.message || '請稍後再試'}` : '';
+    setSearchMessage(parts.length ? `找到 ${parts.join('、')}；選取結果可載入並定位到圖譜。${failure ? ` ${failure}` : ''}`
+      : failure || (query.length < 2 ? '沒有符合的概念；搜尋實例請輸入至少 2 個字元。' : '沒有符合的概念或實例；實例只搜尋勾選「允許搜尋」的欄位。'));
+  }
+  function highlightConcept(nodeId) {
+    setNodes((current) => current.map((node) => node.id === nodeId
+      ? { ...node, className: `${(node.className || '').replace(' graph-search-hit', '')} graph-search-hit` }
+      : node.className?.includes('graph-search-hit') ? { ...node, className: node.className.replace(' graph-search-hit', '') } : node));
+  }
+  async function openConceptResult(result) {
+    const nodeId = `entity:${result.entity}`;
+    let concept = nodes.find((node) => node.id === nodeId);
+    if (!concept) {
+      const active = lifecycle.current;
+      const group = nodes.find((node) => node.id === `group:${result.group.id}`) || groupNode(result.group, nodes.filter((node) => node.data.kind === 'group').length);
+      setNodes((current) => current.some((node) => node.id === group.id) ? current : [...current, group]);
+      setLastGroup(result.group.id);
+      const bottom = nodes.reduce((value, node) => Math.max(value, node.position.y), group.position.y);
+      concept = await loadGroup(result.group, { x: group.position.x, y: bottom + 125 }, revision, 0, result.entity);
       if (active.signal.aborted) return;
-      if (result.model_revision !== revision) throw new Error('專案模型已變更，請重新載入圖譜。');
-      setSearchResults(result.nodes || []);
-      setSearchMessage(result.nodes?.length ? `找到 ${result.nodes.length} 筆；選取結果可載入並定位到圖譜。` : '沒有符合的實例；確認欄位已勾選「允許搜尋」，或試試其他關鍵字。');
-    } catch (e) { if (!active.signal.aborted) { setSearchResults([]); setSearchMessage(e.message); } }
-    finally { if (!active.signal.aborted) setSearchBusy(false); }
+      if (!concept) { setSearchMessage(`無法載入「${result.label}」，請重新載入圖譜後再試。`); return; }
+    }
+    highlightConcept(nodeId);
+    flow?.setCenter(concept.position.x + 105, concept.position.y + 45, { zoom: 1.2, duration: 500 });
+    setSearchMessage(`已定位到「${result.label}」（${result.group.label}）。點一下可展開實例。`);
   }
   async function openSearchResult(result) {
     const existing = nodes.find((node) => node.id === result.id);
@@ -974,14 +1008,15 @@ function LazyProjectedGraph({ projectId, canEdit = false }) {
         {(groupsError || selectedGroupPage?.error) && <small role="alert">{groupsError || selectedGroupPage?.error}</small>}
       </div>}
       <div className="graph-toolbar-row graph-search-row">
-        <form onSubmit={searchGraph} className="graph-search" aria-label="搜尋圖譜實例" aria-busy={searchBusy}>
-          <input aria-label="搜尋圖譜實例" placeholder="搜尋未載入的實例…" value={graphSearch} onChange={(event) => setGraphSearch(event.target.value)} />
-          <select aria-label="搜尋資料類型" value={searchEntity} onChange={(event) => setSearchEntity(event.target.value)}><option value="">所有資料類型</option>{Object.keys(metadata).map((entity) => <option key={entity} value={entity}>{entity}</option>)}</select>
+        <form onSubmit={searchGraph} className="graph-search" aria-label="搜尋圖譜概念與實例" aria-busy={searchBusy}>
+          <input aria-label="搜尋概念或實例" placeholder="搜尋概念或實例（含未載入的）…" value={graphSearch} onChange={(event) => setGraphSearch(event.target.value)} />
+          <select aria-label="搜尋資料類型" title="選擇資料類型時只搜尋該類型的實例" value={searchEntity} onChange={(event) => setSearchEntity(event.target.value)}><option value="">概念與所有實例</option>{Object.keys(metadata).map((entity) => <option key={entity} value={entity}>{entity}</option>)}</select>
           <button type="submit" className="toolbar-button" disabled={searchBusy}>{searchBusy ? '搜尋中…' : '搜尋'}</button>
         </form>
         <div className="graph-locate"><select aria-label="定位節點" value={locate} onChange={(event) => { setLocate(event.target.value); const node = nodes.find((item) => item.id === event.target.value); if (node) flow?.fitView({ nodes: [node], maxZoom: 1.3, padding: .5 }); }}><option value="">定位節點…</option>{nodes.map((node) => <option key={node.id} value={node.id}>{node.data.displayName} · {node.data.kind === 'group' ? '分組' : node.data.entity}</option>)}</select></div>
       </div>
       <div className="graph-status-row"><small role="status">{searchMessage || status || (canEdit ? '點概念展開實例；按右鍵可快速編輯名稱、查看對應設定，或在空白處新增資料夾。' : '點概念展開實例；點節點上的 i 或按右鍵查看欄位與對應設定。')}</small><GraphSourceLegend key={projectId} metadata={typeLegend} /></div>
+      {!!conceptResults.length && <div className="actions graph-search-results" aria-label="概念搜尋結果">{conceptResults.map((item) => <button type="button" key={item.entity} onClick={() => openConceptResult(item)}><span className="graph-search-kind">概念</span>{item.label} <small>· {item.group?.label || '未分組'}{item.source_table ? ` / ${item.source_table}` : ''}</small></button>)}</div>}
       {!!searchResults.length && <div className="actions" style={{ marginTop: 8, flexWrap: 'wrap' }} aria-label="圖譜搜尋結果">{searchResults.map((item) => <button type="button" key={item.id} onClick={() => openSearchResult(item)}>{item.label} <small>· {item.group?.label || '未分組'} / {item.entity}</small></button>)}</div>}
       {error && <Notice error={error} onRetry={reset} />}
     </div>
