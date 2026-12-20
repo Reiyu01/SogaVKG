@@ -18,6 +18,7 @@ from app.api.notifications import router as notifications_router
 from app.api.resource_library import router as resource_library_router
 from fastapi.middleware.cors import CORSMiddleware
 from app.middleware import RequestBodyLimitMiddleware
+from app.spa import SpaStaticMiddleware, frontend_dist_dir
 
 PRODUCTION_MODE = os.getenv("SOGAVKG_ENV", "development").strip().lower() == "production"
 app = FastAPI(
@@ -78,6 +79,11 @@ app.add_middleware(
     allow_headers=["*"],
     allow_credentials=True,
 )
+
+# Production images serve the built frontend from this same origin.
+_frontend_dist = frontend_dist_dir(os.getenv("SOGAVKG_FRONTEND_DIST"))
+if _frontend_dist is not None:
+    app.add_middleware(SpaStaticMiddleware, dist_dir=_frontend_dist)
 
 app.include_router(query_router)
 app.include_router(external_api_router)

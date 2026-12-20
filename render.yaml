@@ -1,0 +1,44 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+# Render builds the Dockerfile and redeploys after every push to main
+# once GitHub checks pass. Values marked sync: false are asked for once
+# in the Render dashboard when the Blueprint is created.
+services:
+  - type: web
+    name: sogavkg
+    runtime: docker
+    plan: starter
+    region: singapore
+    branch: main
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeployTrigger: checksPass
+    healthCheckPath: /health
+    disk:
+      name: sogavkg-data
+      mountPath: /var/lib/sogavkg
+      sizeGB: 1
+    envVars:
+      - key: SOGAVKG_ENV
+        value: production
+      - key: SOGAVKG_COOKIE_SECURE
+        value: "true"
+      - key: SOGAVKG_DATA_DIR
+        value: /var/lib/sogavkg/data
+      - key: SOGAVKG_PROJECT_MAPPING_DIR
+        value: /var/lib/sogavkg/projects
+      - key: SOGAVKG_SQLITE_ALLOWED_ROOTS
+        value: /var/lib/sogavkg,/app/backend/data
+      - key: SOGAVKG_ALLOW_REGISTRATION
+        value: "false"
+      - key: SOGAVKG_ADMIN_EMAIL
+        sync: false
+      - key: SOGAVKG_ADMIN_PASSWORD
+        sync: false
+      - key: SOGAVKG_TOKEN_ENCRYPTION_KEY
+        sync: false
+      - key: MY_MODEL_BASE_URL
+        sync: false
+      - key: MY_MODEL_NAME
+        sync: false
+      - key: MY_MODEL_API_KEY
+        sync: false
