@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 import urllib.error
@@ -148,9 +149,27 @@ def load_dotenv_files() -> None:
             os.environ[key] = value
 
 
-def state_root() -> Path:
+def state_base() -> Path:
+    """Folder next to the scripts that keeps run records, scan lists and reports."""
+    return Path(__file__).resolve().parent / "auto_build_state"
+
+
+def legacy_state_base() -> Path:
     base = Path(os.getenv("XDG_STATE_HOME", str(Path.home() / ".local" / "state")))
-    return base / "sogavkg-auto-build" / "runs"
+    return base / "sogavkg-auto-build"
+
+
+def adopt_legacy_state() -> None:
+    """Copy records from the old per-user folder once, so earlier runs can still be resumed."""
+    target, legacy = state_base(), legacy_state_base()
+    if target.exists() or not legacy.is_dir() or legacy.resolve() == target:
+        return
+    shutil.copytree(legacy, target, ignore=shutil.ignore_patterns("*.lock", "*.tmp"))
+    print(f"已把舊的執行紀錄從 {legacy} 複製到 {target}；舊資料夾保留未刪，確認無誤後可自行刪除。")
+
+
+def state_root() -> Path:
+    return state_base() / "runs"
 
 
 def atomic_write_json(path: Path, data: dict[str, Any]) -> None:
@@ -663,6 +682,7 @@ def main() -> int:
     parser.add_argument("--credentials-dir", help="Google Service Account JSON 資料夾；也可由 SOGAVKG_GOOGLE_CREDENTIALS_DIR 設定")
     args = parser.parse_args()
     load_dotenv_files()
+    adopt_legacy_state()
     if not 1 <= args.batch_size <= MAX_TABLES_PER_REQUEST:
         parser.error("--batch-size 必須介於 1 到 20。")
 
