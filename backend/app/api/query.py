@@ -168,6 +168,9 @@ def _audit_query_plan(response: dict[str, Any]) -> dict[str, Any]:
                 {key: item.get(key) for key in ("id", "depends_on", "status", "attempt", "signals")}
                 for item in planning.get("sub_questions") or [] if isinstance(item, dict)
             ],
+            "table_guess_count": len(planning.get("table_guesses") or []),
+            "candidate_tables": [item.get("entity") for item in planning.get("candidate_tables") or [] if isinstance(item, dict)],
+            "confirmed_tables": list(planning.get("confirmed_tables") or []),
             "replans": planning.get("replans", 0),
             "verification": {key: verification.get(key) for key in ("status", "unanswered", "source")},
             "budget_exhausted": bool(planning.get("budget_exhausted")),

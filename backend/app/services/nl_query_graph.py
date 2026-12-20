@@ -131,12 +131,18 @@ def _message_text(message: Any) -> str:
     return str(content or "")
 
 
+_METADATA_STEPS = {
+    "vocabulary_prefetch": ("詞彙索引", "vocabulary_search"),
+    "table_check": ("確認資料表", "table_check"),
+}
+
+
 def _metadata_step_label(item: dict[str, Any]) -> str:
-    return "詞彙索引" if item.get("tool") == "vocabulary_prefetch" else "Schema 導航"
+    return _METADATA_STEPS.get(item.get("tool"), ("Schema 導航",))[0]
 
 
 def _metadata_step_operation(item: dict[str, Any]) -> str:
-    return "vocabulary_search" if item.get("tool") == "vocabulary_prefetch" else "schema_search"
+    return _METADATA_STEPS.get(item.get("tool"), ("", "schema_search"))[1]
 
 
 class _ModelCallTimer(BaseCallbackHandler):

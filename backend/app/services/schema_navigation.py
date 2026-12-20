@@ -248,8 +248,10 @@ class SchemaNavigationService:
         queries = [query for query in dict.fromkeys(item.strip() for item in queries if item and item.strip())]
         selected = [entity for entity in dict.fromkeys(pinned) if entity in self.mapper.mappings][:limit]
         retrieval = "pinned"
+        per_query: list[list[str]] = []
         if queries:
             rankings, retrieval = self.rank_batch(queries)
+            per_query = [[entity for entity, _ in ranking[:3]] for ranking in rankings]
             fused: dict[str, float] = {}
             for ranking in rankings:
                 for position, (entity, _) in enumerate(ranking):
@@ -259,8 +261,13 @@ class SchemaNavigationService:
                     break
                 if entity not in selected:
                     selected.append(entity)
+        ranked = list(selected)
         result = self._search_result(label or (queries[0] if queries else ""), selected, retrieval)
         result["queries"] = queries
+        # Top entities per query (for example per table guess) and the fused
+        # selection before related neighbours were added.
+        result["per_query"] = per_query
+        result["ranked"] = ranked
         return result
 
     def rank_batch(self, queries: list[str]) -> tuple[list[list[tuple[str, float]]], str]:
