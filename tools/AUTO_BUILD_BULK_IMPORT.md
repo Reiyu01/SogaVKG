@@ -97,7 +97,7 @@ python tools/bulk_auto_build.py --resume <執行ID> --auto-relations
 終端機會逐批顯示狀態，成功時列出每張分頁及建立的 Entity。每次執行的狀態、來源 ID、Mapping 版本與 Job ID 會保存在：
 
 ```text
-~/.local/state/sogavkg-auto-build/runs/<執行 ID>.json
+tools/auto_build_state/runs/<執行 ID>.json
 ```
 
 執行紀錄不含 API Key 或 Google 私鑰。Mapping 發布後，到專案的知識圖譜查看結果；工具不會修改 Google 試算表。

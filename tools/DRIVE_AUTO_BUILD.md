@@ -89,4 +89,4 @@ python tools/drive_auto_build.py --resume <執行ID> --relations-only
 - **要建其他分類**：可重新掃描再選。相同服務網址、專案及 Drive 檔案 ID 若已出現在本機紀錄，腳本會列出對應執行 ID、已完成和待完成的檔案數，並為待完成的執行印出續跑指令。
 - **舊來源已移除**：若後端明確回報 `AUTO_BUILD_SOURCE_NOT_FOUND`，腳本只清除回報的舊來源 ID，從 Drive 重新上傳並重試一次。其他 404 會顯示原因，請先確認專案與服務網址。
 
-執行紀錄及掃描清單預設放在 `~/.local/state/sogavkg-auto-build/drive/`，並遵循 `XDG_STATE_HOME` 設定。已發布的資料不會跟著 Drive 自動更新。這個工具也不會覆蓋既有 Mapping。
+執行紀錄及掃描清單放在 `tools/auto_build_state/drive/`，不會加入版本控制。舊版放在 `~/.local/state/sogavkg-auto-build/` 的紀錄，會在第一次執行新版時自動複製過來，舊資料夾不會刪除。已發布的資料不會跟著 Drive 自動更新。這個工具也不會覆蓋既有 Mapping。

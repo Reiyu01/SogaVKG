@@ -9,6 +9,7 @@ tools/*.xlsm
 tools/*.csv
 !tools/auto_build_manifest_template.csv
 tools/google_credentials/
+tools/auto_build_state/
 backend/data/
 semantic/projects/
 .env

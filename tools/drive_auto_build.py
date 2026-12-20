@@ -27,7 +27,7 @@ from urllib.parse import quote, urlsplit
 
 from bulk_auto_build import (
     API_PATH, api_base_url, api_key_for, atomic_write_json, load_dotenv_files,
-    print_automatic_relation_summary, state_root,
+    adopt_legacy_state, print_automatic_relation_summary, state_root,
 )
 
 DRIVE_API = "https://www.googleapis.com/drive/v3/files"
@@ -1240,6 +1240,7 @@ def main():
         load_dotenv_files()
     finally:
         os.chdir(cwd)
+    adopt_legacy_state()
 
     try:
         if not (args.build or args.resume):
