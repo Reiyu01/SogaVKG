@@ -7,6 +7,12 @@ import { apiUrl } from '../config';
 import { suggestedQuestions } from '../modelInsights';
 import Markdown from '../ui/Markdown';
 
+const STAGE_ACTIVITY = {
+  prepare: '正在載入專案設定與資料模型…',
+  planning: '正在理解問題並規劃查詢方式…',
+  verifying: '正在檢查查到的資料是否足以回答…',
+  synthesizing: '正在整理回答…',
+};
 const cellText = (value) => value == null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value);
 const memoryKey = (projectId) => `sogavkg:ask-memory:${projectId}`;
 function readTurns(projectId) {
@@ -45,6 +51,8 @@ function compactResponse(response) {
     })) : response.verified_aggregations,
     adaptive_summaries: Array.isArray(response.adaptive_summaries) ? response.adaptive_summaries.slice(0, 20) : [],
     translated_query: response.translated_query ? { tool_calls: (response.translated_query.tool_calls || []).slice(0, 20) } : undefined,
+    query_plan: response.query_plan ? { ...response.query_plan, attempts: undefined,
+      sub_questions: (response.query_plan.sub_questions || []).slice(0, 12).map((item) => ({ ...item, answer: item.answer ? String(item.answer).slice(0, 500) : item.answer })) } : response.query_plan,
   };
 }
 function answerText(item) {
@@ -71,6 +79,27 @@ function AnswerActions({ item, question, onRetry, disabled }) {
     {question && <button type="button" className="toolbar-button" disabled={disabled} onClick={() => onRetry(question)}>重新查詢</button>}
   </div>;
 }
+const SUB_STATUS = { pending: '等待中', running: '查詢中', answered: '已完成', failed: '失敗', skipped: '已略過', superseded: '已重新規劃' };
+const SUB_MARK = { pending: '·', running: '…', answered: '✓', failed: '!', skipped: '–', superseded: '↻' };
+const STAGE_LABEL = { planner: '規劃', agent: '查詢', verifier: '檢查', synthesizer: '整理回答' };
+const VERDICT_LABEL = { complete: '資料足以回答', needs_replan: '需要重新規劃', unanswerable: '部分問題無法從資料回答' };
+function PlanSteps({ plan }) {
+  const items = plan?.sub_questions || [];
+  if (items.length < 2) return null;
+  return <ol className="step-list" aria-label="查詢步驟">{items.map((item) => <li key={item.id}><span className="step-number">{SUB_MARK[item.status] || '·'}</span><div><strong>{item.question}</strong><div className="muted">{SUB_STATUS[item.status] || item.status}{item.depends_on?.length ? ` · 需要先完成 ${item.depends_on.join('、')}` : ''}</div>{item.error && <small>{item.error}</small>}</div></li>)}</ol>;
+}
+function QueryPlanSummary({ plan }) {
+  if (!plan || plan.fallback) return null;
+  const items = plan.sub_questions || [];
+  const verdict = plan.verification?.status;
+  return <details style={{ marginTop: 12 }}>
+    <summary>查詢規劃 · {items.filter((item) => item.status !== 'superseded').length} 個步驟{plan.replans ? ` · 重新規劃 ${plan.replans} 次` : ''}</summary>
+    {plan.intent && <p className="muted" style={{ marginTop: 8 }}>理解的問題：{plan.intent}</p>}
+    {verdict && plan.verification?.source !== 'skipped' && <p className="muted">檢查結果：{VERDICT_LABEL[verdict] || verdict}{plan.verification.reason ? `（${plan.verification.reason}）` : ''}</p>}
+    {plan.budget_exhausted && <p className="muted">已達查詢時間上限，部分步驟未執行。</p>}
+    <ol className="step-list">{items.map((item) => <li key={item.id}><span className="step-number">{SUB_MARK[item.status] || '·'}</span><div><strong>{item.question}</strong><div className="muted">{SUB_STATUS[item.status] || item.status}{item.depends_on?.length ? ` · 依據 ${item.depends_on.join('、')}` : ''}</div>{item.answer && item.status === 'answered' && items.length > 1 && <small style={{ whiteSpace: 'pre-wrap' }}>{item.answer}</small>}{item.error && <small>{item.error}</small>}</div></li>)}</ol>
+  </details>;
+}
 const formatTokens = (value) => (value === null || value === undefined ? '—' : Number(value).toLocaleString());
 function PerformanceSummary({ performance }) {
   const calls = performance.model_call_details || [];
@@ -78,20 +107,23 @@ function PerformanceSummary({ performance }) {
   return <details style={{ marginTop: 12 }}>
     <summary>效能摘要 · {performance.total_ms ?? '—'} ms</summary>
     <div className="muted" style={{ marginTop: 8 }}>
-      資料結構檢索 {performance.initial_schema_ms ?? '—'} ms
+      {performance.planning_ms ? <>規劃 {performance.planning_ms} ms · </> : null}
+      資料結構檢索 {performance.retrieval_ms ?? performance.initial_schema_ms ?? '—'} ms
+      {performance.verification_ms ? <> · 檢查 {performance.verification_ms} ms</> : null}
+      {performance.synthesis_ms ? <> · 整理回答 {performance.synthesis_ms} ms</> : null}
       {hasModelTiming
         ? <> · 模型回應 {performance.model_ms} ms（{performance.model_calls ?? calls.length} 次，輸入 {formatTokens(performance.model_input_tokens)} / 輸出 {formatTokens(performance.model_output_tokens)} tokens） · 工具執行 {performance.tool_execution_ms ?? 0} ms（{performance.tool_calls ?? 0} 次）</>
         : <> · AI 與工具流程 {performance.agent_runtime_ms ?? '—'} ms · 工具 {performance.tool_calls ?? 0} 次</>}
       {' '}· 來源讀取 {performance.source_read_ms ?? '—'} ms · 掃描 {performance.source_rows_scanned ?? 0} 列 / {performance.source_cells_read ?? 0} 格
     </div>
     {calls.length > 0 && <ol className="muted" style={{ marginTop: 6, paddingLeft: 20 }}>
-      {calls.map((call, index) => <li key={index}>第 {index + 1} 次模型呼叫 · {call.duration_ms ?? '—'} ms · 輸入 {formatTokens(call.input_tokens)} / 輸出 {formatTokens(call.output_tokens)} tokens{call.error ? ` · 失敗（${call.error}）` : ''}</li>)}
+      {calls.map((call, index) => <li key={index}>第 {index + 1} 次模型呼叫{call.stage ? `（${STAGE_LABEL[call.stage] || call.stage}）` : ''} · {call.duration_ms ?? '—'} ms · 輸入 {formatTokens(call.input_tokens)} / 輸出 {formatTokens(call.output_tokens)} tokens{call.error ? ` · 失敗（${call.error}）` : ''}</li>)}
     </ol>}
   </details>;
 }
 function Answer({ item, question, onRetry, busy }) {
   // While the model writes its answer, show the text as it arrives below the finished steps.
-  if (item.loading) return <>{!item.draft && <Loading text={item.activity || 'AI 正在查詢資料…'} />}{item.trace?.length > 0 && <ol className="step-list">{item.trace.map((step, index) => <li key={index}><span className="step-number">{step.error ? '!' : step.done ? '✓' : '…'}</span><div><strong>{step.entity || step.tool}</strong><div className="muted">{step.source || '正在選擇資料來源'}{step.done ? ` · ${step.count ?? 0} 筆${step.hasMore ? ' · 還有後續資料' : step.complete ? ' · 本次結果完整' : ''}` : ''}</div>{step.error && <small>{step.error}</small>}</div></li>)}</ol>}{item.draft && <Markdown source={item.draft} className="chat-answer-markdown markdown-body" />}</>;
+  if (item.loading) return <>{!item.draft && <Loading text={item.activity || 'AI 正在查詢資料…'} />}<PlanSteps plan={item.plan} />{item.trace?.length > 0 && <ol className="step-list">{item.trace.map((step, index) => <li key={index}><span className="step-number">{step.error ? '!' : step.done ? '✓' : '…'}</span><div><strong>{step.entity || step.tool}</strong><div className="muted">{step.source || '正在選擇資料來源'}{step.done ? ` · ${step.count ?? 0} 筆${step.hasMore ? ' · 還有後續資料' : step.complete ? ' · 本次結果完整' : ''}` : ''}</div>{step.error && <small>{step.error}</small>}</div></li>)}</ol>}{item.draft && <Markdown source={item.draft} className="chat-answer-markdown markdown-body" />}</>;
   const data = item.response;
   const rows = data?.result?.data || [];
   const aggregation = data?.result?.aggregation;
@@ -115,6 +147,7 @@ function Answer({ item, question, onRetry, busy }) {
     {item.timedOut && item.activity && <p className="muted">最後進度 · {item.activity}</p>}
     {data?.reply && <Markdown source={data.reply} className="chat-answer-markdown markdown-body" />}
     {data?.notice && <p className="muted">{data.notice}</p>}
+    <QueryPlanSummary plan={data?.query_plan} />
     {performance && <PerformanceSummary performance={performance} />}
     {partial && <p className="muted">以下為最後成功步驟的資料，可能尚未回答原始問題。</p>}
     {data?.result && (aggregation?.operation === 'row_count' ? <div className="card metric" style={{ marginTop: 14 }}><span>{aggregation.exact ? '符合條件的資料總筆數（精確）' : '符合條件的資料筆數'}</span><strong>{aggregation.value}</strong></div> : <><small>{aggregation?.operation === 'group_count' ? `精確分組統計 · 共 ${aggregation.total_record_count ?? data.result.count ?? rows.length} 筆來源資料` : resultLabel}</small>{rows.length ? <div className="table-scroll" style={{ marginTop: 10 }}><table><thead><tr>{fields.map((field) => <th key={field}>{field === 'related_count' ? '關聯資料筆數' : field === 'value' && aggregation?.operation === 'group_count' ? aggregation.group_by : field === 'count' && aggregation?.operation === 'group_count' ? '筆數' : field}</th>)}</tr></thead><tbody>{rows.map((row, i) => <tr key={i}>{fields.map((field) => <td key={field}>{cellText(row[field])}</td>)}</tr>)}</tbody></table></div> : <p className="muted">此步驟沒有符合的資料，可確認搜尋名稱或調整條件。</p>}</>)}
@@ -178,12 +211,28 @@ export default function AskPage({ projectId }) {
       const onEvent = (event) => {
         if (!event?.type) return;
         resetIdleTimer();
-        if (event.type === 'stage' && event.stage === 'prepare') {
-          setMessages((items) => items.map((item) => item.id === id ? { ...item, activity: '正在載入專案設定與資料模型…' } : item));
+        const patch = (change) => setMessages((items) => items.map((item) => item.id === id ? { ...item, ...change(item) } : item));
+        const setSubStatus = (plan, ids, status) => plan && ({ ...plan, sub_questions: plan.sub_questions.map((sub) => ids.includes(sub.id) ? { ...sub, status } : sub) });
+        if (event.type === 'stage' && STAGE_ACTIVITY[event.stage]) {
+          patch(() => ({ activity: STAGE_ACTIVITY[event.stage] }));
+        } else if (event.type === 'plan') {
+          if (event.fallback) patch(() => ({ activity: '改用單一步驟查詢…' }));
+          else patch((item) => ({ activity: '正在檢索相關資料結構…', plan: {
+            intent: event.intent,
+            sub_questions: [...(item.plan?.sub_questions || []), ...(event.sub_questions || []).map((sub) => ({ id: sub.id, question: sub.question, depends_on: sub.depends_on, status: sub.status || 'pending' }))],
+          } }));
+        } else if (event.type === 'subquestion_start') {
+          patch((item) => ({ activity: `正在查詢：${event.question}`, plan: setSubStatus(item.plan, [event.id], 'running') }));
+        } else if (event.type === 'subquestion_complete') {
+          patch((item) => ({ plan: item.plan && { ...item.plan, sub_questions: item.plan.sub_questions.map((sub) => sub.id === event.id ? { ...sub, status: event.status, error: event.error } : sub) } }));
+        } else if (event.type === 'replan') {
+          patch((item) => ({ activity: `資料不足，正在換一種方式查詢（第 ${event.attempt} 次）…`, plan: setSubStatus(item.plan, event.unanswered || [], 'superseded') }));
+        } else if (event.type === 'verification') {
+          // The verdict is shown with the final answer.
         } else if (event.type === 'tool_call') {
           const schemaTool = String(event.tool || '').includes('schema');
           const entity = event.entity || (schemaTool ? '相關概念' : event.tool === 'search_vocabulary' ? '詞彙索引' : '資料');
-          const activity = schemaTool ? '正在檢索相關概念…' : `正在查詢 ${entity}…`;
+          const activity = schemaTool ? '正在檢索相關概念…' : event.tool === 'vocabulary_prefetch' ? '正在比對問題中的名稱與資料的實際寫法…' : `正在查詢 ${entity}…`;
           setMessages((items) => items.map((item) => item.id === id ? { ...item, activity, trace: [...(item.trace || []), { callId: event.call_id, tool: event.tool, entity, query: event.query }] } : item));
         } else if (event.type === 'tool_result') {
           setMessages((items) => items.map((item) => {
