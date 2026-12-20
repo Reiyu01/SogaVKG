@@ -99,7 +99,7 @@ flowchart LR
 | --- | --- | --- |
 | 高 | **儲存草稿就可能改變線上圖譜及查詢。** 建置 UI 在驗證、預覽及使用者最後確認前就儲存 Mapping。查詢以同一組 YAML 為準，取消或失敗後仍會讀到該次儲存，還原版本也會寫進此目錄。 | [前端發布流程](./frontend/src/pages/BuildPage.jsx#L620)／[查詢載入](./backend/app/api/query.py#L53)／[API 風險](./backend/app/api/README.md#結構與風險) |
 | 高 | **文件發布中途失敗可能留下已寫入的列。** 文件 SQLite、來源資料、Mapping 與執行狀態分段提交，後段出錯後，同一執行的重試可能重複加入列。 | [文件發布](./backend/app/api/pipelines.py#L337) |
-| 高 | **AI 查詢缺少整次執行預算。** 同步與 SSE 的工具代理設極高的遞迴上限。獨立 planner/session 的步驟和列數預算未套進現行 AI API。 | [AI 查詢](./backend/app/services/nl_query_graph.py#L668)／[服務風險](./backend/app/services/README.md#結構與風險) |
+| 中 | **AI 查詢的整次預算是軟性的。** 規劃流程有時間預算，超過後不再啟動新步驟，但已在執行中的 agent 仍受各自的遞迴上限與模型逾時約束，不會被中途打斷。 | [AI 查詢](./backend/app/services/nl_query_graph.py#L668)／[服務風險](./backend/app/services/README.md#結構與風險) |
 | 中 | **資料異動排程先保存差異，再執行流程。** 快照提交後若執行失敗，下一輪可能跳過該批差異；偵測只比較該次取得的最多 500 筆。 | [Worker](./backend/app/workers/automation_worker.py#L50)／[Worker 規格](./backend/app/workers/README.md) |
 | 中 | **同一分頁切換登入可能恢復先前使用者內容。** 圖譜實例與 AI 對話的 sessionStorage 以專案為鍵，登出未清除。下一位也可存取同專案的使用者可能看到先前的本機狀態。 | [圖譜快取](./frontend/src/LazyProjectedGraph.jsx#L87)／[對話快取](./frontend/src/pages/AskPage.jsx#L14)／[登出](./frontend/src/auth.jsx#L17) |
 | 中 | **批次續跑規則不一致。** Sheets 的 `--resume` 與指定 `--manifest` 的重建行為不同，完整舊清單可能重新排入完成的表。Drive 另有收據對帳，API 收據在程序中止時可能停留在處理中。 | [Sheets CLI](./tools/bulk_auto_build.py#L675)／[CLI 契約](./tools/README.md)／[收據處理](./backend/app/api/builder.py#L1597) |
@@ -193,7 +193,7 @@ pip install --require-hashes -r requirements.lock.txt
 
 `requirements.txt` 保留作為可讀的直接依賴清單；部署使用 `requirements.lock.txt`。升級套件時應更新鎖定檔並在部署前執行相容性與安全掃描。
 
-`.env` 中的 `MY_MODEL_*` 用於自然語言查詢、AI 預檢與文件抽取。`SQLITE_DB_PATH` 是單一來源流程的可選預設值。專案來源可在介面設定。
+`.env` 中的 `MY_MODEL_*` 用於自然語言查詢、AI 預檢與文件抽取。AI 查詢會先經過規劃步驟（拆解意圖與子問題、檢查結果、必要時重新規劃），相關設定見 `backend/.env.example` 的 `AI_QUERY_*`。所有 prompt 模板放在 [`backend/app/prompts/`](./backend/app/prompts/README.md)，可用 `SOGAVKG_PROMPT_DIR` 覆寫。`SQLITE_DB_PATH` 是單一來源流程的可選預設值。專案來源可在介面設定。
 
 首次啟動前，請在 `backend/.env` 設定 `SOGAVKG_ADMIN_EMAIL` 和 `SOGAVKG_ADMIN_PASSWORD`（至少 12 字元）。若該 Email 尚未註冊，系統會建立管理者；若已存在，會將該帳號提升為管理者。忘記密碼目前需由管理者／伺服器維運流程重設，請妥善保存初始憑證。`SOGAVKG_ALLOW_REGISTRATION=true` 才會開放自行註冊；預設關閉。管理者登入後可在「管理者」頁停用帳號、調整角色，並把既有專案指派給使用者。
 

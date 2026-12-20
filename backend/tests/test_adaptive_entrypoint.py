@@ -96,7 +96,7 @@ class AdaptiveEntrypointTests(unittest.TestCase):
             "count": len(schema_hits), "retrieval": "lexical",
             "schemas": [{"entity": entity, "schema": f"## Entity: {entity}"} for entity in schema_hits],
         }
-        with patch.dict(os.environ, {"MY_MODEL_BASE_URL": "http://localhost:1", "MY_MODEL_NAME": "test"}), \
+        with patch.dict(os.environ, {"MY_MODEL_BASE_URL": "http://localhost:1", "MY_MODEL_NAME": "test", "AI_QUERY_PLANNER": "off"}), \
              patch("app.services.nl_query_graph.ChatOpenAI", return_value=model):
             graph = NLQueryGraph(mapper, query_service, project_id="test",
                                  source_profiles=[{"id": "db", "name": "Maintenance DB"}], schema_navigation=navigation)

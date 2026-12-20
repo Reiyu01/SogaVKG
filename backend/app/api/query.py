@@ -156,6 +156,23 @@ def _audit_query_plan(response: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(translated, dict):
         return {}
     plan = json.loads(json.dumps(translated, ensure_ascii=False, default=str))
+    planning = response.get("query_plan")
+    if isinstance(planning, dict):
+        # Record how the question was planned (shape, attempts, verdict and
+        # prompt versions) without the question, sub-question text or values.
+        verification = planning.get("verification") if isinstance(planning.get("verification"), dict) else {}
+        plan["planning"] = {
+            "fallback": bool(planning.get("fallback")),
+            "complexity": planning.get("complexity"),
+            "sub_questions": [
+                {key: item.get(key) for key in ("id", "depends_on", "status", "attempt", "signals")}
+                for item in planning.get("sub_questions") or [] if isinstance(item, dict)
+            ],
+            "replans": planning.get("replans", 0),
+            "verification": {key: verification.get(key) for key in ("status", "unanswered", "source")},
+            "budget_exhausted": bool(planning.get("budget_exhausted")),
+            "prompts": planning.get("prompts") or [],
+        }
     for call in plan.get("tool_calls", []):
         if not isinstance(call, dict):
             continue

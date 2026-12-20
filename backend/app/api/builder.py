@@ -27,6 +27,7 @@ from app.core.config import (
     DATA_DIR,
 )
 
+from app.prompts import render_prompt
 from app.semantic.mapper import SemanticMapper
 
 from app.services.ingestion_job import (
@@ -2729,15 +2730,12 @@ def generate_schema_description(project_id: str, request: SchemaDescriptionReque
         for name, value in list(request.relations.items())[:50]
         if isinstance(value, dict)
     }
-    prompt = (
-        "請為知識圖譜的一個資料類型撰寫繁體中文語意描述，供檢索前的 Schema 導航使用。"
-        "用 1 至 3 句說明它代表的領域概念、記錄內容與重要範圍；依據只能來自 Entity、欄位、關係與已提供的專案 Schema。"
-        "不要重述技術型別，不要臆測樣本值、業務規則、來源列內容或關係中未提供的含義。"
-        "描述需能與其他概念區分，最多 500 字，只輸出描述正文。\n"
-        + "TARGET_ENTITY=" + json.dumps({"entity": request.entity, "label": request.label, "current_description": request.description,
-            "properties": properties, "relations": relations}, ensure_ascii=False, default=str)
-        + "\nPROJECT_SCHEMA=" + json.dumps(project_context, ensure_ascii=False, default=str)
-    )
+    prompt = render_prompt(
+        "builder/schema_description",
+        target_entity=json.dumps({"entity": request.entity, "label": request.label, "current_description": request.description,
+            "properties": properties, "relations": relations}, ensure_ascii=False, default=str),
+        project_schema=json.dumps(project_context, ensure_ascii=False, default=str),
+    ).text
     try:
         from openai import OpenAI
         client = OpenAI(base_url=base_url, api_key=os.getenv("MY_MODEL_API_KEY", "not-needed"), timeout=30.0, max_retries=1)
