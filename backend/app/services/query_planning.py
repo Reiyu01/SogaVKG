@@ -30,10 +30,10 @@ logger = logging.getLogger(__name__)
 
 MAX_CATALOG_ENTITIES = 150
 MAX_CATALOG_DESCRIPTION_CHARS = 160
-MAX_SCHEMA_QUERIES = 5
+MAX_TABLE_GUESSES = 6
+MAX_GUESS_KEYWORDS = 4
 MAX_VALUE_TERMS = 5
 MAX_CANDIDATE_ENTITIES = 8
-MAX_QUERY_CHARS = 200
 MAX_VALUE_CHARS = 120
 MAX_SUB_QUESTION_CHARS = 600
 SUB_QUESTION_ID = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
@@ -144,11 +144,19 @@ class _PlannedSubQuestion(BaseModel):
     depends_on: list[str] = Field(default_factory=list)
 
 
+class _PlannedTableGuess(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    table: str = Field(min_length=1, max_length=200)
+    why: str = ""
+    keywords: list[Any] = Field(default_factory=list)
+
+
 class _PlannerOutput(BaseModel):
     model_config = ConfigDict(extra="ignore")
+    subject: str = ""
     intent: str = ""
     complexity: Literal["simple", "compound"] = "simple"
-    schema_queries: list[str] = Field(default_factory=list)
+    table_guesses: list[_PlannedTableGuess] = Field(default_factory=list)
     value_terms: list[str] = Field(default_factory=list)
     candidate_entities: list[str] = Field(default_factory=list)
     sub_questions: list[_PlannedSubQuestion] = Field(default_factory=list)
@@ -189,15 +197,68 @@ class SubQuestion:
 
 
 @dataclass
+class TableGuess:
+    """A planner guess at the kind of table that holds the answer (資料表推測)."""
+
+    table: str
+    why: str = ""
+    keywords: list[str] = field(default_factory=list)
+    # Entities semantic retrieval matched to this guess, best first.
+    matched_entities: list[str] = field(default_factory=list)
+
+    @property
+    def query(self) -> str:
+        return " ".join([self.table, *self.keywords])
+
+    def public(self) -> dict[str, Any]:
+        return {"table": self.table, "why": self.why, "keywords": list(self.keywords),
+                "matched_entities": list(self.matched_entities)}
+
+
+@dataclass
+class TableCheck:
+    """Whether a candidate table (候選表) really holds a value from the question (確認表)."""
+
+    entity: str
+    label: str
+    confirmed: bool = False
+    via: str | None = None  # vocabulary or source_search
+    property: str | None = None
+    term: str | None = None
+    matched_value: Any = None
+    checked: bool = False
+    error: str | None = None
+
+    def public(self) -> dict[str, Any]:
+        item: dict[str, Any] = {"entity": self.entity, "label": self.label, "confirmed": self.confirmed, "checked": self.checked}
+        for key in ("via", "property", "term", "error"):
+            if getattr(self, key):
+                item[key] = getattr(self, key)
+        if self.matched_value is not None:
+            item["matched_value"] = str(self.matched_value)[:200]
+        return item
+
+
+@dataclass
 class QueryPlan:
     intent: str
     complexity: Literal["simple", "compound"]
-    schema_queries: list[str]
+    table_guesses: list[TableGuess]
     value_terms: list[str]
     candidate_entities: list[str]
     sub_questions: list[SubQuestion]
+    subject: str = ""
     attempt: int = 0
     degraded_reason: str | None = None
+    table_checks: list[TableCheck] = field(default_factory=list)
+
+    @property
+    def confirmed_tables(self) -> list[str]:
+        return [item.entity for item in self.table_checks if item.confirmed]
+
+    @property
+    def retrieval_queries(self) -> list[str]:
+        return [guess.query for guess in self.table_guesses]
 
     def levels(self) -> list[list[SubQuestion]]:
         """Group sub-questions into waves; each wave depends only on earlier waves."""
@@ -205,9 +266,12 @@ class QueryPlan:
 
     def public(self) -> dict[str, Any]:
         return {
-            "intent": self.intent, "complexity": self.complexity,
-            "schema_queries": list(self.schema_queries), "value_terms": list(self.value_terms),
+            "subject": self.subject, "intent": self.intent, "complexity": self.complexity,
+            "table_guesses": [item.public() for item in self.table_guesses],
+            "value_terms": list(self.value_terms),
             "candidate_entities": list(self.candidate_entities),
+            "candidate_tables": [item.public() for item in self.table_checks],
+            "confirmed_tables": self.confirmed_tables,
             "sub_questions": [item.public() for item in self.sub_questions],
             "attempt": self.attempt,
             **({"degraded_reason": self.degraded_reason} if self.degraded_reason else {}),
@@ -304,10 +368,22 @@ def normalize_plan(
         entity = by_entity.get(name.strip()) or by_label.get(name.strip().casefold())
         if entity and entity not in candidates:
             candidates.append(entity)
+    guesses: list[TableGuess] = []
+    for guess in parsed.table_guesses:
+        table = " ".join(guess.table.split())[:120]
+        if not table or any(item.table == table for item in guesses):
+            continue
+        guesses.append(TableGuess(
+            table=table, why=" ".join(guess.why.split())[:300],
+            keywords=_clean_strings(guess.keywords, MAX_GUESS_KEYWORDS, 40),
+        ))
+        if len(guesses) >= MAX_TABLE_GUESSES:
+            break
     plan = QueryPlan(
         intent=" ".join(parsed.intent.split())[:400],
+        subject=" ".join(parsed.subject.split())[:300],
         complexity=parsed.complexity,
-        schema_queries=_clean_strings(parsed.schema_queries, MAX_SCHEMA_QUERIES, MAX_QUERY_CHARS),
+        table_guesses=guesses,
         value_terms=_clean_strings(parsed.value_terms, MAX_VALUE_TERMS, MAX_VALUE_CHARS),
         candidate_entities=candidates[:MAX_CANDIDATE_ENTITIES],
         sub_questions=[],
@@ -387,10 +463,11 @@ def plan_question(
     callbacks: list[Any],
     previous_attempt: dict[str, Any] | None = None,
     attempt: int = 0,
+    use_original_question: bool | None = None,
 ) -> StepOutcome:
     prompt = render_prompt(
         "query/planner", today=_today(), max_sub_questions=settings.max_sub_questions,
-        max_schema_queries=MAX_SCHEMA_QUERIES, max_value_terms=MAX_VALUE_TERMS,
+        max_table_guesses=MAX_TABLE_GUESSES, max_value_terms=MAX_VALUE_TERMS,
     )
     payload: dict[str, Any] = {"question": question, "history": history_context, "concepts": catalog}
     if previous_attempt:
@@ -402,7 +479,7 @@ def plan_question(
     plan = normalize_plan(
         extract_json_object(_model_text(response)), question=question, catalog=catalog,
         max_sub_questions=settings.max_sub_questions, attempt=attempt,
-        use_original_question=previous_attempt is None,
+        use_original_question=previous_attempt is None if use_original_question is None else use_original_question,
     )
     return StepOutcome(plan, prompt)
 

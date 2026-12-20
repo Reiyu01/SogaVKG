@@ -100,12 +100,17 @@ class PlanNormalizationTests(unittest.TestCase):
         return normalize_plan(raw, question="原問題", catalog=CATALOG, max_sub_questions=3)
 
     def test_simple_plan_answers_the_original_question_and_keeps_only_known_entities(self):
-        plan = self.plan(intent="查設備", complexity="simple", schema_queries=["設備 數量", "設備 數量", " "],
+        plan = self.plan(intent="查設備", complexity="simple", subject="ESP8266：開發板",
+                         table_guesses=[{"table": "設備清單", "why": "列管設備", "keywords": ["設備", "數量", "設備", 3]},
+                                        {"table": "設備清單", "why": "重複"}, {"table": "  ", "why": "空白"},
+                                        {"table": "感測器列表", "keywords": []}],
                          value_terms=["ESP8266全功能測試版"], candidate_entities=["Assets", "借用紀錄", "Invented"],
                          sub_questions=[{"id": "q1", "question": "改寫過的問題"}])
         self.assertEqual(plan.complexity, "simple")
         self.assertEqual([item.question for item in plan.sub_questions], ["原問題"])
-        self.assertEqual(plan.schema_queries, ["設備 數量"])
+        self.assertEqual([guess.table for guess in plan.table_guesses], ["設備清單", "感測器列表"])
+        self.assertEqual(plan.retrieval_queries, ["設備清單 設備 數量", "感測器列表"])
+        self.assertEqual(plan.subject, "ESP8266：開發板")
         self.assertEqual(plan.candidate_entities, ["Assets", "Loans"])
 
     def test_compound_plan_orders_waves_by_dependency(self):
@@ -117,12 +122,12 @@ class PlanNormalizationTests(unittest.TestCase):
         self.assertEqual([[item.id for item in level] for level in plan.levels()], [["q1"], ["q2", "q3"]])
 
     def test_broken_dependency_graphs_degrade_to_one_step_with_hints(self):
-        cyclic = self.plan(complexity="compound", schema_queries=["設備"], sub_questions=[
+        cyclic = self.plan(complexity="compound", table_guesses=[{"table": "設備"}], sub_questions=[
             {"id": "q1", "question": "a", "depends_on": ["q2"]}, {"id": "q2", "question": "b", "depends_on": ["q1"]},
         ])
         self.assertEqual(cyclic.complexity, "simple")
         self.assertIn("循環", cyclic.degraded_reason)
-        self.assertEqual(cyclic.schema_queries, ["設備"])
+        self.assertEqual(cyclic.retrieval_queries, ["設備"])
         dangling = self.plan(complexity="compound", sub_questions=[
             {"id": "q1", "question": "a"}, {"id": "q2", "question": "b", "depends_on": ["q9"]},
         ])
@@ -216,7 +221,11 @@ class FakeSource:
 
     def query_rows(self, table, *, columns, filters, limit, offset):
         self.queries.append((table, [(item["column"], item["value"]) for item in filters]))
-        rows = [row for row in TABLES[table] if all(row.get(item["column"]) == item["value"] for item in filters)]
+        def matches(row, item):
+            if item["operator"] == "LIKE":
+                return str(item["value"]).casefold() in str(row.get(item["column"]) or "").casefold()
+            return row.get(item["column"]) == item["value"]
+        rows = [row for row in TABLES[table] if all(matches(row, item) for item in filters)]
         return [{column: row.get(column) for column in columns} for row in rows[offset:offset + limit]]
 
 
@@ -276,10 +285,13 @@ class PlannedPipelineTests(unittest.TestCase):
         query_service = Mock()
         query_service.source_for_entity.return_value = source
         navigation = Mock()
-        navigation.search_many.side_effect = lambda queries, limit=6, pinned=(), label=None: {
-            "count": 2, "retrieval": "lexical", "query": label,
-            "schemas": [{"entity": entity, "schema": f"## Entity: {entity}"} for entity in ("Assets", "MaintenanceTickets")],
-        }
+        def search_many(queries, limit=6, pinned=(), label=None):
+            # Each query matches the entities whose label it mentions.
+            per_query = [[entity for entity, mapping in MAPPINGS.items() if mapping["label"] in query] for query in queries]
+            ranked = list(dict.fromkeys([*pinned, *[entity for hits in per_query for entity in hits]])) or ["Assets", "MaintenanceTickets"]
+            return {"count": len(ranked), "retrieval": "lexical", "query": label, "ranked": ranked, "per_query": per_query,
+                    "schemas": [{"entity": entity, "schema": f"## Entity: {entity}"} for entity in ranked]}
+        navigation.search_many.side_effect = search_many
         settings = {"MY_MODEL_BASE_URL": "http://localhost:1", "MY_MODEL_NAME": "test", "AI_QUERY_PLANNER": "on",
                     "AI_QUERY_MAX_PARALLEL": "1", **(env or {})}
         with patch.dict(os.environ, settings), patch("app.services.nl_query_graph.ChatOpenAI", return_value=model):
@@ -295,7 +307,7 @@ class PlannedPipelineTests(unittest.TestCase):
             "source_name": "Maintenance DB", "occurrences": 1, "score": 1.5,
         }]}
         graph, model, source, navigation = self.build({
-            "planner": [{"intent": "查設備代碼", "complexity": "simple", "schema_queries": ["設備 代碼"],
+            "planner": [{"intent": "查設備代碼", "complexity": "simple", "table_guesses": [{"table": "設備", "keywords": ["代碼"]}],
                          "value_terms": ["ESP32 CAM"], "candidate_entities": [], "sub_questions": []}],
             "agent": [call("search_records", "c1", entity="Assets", fields=["asset_code"],
                            filters=[{"field": "name", "operator": "=", "value": "ESP32-CAM"}]),
@@ -311,8 +323,13 @@ class PlannedPipelineTests(unittest.TestCase):
         navigation.search_many.assert_called_once()
         self.assertEqual(navigation.search_many.call_args.kwargs["pinned"], ["Assets"])
         self.assertEqual(navigation.search_many.call_args.args[0][1:], ["設備 代碼"])
+        check = next(event for event in events if event["type"] == "table_check")
+        self.assertEqual(check["confirmed_tables"], ["Assets"])
+        self.assertEqual(check["candidate_tables"][0]["via"], "vocabulary")
         agent_system = next(str(messages[0].content) for role, messages in model.seen if role == "agent")
         self.assertIn("實際寫法「ESP32-CAM」，位於 Assets.name", agent_system)
+        self.assertIn("## 確認表", agent_system)
+        self.assertIn("Assets（設備）：name 欄位找到「ESP32-CAM」", agent_system)
         response = events[-1]["response"]
         self.assertEqual(response["reply"], "資產代碼是 CAM-001")
         self.assertEqual(response["result"]["data"], [{"asset_code": "CAM-001"}])
@@ -326,7 +343,7 @@ class PlannedPipelineTests(unittest.TestCase):
 
     def test_dependent_sub_question_receives_earlier_results_and_answer_is_synthesized(self):
         graph, model, source, _ = self.build({
-            "planner": [{"intent": "查設備工單", "complexity": "compound", "schema_queries": ["設備", "維修工單"],
+            "planner": [{"intent": "查設備工單", "complexity": "compound", "table_guesses": [{"table": "設備"}, {"table": "維修工單"}],
                          "value_terms": [], "candidate_entities": ["Assets"], "sub_questions": [
                              {"id": "q1", "question": "找出名稱為 ESP32-CAM 的設備代碼", "depends_on": []},
                              {"id": "q2", "question": "ESP32-CAM 的維修工單內容", "depends_on": ["q1"]}]}],
@@ -362,8 +379,8 @@ class PlannedPipelineTests(unittest.TestCase):
     def test_empty_result_triggers_verification_and_one_replan(self):
         graph, model, source, _ = self.build({
             "planner": [
-                {"intent": "查設備代碼", "complexity": "simple", "schema_queries": ["設備"], "value_terms": [], "sub_questions": []},
-                {"intent": "改用正確寫法", "complexity": "simple", "schema_queries": ["設備"], "value_terms": [],
+                {"intent": "查設備代碼", "complexity": "simple", "table_guesses": [{"table": "設備"}], "value_terms": [], "sub_questions": []},
+                {"intent": "改用正確寫法", "complexity": "simple", "table_guesses": [{"table": "設備"}], "value_terms": [],
                  "sub_questions": [{"id": "q1", "question": "名稱為 ESP32-CAM 的設備代碼"}]},
             ],
             "agent": [call("search_records", "c1", entity="Assets", fields=["asset_code"],
@@ -417,7 +434,7 @@ class PlannedPipelineTests(unittest.TestCase):
                 return super()._generate(messages, stop, run_manager, **kwargs)
 
         routes = {
-            "planner": [{"intent": "兩件事", "complexity": "compound", "schema_queries": ["設備", "工單"], "value_terms": [],
+            "planner": [{"intent": "兩件事", "complexity": "compound", "table_guesses": [{"table": "設備"}, {"table": "工單"}], "value_terms": [],
                          "sub_questions": [{"id": "q1", "question": "設備清單"}, {"id": "q2", "question": "工單清單"}]}],
             "agent:（q1）": [call("search_records", "a1", entity="Assets", fields=["asset_code"],
                                  filters=[{"field": "name", "operator": "=", "value": "ESP32-CAM"}]), AIMessage(content="一台")],
@@ -444,7 +461,7 @@ class PlannedPipelineTests(unittest.TestCase):
                 return super()._generate(messages, stop, run_manager, **kwargs)
 
         routes = {
-            "planner": [{"intent": "兩件事", "complexity": "compound", "schema_queries": ["設備"], "value_terms": [],
+            "planner": [{"intent": "兩件事", "complexity": "compound", "table_guesses": [{"table": "設備"}], "value_terms": [],
                          "sub_questions": [{"id": "q1", "question": "設備清單"}, {"id": "q2", "question": "工單清單"}]}],
             "agent:（q1）": [call("search_records", "a1", entity="Assets", fields=["asset_code"],
                                  filters=[{"field": "name", "operator": "=", "value": "ESP32-CAM"}]), AIMessage(content="一台")],
@@ -465,6 +482,57 @@ class PlannedPipelineTests(unittest.TestCase):
         self.assertEqual(response["query_plan"]["verification"]["source"], "rules")
         self.assertEqual(response["query_plan"]["verification"]["status"], "unanswerable")
         self.assertIn("notice", response)
+
+    def test_tables_are_confirmed_by_searching_their_name_column(self):
+        graph, model, source, _ = self.build({
+            "planner": [{"subject": "ESP32-CAM：攝影模組", "intent": "查工單", "complexity": "simple",
+                         "table_guesses": [{"table": "維修工單", "keywords": ["維修"]}, {"table": "設備", "keywords": ["模組"]}],
+                         "value_terms": ["ESP32-CAM"]}],
+            "agent": AIMessage(content="有一台"),
+        })
+        with patch.dict(MAPPINGS["Assets"], {"display_property": "name"}), \
+             patch.dict(MAPPINGS["MaintenanceTickets"], {"display_property": "detail"}):
+            events = list(graph.stream_events("ESP32-CAM 在哪"))
+
+        check = next(event for event in events if event["type"] == "table_check")
+        by_entity = {item["entity"]: item for item in check["candidate_tables"]}
+        self.assertTrue(by_entity["Assets"]["confirmed"])
+        self.assertEqual((by_entity["Assets"]["via"], by_entity["Assets"]["matched_value"]), ("source_search", "ESP32-CAM"))
+        self.assertFalse(by_entity["MaintenanceTickets"]["confirmed"])
+        self.assertTrue(by_entity["MaintenanceTickets"]["checked"])
+        self.assertIn(("assets", [("name", "ESP32-CAM")]), source.queries)
+        plan = events[-1]["response"]["query_plan"]
+        self.assertEqual(plan["confirmed_tables"], ["Assets"])
+        self.assertEqual([guess["matched_entities"] for guess in plan["table_guesses"]], [["MaintenanceTickets"], ["Assets"]])
+        agent_system = next(str(messages[0].content) for role, messages in model.seen if role == "agent")
+        # The confirmed table's schema comes first.
+        self.assertLess(agent_system.index("## Entity: Assets"), agent_system.index("## Entity: MaintenanceTickets"))
+
+    def test_no_confirmed_table_re_guesses_tables_before_querying(self):
+        graph, model, source, _ = self.build({
+            "planner": [
+                {"subject": "CAM-001", "intent": "查工單", "complexity": "simple",
+                 "table_guesses": [{"table": "設備"}], "value_terms": ["Camera stream"]},
+                {"subject": "CAM-001", "intent": "查工單", "complexity": "simple",
+                 "table_guesses": [{"table": "維修工單"}], "value_terms": ["Camera stream"]},
+            ],
+            "agent": AIMessage(content="找到一張工單"),
+        })
+        with patch.dict(MAPPINGS["Assets"], {"display_property": "name"}), \
+             patch.dict(MAPPINGS["MaintenanceTickets"], {"display_property": "detail"}):
+            events = list(graph.stream_events("Camera stream 的工單"))
+
+        replan = next(event for event in events if event["type"] == "replan")
+        self.assertEqual(replan["kind"], "tables")
+        retry_input = json.loads(next(str(messages[-1].content) for role, messages in model.seen[1:] if role == "planner"))
+        self.assertEqual([item["entity"] for item in retry_input["previous_attempt"]["candidate_tables"]], ["Assets"])
+        # The agent ran once, after the second guess confirmed a table.
+        self.assertEqual(sum(1 for role, _ in model.seen if role == "agent"), 1)
+        response = events[-1]["response"]
+        self.assertEqual(response["reply"], "找到一張工單")
+        self.assertEqual(response["query_plan"]["confirmed_tables"], ["MaintenanceTickets"])
+        self.assertEqual(response["query_plan"]["replans"], 1)
+        self.assertEqual(_audit_query_plan(response)["planning"]["confirmed_tables"], ["MaintenanceTickets"])
 
 
 if __name__ == "__main__":

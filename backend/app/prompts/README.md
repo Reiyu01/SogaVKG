@@ -4,7 +4,7 @@
 
 | 模板 | 用途 |
 | --- | --- |
-| `query/planner.md` | AI 查詢第一步：理解意圖，產生 Schema 檢索用的概念查詢、要先查詞彙索引的具體值、帶相依關係的子問題 |
+| `query/planner.md` | AI 查詢第一步：判斷問題對象，產生**資料表推測**（值可能放在哪幾種表）與要驗證的具體值；只有多跳或多部分問題才拆**子問題** |
 | `query/agent_system.md` | 執行查詢的 ReAct agent 規則（工具用法、資料安全） |
 | `query/subquestion.md` | 分步查詢時附加給 agent 的子問題說明 |
 | `query/verifier.md` | 檢查查到的資料是否足以回答，決定整合、重新規劃或如實回報 |
