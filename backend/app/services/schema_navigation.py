@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 MAX_EMBEDDING_BATCH = 64
 DEFAULT_SCHEMA_RESULTS = 6
 MAX_SCHEMA_RESULTS = 10
+# Reciprocal-rank-fusion constant used when several queries rank the same schemas.
+RRF_K = 60
 
 
 def _schema_document(entity: str, mapping: dict[str, Any], relations: list[dict[str, Any]], alignments: list[dict[str, Any]], include_created_at: bool = True) -> str:
@@ -226,6 +228,40 @@ class SchemaNavigationService:
         ranked = rankings[0]
         selected = [entity for entity, _ in ranked[:limit]]
         return self._search_result(query, selected, retrieval)
+
+    def search_many(
+        self,
+        queries: list[str],
+        limit: int = DEFAULT_SCHEMA_RESULTS,
+        pinned: Sequence[str] = (),
+        label: str | None = None,
+    ) -> dict[str, Any]:
+        """Retrieve schemas for several phrasings of one question with one index sync.
+
+        The first query is normally the user's own question, so the result can
+        never be worse than ranking that question alone. Rankings are merged with
+        reciprocal-rank fusion, which favours entities that several phrasings
+        agree on without letting one query's raw scores dominate. ``pinned``
+        entities (for example a planner's validated candidates) are kept first.
+        """
+        limit = max(1, min(int(limit), MAX_SCHEMA_RESULTS))
+        queries = [query for query in dict.fromkeys(item.strip() for item in queries if item and item.strip())]
+        selected = [entity for entity in dict.fromkeys(pinned) if entity in self.mapper.mappings][:limit]
+        retrieval = "pinned"
+        if queries:
+            rankings, retrieval = self.rank_batch(queries)
+            fused: dict[str, float] = {}
+            for ranking in rankings:
+                for position, (entity, _) in enumerate(ranking):
+                    fused[entity] = fused.get(entity, 0.0) + 1.0 / (RRF_K + position + 1)
+            for entity, _ in sorted(fused.items(), key=lambda item: (-item[1], item[0].casefold())):
+                if len(selected) >= limit:
+                    break
+                if entity not in selected:
+                    selected.append(entity)
+        result = self._search_result(label or (queries[0] if queries else ""), selected, retrieval)
+        result["queries"] = queries
+        return result
 
     def rank_batch(self, queries: list[str]) -> tuple[list[list[tuple[str, float]]], str]:
         """Rank project schemas for several metadata queries using one index sync."""

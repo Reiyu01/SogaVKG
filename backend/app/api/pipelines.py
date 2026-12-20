@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException
 from openai import OpenAI
 from pydantic import BaseModel, Field
 
+from app.prompts import render_prompt
 from app.core.config import DATA_DIR, PROJECT_MAPPING_ROOT, PLATFORM_STATE_DATABASE_URL
 from app.repositories.platform_state import PlatformStateRepository
 from app.services.managed_tables import document_pipeline_schema, managed_table_store
@@ -193,6 +194,7 @@ def _run_extract(project_id: str, pipeline: dict, files: list[dict]) -> dict:
     if not model or not base_url:
         raise HTTPException(503, "Configure MY_MODEL_NAME and MY_MODEL_BASE_URL before running document extraction")
     client = OpenAI(base_url=base_url, api_key=os.environ.get("MY_MODEL_API_KEY", "not-needed"))
+    extraction_prompt = render_prompt("pipelines/document_extraction", fields=json.dumps(fields)).text
     candidates = []
     file_results = []
     model_chunks = 0
@@ -224,7 +226,7 @@ def _run_extract(project_id: str, pipeline: dict, files: list[dict]) -> dict:
             response = client.chat.completions.create(
                 model=model,
                 messages=[
-                    {"role": "system", "content": f"Extract only facts explicitly stated in the supplied source. Return a JSON object with an array property named records. Each record must contain only these fields: {json.dumps(fields)}. Do not infer missing values; use null. Include no prose."},
+                    {"role": "system", "content": extraction_prompt},
                     {"role": "user", "content": f"Document: {filename}\nChunk {index + 1}/{len(chunks)}\n\n{chunk}"},
                 ], response_format={"type": "json_object"},
             )

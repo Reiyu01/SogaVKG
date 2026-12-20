@@ -38,7 +38,7 @@ class AiQueryLatencyTests(unittest.TestCase):
                 self.fail("The query tried to open an unrelated source")
             return adapter
 
-        with patch.dict(os.environ, {"MY_MODEL_NAME": "test", "MY_MODEL_BASE_URL": "http://model.invalid"}), \
+        with patch.dict(os.environ, {"MY_MODEL_NAME": "test", "MY_MODEL_BASE_URL": "http://model.invalid", "AI_QUERY_PLANNER": "off"}), \
              patch.object(query, "state_repository", repository), \
              patch.object(query, "get_mapper", return_value=mapper) as get_mapper, \
              patch.object(query, "mapping_relations", return_value=[]), \
