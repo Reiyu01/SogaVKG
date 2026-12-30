@@ -116,6 +116,9 @@ curl -X POST "https://your-host/api/v1/projects/PROJECT_ID/query" \
 | `GET /builder/projects/{project_id}/mapping-versions` | — | `{versions: MappingVersionSummary[]}`。 |
 | `GET /builder/projects/{project_id}/mapping-versions/{version}` | path `version: int` | Mapping 版本完整快照（含 mappings、identity alignments、建立時間等）。 |
 | `POST /builder/projects/{project_id}/mapping-versions/{version}/restore` | — | 還原 YAML 與該版本的概念對齊設定，保留異動紀錄；回 `{status: "restored_to_draft", project_id, version, mapping_count}`。不建立新版本；還原後會影響後續查詢。概念對齊還原失敗時回復原 YAML。 |
+| `GET /builder/projects/{project_id}/mapping-yaml` | `entity?` | `{yaml, revision, entities}`。整個模型（或單一資料類型）的可編輯 YAML，以 `---` 分隔；不含 `project_id`、建立時間、圖譜資料夾及連線設定。 |
+| `POST /builder/projects/{project_id}/mapping-yaml/check` | `{yaml_text, scope: "project"\|"entities", source_map: {原來源 ID: 本專案來源 ID}, base_revision}` | 只檢查不儲存，回 `{status, errors, warnings, changes, sources_required, sources}`。`status`：`invalid`／`sources_required`／`unchanged`／`ready`。`scope=project` 時，YAML 沒有列出的資料類型視為移除；`entities` 只新增或更新。會連線來源，確認異動資料類型的資料表與欄位存在。 |
+| `PUT /builder/projects/{project_id}/mapping-yaml` | 同上 | 重新檢查，通過後儲存並直接發布新版本；回發布結果、`changes` 與 `backup_version`。修改前的內容若尚未發布，會先保存成一個版本。檢查未通過為 400，`base_revision` 已過期為 409。 |
 
 常見錯誤：專案或 Mapping 版本不存在為 404。
 

@@ -3,17 +3,18 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import BuildPage from './BuildPage';
 import IdentityMappingsPage from './IdentityMappingsPage';
 import MappingVersionsPage from './MappingVersionsPage';
+import MappingYamlPage from './MappingYamlPage';
 import { Badge, Empty, Loading, MoreMenu, Notice, ToastNotice } from '../ui';
 import { invalidateProjectView, request, useProjectList, useResource, useUnsavedChanges } from '../api';
 import { ProjectListPagination, ProjectListSearch } from './ProjectListPagination';
 import { confirmDialog } from '../feedback';
 
 const columns = (mapping) => [...new Set([mapping?.ingestion?.primary_key, ...Object.values(mapping?.properties || {}).map((item) => item.column)].filter(Boolean))];
-const tabs = [['entities', '資料類型與欄位'], ['relations', '資料關係'], ['identity', '概念對齊'], ['publish', '檢查與發布'], ['versions', '版本紀錄']];
+const tabs = [['entities', '資料類型與欄位'], ['relations', '資料關係'], ['identity', '概念對齊'], ['publish', '檢查與發布'], ['versions', '版本紀錄'], ['yaml', 'YAML']];
 
 export default function ModelWorkspace() {
   const { projectId } = useParams();
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const tab = params.get('tab') || 'entities';
   const project = encodeURIComponent(projectId);
   const mappingPath = `/builder/mappings?project_id=${project}&source_names=true`;
@@ -95,7 +96,7 @@ export default function ModelWorkspace() {
     <Notice error={error || resource.error || sources.error || relationError} onRetry={resource.error || sources.error || relationError ? () => { resource.reload(); sources.reload(); relationOptions.reload(); sourceDetail.reload(); targetDetail.reload(); } : undefined} /><ToastNotice message={notice} />
     {tab === 'entities' && <ProjectListSearch list={entityPage} label="搜尋資料類型或資料表" />}
     {tab === 'relations' && <ProjectListSearch list={relationModel} label="搜尋關係來源資料類型" />}
-    {tab === 'configure' ? <BuildPage key={projectId} projectId={projectId} initialSourceId={params.get('source_id')} /> : tab === 'identity' ? <IdentityMappingsPage /> : tab === 'versions' ? <MappingVersionsPage /> : (resource.loading && !resource.data) || (sources.loading && !sources.data) ? <Loading /> : <>
+    {tab === 'configure' ? <BuildPage key={projectId} projectId={projectId} initialSourceId={params.get('source_id')} /> : tab === 'identity' ? <IdentityMappingsPage /> : tab === 'versions' ? <MappingVersionsPage /> : tab === 'yaml' ? <MappingYamlPage key={projectId} /> : (resource.loading && !resource.data) || (sources.loading && !sources.data) ? <Loading /> : <>
       {tab === 'entities' && <>
         {!mappings.length ? entityPage.keyword ? <Empty title="找不到符合的資料類型" /> : <Empty title="從來源建立第一個資料類型" action={<Link className="button primary" to="?tab=configure">開始設定</Link>}>資料類型與欄位由你的來源決定，也能選擇適合的範本協助命名。</Empty> : <div className="card-grid">{mappings.map((mapping) => <article className="card data-model-entity-card" key={mapping.entity}>
           <div className="row-between"><Badge>{sourceName(mapping)}</Badge><small>{Object.keys(mapping.properties || {}).length} 個欄位</small></div>
@@ -103,7 +104,7 @@ export default function ModelWorkspace() {
           {mapping.description && <p className="muted">{mapping.description}</p>}
           <p className="muted">圖譜實例名稱：{mapping.display_property || (mapping.properties?.name ? 'name（自動）' : mapping.properties?.title ? 'title（自動）' : mapping.properties?.label ? 'label（自動）' : '主鍵（預設）')}</p>
           <div className="actions">{Object.keys(mapping.properties || {}).slice(0, 6).map((field) => <Badge key={field}>{field}</Badge>)}</div>
-          <div className="actions data-model-entity-actions"><button disabled={busy} onClick={() => { setEditingBaseline(JSON.stringify(mapping)); setEditing(structuredClone(mapping)); }}>編輯欄位設定</button><Link className="button ghost" to="?tab=relations">管理關係</Link><MoreMenu label={`資料類型「${mapping.label || mapping.entity}」更多操作`} items={[{ label: '移除資料類型', danger: true, disabled: busy, onSelect: async () => {
+          <div className="actions data-model-entity-actions"><button disabled={busy} onClick={() => { setEditingBaseline(JSON.stringify(mapping)); setEditing(structuredClone(mapping)); }}>編輯欄位設定</button><Link className="button ghost" to="?tab=relations">管理關係</Link><MoreMenu label={`資料類型「${mapping.label || mapping.entity}」更多操作`} items={[{ label: '編輯 YAML', disabled: busy, onSelect: () => setParams({ tab: 'yaml', entity: mapping.entity }) }, { label: '移除資料類型', danger: true, disabled: busy, onSelect: async () => {
             if (!(await confirmDialog({ title: `移除資料類型「${mapping.label || mapping.entity}」？`, message: '它的欄位設定、相關關係與概念對齊都會一併移除。原始來源資料不會刪除。', confirmLabel: '移除資料類型', danger: true }))) return;
             perform(async () => {
               await request(`/builder/mapping/${encodeURIComponent(mapping.entity)}?project_id=${encodeURIComponent(projectId)}`, { method: 'DELETE' });

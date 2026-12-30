@@ -18,7 +18,7 @@
 | 資料來源 | `/projects/:projectId/sources` | 依來源類型編輯、檢查連線、顯示使用它的 Entity、啟用／停用、移除。 |
 | 文件流程 | `/projects/:projectId/pipelines` | 建立專案文件處理流程、上傳文件、預覽及審核抽取資料、發布至知識模型。 |
 | 概念對齊 | `/projects/:projectId/build?tab=identity` | 在資料模型內設定 Entity 比對欄位，預覽一對一比對、管理對應與查看異動紀錄。 |
-| 資料模型 | `/projects/:projectId/build` | 集中管理資料類型與欄位、資料關係、概念對齊、檢查與發布、版本紀錄；新增來源用 `?tab=configure` 引導。 |
+| 資料模型 | `/projects/:projectId/build` | 集中管理資料類型與欄位、資料關係、概念對齊、檢查與發布、版本紀錄，並可用 `?tab=yaml` 編輯、複製或貼上匯入 YAML；新增來源用 `?tab=configure` 引導。 |
 | 知識圖譜 | `/projects/:projectId/graph` | 互動式資料圖譜、實例列表、節點展開與資料編輯。 |
 | AI 檢索 | `/projects/:projectId/ask` | 自然語言查詢、顯示結果表格與自適應查詢過程。 |
 

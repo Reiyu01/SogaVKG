@@ -424,6 +424,30 @@
 .graph-detail-panel--instance { width: min(430px, calc(100% - 16px)); }
 .graph-detail-panel--concept { width: min(620px, calc(100% - 16px)); }
 .graph-detail-yaml { max-height: 46%; margin: 0; padding: 16px; border-radius: var(--radius-md); background: #101a2a; color: #e4edf8; font-size: 13px; line-height: 1.6; overflow: auto; white-space: pre; }
+.yaml-workspace { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 24px; align-items: start; }
+.yaml-entities { display: grid; gap: 12px; min-width: 0; }
+.yaml-entities nav { display: grid; gap: 2px; max-height: 66vh; overflow-y: auto; }
+.yaml-entities a { display: grid; gap: 2px; padding: 8px 12px; border-radius: var(--radius-md); color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+.yaml-entities a small { color: var(--muted); }
+.yaml-entities a:hover { background: var(--surface-subtle); }
+.yaml-entities a.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.yaml-main { min-width: 0; }
+.yaml-toolbar { gap: 12px; flex-wrap: wrap; }
+.yaml-toolbar h2 { margin: 0; overflow-wrap: anywhere; }
+.yaml-hint { margin: 8px 0 14px; }
+.yaml-editor { display: flex; height: 56vh; min-height: 280px; overflow: hidden; border-radius: var(--radius-md); background: #101a2a; color: #e4edf8; }
+.yaml-editor:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.yaml-editor pre, .yaml-editor textarea { margin: 0; padding: 16px 12px; border: 0; background: transparent; font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; }
+.yaml-editor pre { flex: none; min-width: 52px; overflow: hidden; color: #8ea1ba; text-align: right; user-select: none; }
+.yaml-editor textarea { flex: 1; min-width: 0; color: inherit; resize: none; overflow: auto; border-radius: 0; box-shadow: none; outline: none; }
+.yaml-actions { margin-top: 14px; }
+.yaml-report { margin-top: 18px; }
+.yaml-report > .actions, .yaml-changes + p { margin-top: 18px; }
+.yaml-report > .form-grid + * { margin-top: 24px; }
+.yaml-errors { color: var(--danger); } .yaml-warnings { color: var(--warning); }
+.yaml-errors, .yaml-warnings { max-height: 260px; overflow-y: auto; }
+.yaml-changes { max-height: 340px; }
+@media (max-width: 850px) { .yaml-workspace { grid-template-columns: minmax(0, 1fr); } .yaml-entities nav { max-height: 170px; } }
 .not-found-page { display: grid; min-height: 100%; place-items: center; }
 .not-found-content { max-width: 520px; padding: 32px; text-align: center; }
 .not-found-content p { color: var(--muted); }
