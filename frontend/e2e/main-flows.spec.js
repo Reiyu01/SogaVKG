@@ -147,3 +147,61 @@ test('appearance toggle switches to dark mode and remembers it', async ({ page }
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 });
+
+test('YAML tab edits a concept and moves a whole model to a new project', async ({ page }) => {
+  const noErrors = watchPageErrors(page);
+  await login(page);
+  await page.getByRole('link', { name: '校園資產管理（範例）' }).first().click();
+  await page.getByRole('link', { name: '資料模型', exact: true }).click();
+
+  // The card menu opens one concept; saving checks, shows the difference and publishes.
+  await page.locator('.data-model-entity-card').first().getByRole('button', { name: /更多操作/ }).click();
+  await page.getByRole('menuitem', { name: '編輯 YAML' }).click();
+  await expect(page).toHaveURL(/tab=yaml&entity=/);
+  const editor = page.getByRole('textbox', { name: /YAML$/ });
+  await expect(editor).toHaveValue(/^# 來源 [\s\S]*entity: /);
+  const original = await editor.inputValue();
+  await editor.fill(original.replace(/^label: .*$/m, 'label: [未完成'));
+  await page.getByRole('button', { name: '儲存並發布' }).click();
+  await expect(page.getByText(/第 \d+ 行：YAML 格式錯誤/)).toBeVisible();
+  await editor.fill(original.replace(/^label: .*$/m, 'label: 由 YAML 改名'));
+  await page.getByRole('button', { name: '儲存並發布' }).click();
+  await expect(page.getByRole('cell', { name: '修改顯示名稱' })).toBeVisible();
+  await page.getByRole('button', { name: '確認發布' }).click();
+  await expect(page.getByText(/已儲存並發布 v\d+/).first()).toBeVisible();
+  await expect(page.getByRole('heading', { name: '由 YAML 改名' })).toBeVisible();
+
+  await page.getByRole('link', { name: /^整個專案/ }).click();
+  await expect(page.getByRole('heading', { name: '整個專案' })).toBeVisible();
+  await expect(editor).toHaveValue(/---/);
+  const model = await editor.inputValue();
+  const count = model.match(/^entity: /gm).length;
+
+  // The new project only has a connection; its id differs from the one in the text.
+  const api = 'http://127.0.0.1:8000';
+  const project = await (await page.request.post(`${api}/builder/projects`, { data: { name: '搬遷後的專案' } })).json();
+  const projectId = project.id || project.project.id;
+  const source = await page.request.post(`${api}/builder/sources`, { data: { project_id: projectId, name: '新主機資料庫', source_type: 'sqlite', config: { path: demoDatabase } } });
+  expect(source.ok()).toBeTruthy();
+  await page.goto(`/projects/${projectId}/build?tab=yaml`);
+  await page.getByRole('button', { name: '貼上匯入' }).first().click();
+  await editor.fill(model);
+  await page.getByRole('button', { name: '儲存並發布' }).click();
+  await expect(page.getByRole('heading', { name: '原本的來源要對應到哪個來源？' })).toBeVisible();
+  await expect(page.locator('.yaml-report select')).toHaveValue(/.+/);
+  await page.getByRole('button', { name: '繼續檢查' }).click();
+  await expect(page.getByRole('heading', { name: `確認 ${count} 個資料類型的變更` })).toBeVisible();
+  await page.getByRole('button', { name: '確認發布' }).click();
+  await expect(page.getByText(/已儲存並發布 v1/).first()).toBeVisible();
+  const graph = await (await page.request.get(`${api}/query/graph/projection?project_id=${projectId}&limit=20`)).json();
+  expect(graph.nodes.length).toBeGreaterThan(0);
+
+  // The graph panel links back to the same editor.
+  await page.getByRole('link', { name: '知識圖譜', exact: true }).click();
+  const node = page.locator('.react-flow__node').filter({ hasText: '由 YAML 改名' }).first();
+  await expect(node).toBeVisible({ timeout: 20_000 });
+  await node.locator('.graph-node-info').click();
+  await page.getByRole('link', { name: '編輯 YAML' }).click();
+  await expect(page.getByRole('heading', { name: '由 YAML 改名' })).toBeVisible();
+  noErrors();
+});

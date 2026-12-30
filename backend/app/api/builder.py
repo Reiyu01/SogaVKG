@@ -14,6 +14,7 @@ import uuid
 import json
 import logging
 from copy import copy
+from types import SimpleNamespace
 from datetime import datetime, timezone
 from functools import lru_cache
 from urllib.parse import unquote
@@ -40,9 +41,13 @@ from app.services.mapping_service import (
     MappingService, load_mapping_file, mapping_catalog, mapping_manifest, mapping_write_lock,
     validate_entity_name,
 )
+from app.services.mapping_yaml import (
+    INTERNAL_METADATA, KNOWN_KEYS, MAX_YAML_CHARS, MappingYamlError, clean_mapping,
+    column_problems, dump_mappings, mapping_changes, model_errors, parse_mappings, related_entities, shape_errors, source_name_hints,
+)
 from app.services.project_graph_schema import project_graph_groups, project_graph_schema
 from app.services.data_quality import preview_mappings_by_source
-from app.services.source_resolution import resolve_entity_source_adapters
+from app.services.source_resolution import entity_source_resolver, mapping_table, resolve_entity_source_adapters
 from app.services.runtime_credentials import (
     forget_source_password, source_config_with_runtime_password,
     store_source_credential, redact_legacy_source_secrets, source_has_stored_credential,
@@ -121,6 +126,15 @@ class ProjectRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=500)
     import_legacy_mappings: bool = False
+
+class MappingYamlRequest(BaseModel):
+    yaml_text: str = Field(min_length=1, max_length=MAX_YAML_CHARS)
+    # "project": the text is the whole model, so missing concepts are removed.
+    # "entities": add or update only the concepts in the text.
+    scope: Literal["project", "entities"] = "entities"
+    # Source ids found in the text (or "" when missing) -> sources of this project.
+    source_map: dict[str, str] = Field(default_factory=dict, max_length=200)
+    base_revision: str = Field(min_length=1, max_length=200)
 
 class MappingRequest(BaseModel):
     project_id: str
@@ -756,6 +770,215 @@ def project_overview(project_id: str, request: Request = None):
         "relation_count": sum(entry.relation_count for entry in entries), "draft_status": draft_status,
         "latest_job": jobs[0] if jobs else None, "builds": jobs,
     }
+
+# ======================================================
+# Mapping YAML editor
+# ======================================================
+
+def _mapping_revision(project_id: str) -> str:
+    _, fingerprint = _project_mapping_catalog(project_id)
+    return model_fingerprint_from_mappings(fingerprint, state_repository.list_entity_alignments(project_id))
+
+
+def _published_revision(project_id: str, latest: dict[str, Any] | None) -> str | None:
+    if not latest:
+        return None
+    return (state_repository.mapping_version_fingerprint(project_id, latest["version"])
+            or _legacy_version_fingerprint(state_repository, project_id, latest["version"], latest["created_at"]))
+
+
+@router.get("/projects/{project_id}/mapping-yaml")
+def get_mapping_yaml(project_id: str, entity: Annotated[str | None, Query(max_length=200)] = None):
+    """Return the saved model as editable YAML, whole or for one concept."""
+    revision = _mapping_revision(project_id)
+    mappings = get_mapping_service(project_id).list_mappings()
+    selected = [item for item in mappings if entity is None or item["entity"] == entity]
+    if entity is not None and not selected:
+        raise HTTPException(status_code=404, detail=f"找不到資料類型「{entity}」。")
+    names = {source["id"]: source["name"] for source in state_repository.list_graph_sources(project_id)}
+    return {
+        "yaml": dump_mappings(selected, names), "revision": revision,
+        "entities": [{"entity": item["entity"], "label": item.get("label") or item["entity"]} for item in mappings],
+    }
+
+
+def _yaml_column_reader(sources: list[dict[str, Any]], mappings: dict[str, dict[str, Any]]):
+    """Read table columns, contacting an unreachable source only once."""
+    by_id = {source["id"]: source for source in sources}
+    resolve_legacy = entity_source_resolver(SimpleNamespace(get_entity=mappings.__getitem__), sources)
+    adapters: dict[str, Any] = {}
+    failures: dict[str, str] = {}
+
+    def read(mapping: dict[str, Any]) -> set[str] | None:
+        source_id = (mapping.get("ingestion") or {}).get("source_id")
+        table = mapping_table(mapping)
+        if not source_id:
+            try:
+                return resolve_legacy(mapping["entity"]).table_columns(table)
+            except Exception as error:
+                raise MappingYamlError(f"{mapping['entity']}：沒有指定來源，也找不到含有資料表「{table}」的來源。") from error
+        source = by_id.get(source_id)
+        if source is None:
+            raise MappingYamlError(f"{mapping['entity']}：使用的資料來源已停用或移除。")
+        if source_id in failures:
+            raise MappingYamlError(failures[source_id])
+        try:
+            if source_id not in adapters:
+                adapters[source_id] = create_source_adapter(source["source_type"], source_config_with_runtime_password(source))
+            columns = adapters[source_id].table_columns(table)
+        except Exception as error:
+            if source["source_type"] in {"uploaded_file", "prepared_dataset", "google_sheets", "http_json"} and isinstance(error, (KeyError, ValueError)):
+                raise MappingYamlError(f"{mapping['entity']}：無法從來源「{source['name']}」讀取資料表「{table}」。") from error
+            detail = source_error_http_exception(source["source_type"], error, prefix=f"無法讀取來源「{source['name']}」").detail
+            failures[source_id] = " ".join(filter(None, (detail["message"], detail.get("action"))))
+            raise MappingYamlError(failures[source_id]) from error
+        # An API without records has no columns to compare with.
+        return None if not columns and source["source_type"] == "http_json" else columns
+
+    return read
+
+
+def _check_mapping_yaml(project_id: str, body: MappingYamlRequest) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """Check edited YAML without saving. Returns the report and the resulting model."""
+    revision = _mapping_revision(project_id)
+    if revision != body.base_revision:
+        raise HTTPException(status_code=409, detail="資料模型在你編輯期間已被更新。請先複製你的內容，重新載入後再修改。")
+    report: dict[str, Any] = {"status": "invalid", "errors": [], "warnings": [], "changes": [], "sources_required": [], "sources": []}
+    current = {item["entity"]: item for item in get_mapping_service(project_id).list_mappings()}
+    try:
+        edited = parse_mappings(body.yaml_text)
+    except MappingYamlError as error:
+        report["errors"] = [str(error)]
+        return report, current
+    report["errors"] = [message for item in edited for message in shape_errors(item)]
+    if report["errors"]:
+        return report, current
+    for item in edited:
+        if unknown := sorted(set(item) - KNOWN_KEYS):
+            report["warnings"].append(f"{item['entity']}：系統不使用「{'、'.join(unknown)}」，請確認是否拼錯。")
+    incoming = {item["entity"]: clean_mapping(item, project_id) for item in edited}
+
+    # Source ids are private to a project. Unknown ones must be matched by the person.
+    sources = state_repository.list_sources(project_id)
+    by_id = {source["id"]: source for source in sources}
+    active = {source["id"]: source for source in sources if source["active"]}
+    names = {source["id"]: source["name"] for source in sources}
+    hints = source_name_hints(body.yaml_text)
+    required: dict[str, dict[str, Any]] = {}
+    for entity, mapping in incoming.items():
+        ingestion = mapping["ingestion"]
+        source_id = ingestion.get("source_id") or ""
+        if source_id in by_id:
+            continue
+        if not source_id and entity in current and not (current[entity].get("ingestion") or {}).get("source_id"):
+            continue  # Older models resolve their source by table name.
+        target = active.get(body.source_map.get(source_id, ""))
+        item = required.setdefault(source_id, {
+            "source_id": source_id, "name": hints.get(source_id), "tables": [], "selected": target["id"] if target else None,
+        })
+        table = mapping_table(mapping)
+        if table and table not in item["tables"]:
+            item["tables"].append(table)
+        if target:
+            mapping["ingestion"] = {**ingestion, "source_id": target["id"], "source_type": target["source_type"]}
+    report["sources_required"] = list(required.values())
+    report["sources"] = [{key: source[key] for key in ("id", "name", "source_type")} for source in active.values()]
+    if any(item["selected"] is None for item in required.values()):
+        report["status"] = "sources_required"
+        return report, current
+
+    result = dict(incoming) if body.scope == "project" else {**current, **incoming}
+    clashes = {}
+    for entity in result:
+        if (other := clashes.setdefault(entity.lower(), entity)) != entity:
+            report["errors"].append(f"資料類型「{entity}」和現有的「{other}」只有大小寫不同，請使用其他代號。")
+    # Folders and creation times are not part of the text; keep the stored ones.
+    for entity in incoming.keys() & current.keys():
+        kept = {key: value for key, value in (current[entity].get("metadata") or {}).items() if key in INTERNAL_METADATA}
+        if kept:
+            result[entity] = {**result[entity], "metadata": {**(result[entity].get("metadata") or {}), **kept}}
+        if result[entity].get("description") is None and current[entity].get("description"):
+            # A missing description means "keep" to the mapping writer; here it was deleted.
+            result[entity]["description"] = ""
+    report["changes"] = mapping_changes(current, result, names)
+    removed = {item["entity"] for item in report["changes"] if item["change"] == "removed"}
+    changed = {item["entity"] for item in report["changes"]} - removed
+    alignments = state_repository.list_entity_alignments(project_id)
+    kept_alignments = [item for item in alignments if not {item["source_entity"], item["target_entity"]} & removed]
+    if dropped := len(alignments) - len(kept_alignments):
+        report["warnings"].append(f"移除資料類型時，會一併移除 {dropped} 筆概念對齊。")
+
+    checked = related_entities(result, kept_alignments, changed)
+    pointing_at_removed = {
+        entity for entity, mapping in result.items()
+        if any((relation.get("target") or {}).get("entity") in removed for relation in (mapping.get("relations") or {}).values())
+    }
+    report["errors"].extend(model_errors(result, checked | pointing_at_removed))
+    for entity in sorted(changed):
+        source_id = result[entity]["ingestion"].get("source_id")
+        if source_id and source_id not in active:
+            report["errors"].append(f"{entity}：來源「{names[source_id]}」已停用，請先到「資料來源」啟用。")
+    if not report["errors"]:
+        errors, warnings = column_problems(result, kept_alignments, changed, _yaml_column_reader(list(active.values()), result))
+        report["errors"].extend(errors)
+        report["warnings"].extend(warnings)
+    unpublished = _published_revision(project_id, state_repository.latest_mapping_version(project_id)) != revision
+    if not report["errors"]:
+        report["status"] = "ready" if report["changes"] or unpublished else "unchanged"
+    return report, result
+
+
+@router.post("/projects/{project_id}/mapping-yaml/check")
+def check_mapping_yaml(project_id: str, body: MappingYamlRequest):
+    return _check_mapping_yaml(project_id, body)[0]
+
+
+@router.put("/projects/{project_id}/mapping-yaml")
+def save_mapping_yaml(project_id: str, body: MappingYamlRequest, background_tasks: BackgroundTasks = None):
+    """Save checked YAML and publish it in one step, keeping a restorable version of the previous model."""
+    report, result = _check_mapping_yaml(project_id, body)
+    if report["status"] != "ready":
+        message = {"unchanged": "內容沒有變更。", "sources_required": "請先選擇對應的資料來源。"}.get(
+            report["status"], "檢查未通過：" + "；".join(report["errors"][:5]))
+        raise HTTPException(status_code=400, detail={**report, "message": message})
+    removed = {item["entity"] for item in report["changes"] if item["change"] == "removed"}
+    changed = [item["entity"] for item in report["changes"] if item["change"] != "removed"]
+    service = get_mapping_service(project_id)
+    with mapping_write_lock(service.mapping_dir):
+        if _mapping_revision(project_id) != body.base_revision:
+            raise HTTPException(status_code=409, detail="資料模型在檢查期間已被更新，請重新載入後再修改。")
+        previous = service.list_mappings()
+        alignments = state_repository.list_entity_alignments(project_id)
+        latest = state_repository.latest_mapping_version(project_id)
+        backup = None
+        try:
+            if previous and report["changes"] and _published_revision(project_id, latest) != body.base_revision:
+                # The current draft was never published, so no version holds it yet.
+                backup = latest = state_repository.create_mapping_version(
+                    project_id, previous, alignments, [], expected_version=latest["version"] if latest else 0)
+            service.replace_all(list(result.values()))
+            mapper = get_mapper(project_id)
+            kept = [item for item in alignments if not {item["source_entity"], item["target_entity"]} & removed]
+            version = state_repository.create_mapping_version(
+                project_id, list(mapper.mappings.values()), kept, [], expected_version=latest["version"] if latest else 0)
+        except Exception as error:
+            service.replace_all(previous)
+            if isinstance(error, ValueError):
+                raise HTTPException(status_code=409, detail="資料模型在儲存期間已被更新，請重新載入後再試。") from error
+            raise
+        for item in alignments:
+            if item not in kept:
+                state_repository.delete_entity_alignment(project_id, item["id"])
+        if removed:
+            state_repository.delete_stale_schema_vectors(project_id, list(mapper.mappings))
+            state_repository.delete_project_vocabulary_entities(project_id, list(mapper.mappings))
+        _refresh_graph_schema(project_id, mapper)
+    source_id = next((item["ingestion"].get("source_id") for item in mapper.mappings.values() if item.get("ingestion")), None)
+    published = _finish_published_build(
+        BuildRequest(project_id=project_id, source_id=source_id).model_copy(update={"entity_names": changed}),
+        background_tasks, mapper, version)
+    return {**published, "status": "published", "backup_version": backup, "changes": report["changes"]}
+
 
 @router.get("/projects/{project_id}/mapping-versions")
 def mapping_versions(project_id: str):

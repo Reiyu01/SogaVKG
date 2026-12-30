@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Background, Controls, MiniMap, ReactFlow, useEdgesState, useNodesState } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
+import { Link } from 'react-router-dom';
 import { Badge, Empty, Loading, Notice } from './ui';
 import { request, useUnsavedChanges } from './api';
 import GraphSourceLegend from './GraphSourceLegend';
@@ -176,7 +177,7 @@ function InstancePanel({ node, projectId, onClose, onSave }) {
   </aside></>;
 }
 
-function ConceptMappingPanel({ concept, projectId, paging, onLoadMore, onClose }) {
+function ConceptMappingPanel({ concept, projectId, canEdit, paging, onLoadMore, onClose }) {
   const [details, setDetails] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -233,7 +234,7 @@ function ConceptMappingPanel({ concept, projectId, paging, onLoadMore, onClose }
           <button type="button" className="primary" onClick={onLoadMore} disabled={paging?.loading || (paging?.loaded > 0 && !paging?.has_more)}>{paging?.loading ? '載入中…' : paging?.loaded ? '載入下一批' : '載入實例'}</button>
         </div>
       </section>}
-      <div className="row-between" style={{ margin: '20px 0 8px' }}><h3 style={{ margin: 0 }}>對應設定 YAML</h3><button onClick={copyYaml}>{copied ? '已複製' : '複製 YAML'}</button></div>
+      <div className="row-between" style={{ margin: '20px 0 8px' }}><h3 style={{ margin: 0 }}>對應設定 YAML</h3><div className="actions"><button onClick={copyYaml}>{copied ? '已複製' : '複製 YAML'}</button>{canEdit && <Link className="button" to={`/projects/${encodeURIComponent(projectId)}/build?tab=yaml&entity=${encodeURIComponent(concept.entity)}`}>編輯 YAML</Link>}</div></div>
       <pre className="graph-detail-yaml">{details.yaml}</pre>
     </>}
   </aside></>;
@@ -1023,7 +1024,7 @@ function LazyProjectedGraph({ projectId, canEdit = false }) {
     <div ref={canvas} className="graph-canvas-workspace" style={{ flex: 1, minHeight: 160, position: 'relative' }}>
       {!ready ? <Loading text="正在載入圖譜…" /> : !nodes.length ? !error && <Empty title="還沒有可探索的資料類型">請先到資料模型建立資料類型。</Empty> : <ReactFlow nodes={renderedNodes} edges={visibleEdges} onlyRenderVisibleElements onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onNodeClick={click} onNodeContextMenu={openNodeMenu} onPaneContextMenu={openPaneMenu} onNodeDrag={canEdit ? dragConcept : undefined} onNodeDragStop={canEdit ? dropConcept : undefined} onPaneClick={() => setContextMenu(null)} onMoveStart={() => setContextMenu(null)} onInit={setFlow} onMoveEnd={(_, value) => setViewport(value)} fitView={!viewport} fitViewOptions={{ padding: .25, maxZoom: 1.1 }}><Controls /><MiniMap pannable zoomable ariaLabel="圖譜小地圖" nodeColor={(node) => graphNodeColor(node, metadata)} nodeStrokeWidth={0} maskColor="rgba(23, 44, 59, .08)" /><Background /></ReactFlow>}
       {selected && <InstancePanel key={selected.id} node={selected} projectId={projectId} onClose={() => setSelected(null)} onSave={save} />}
-      {conceptDetails && <ConceptMappingPanel key={conceptDetails.entity} concept={conceptDetails} projectId={projectId} paging={entityPaging[conceptDetails.entity]} onLoadMore={() => loadNextEntityBatch(conceptDetails.entity)} onClose={() => setConceptDetails(null)} />}
+      {conceptDetails && <ConceptMappingPanel key={conceptDetails.entity} concept={conceptDetails} projectId={projectId} canEdit={canEdit} paging={entityPaging[conceptDetails.entity]} onLoadMore={() => loadNextEntityBatch(conceptDetails.entity)} onClose={() => setConceptDetails(null)} />}
       {vocabularyOpen && <VocabularyPanel projectId={projectId} onClose={() => setVocabularyOpen(false)} />}
       {quickEdit && <ConceptQuickEditPanel key={quickEdit.entity} concept={quickEdit} projectId={projectId} onClose={() => setQuickEdit(null)} onSaved={quickEditSaved} />}
       {folderDialog && <FolderNameDialog title={folderDialog.mode === 'rename' ? '重新命名資料夾' : folderDialog.concept ? `新增資料夾並移入「${folderDialog.concept.data.displayName}」` : '新增資料夾'}
