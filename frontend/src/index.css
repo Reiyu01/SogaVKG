@@ -554,7 +554,7 @@ button.danger:hover:not(:disabled) { border-color: color-mix(in srgb, var(--dang
   .project-identity { padding: 0 0 8px; margin: 10px 0 0; border-right: 0; }
   .project-header .project-tabs a { min-height: 44px; }
   .sub-tabs-bar { flex-direction: column; align-items: stretch; }
-  .sub-tabs-bar .sub-tabs { overflow-x: auto; flex-wrap: nowrap; }
+  .sub-tabs-bar .sub-tabs { flex-wrap: wrap; }
   .page-header.compact { flex-direction: column; align-items: stretch; }
   .wizard-step-label { display: none; }
   .wizard-stepper li.current .wizard-step-label { display: inline; }

@@ -15,3 +15,10 @@ test('phone layout: graph search tools fold away and the menu opens', async ({ p
   await expect(search).toBeVisible();
   noErrors();
 });
+
+test('phone layout: every model tab is visible without sideways scrolling', async ({ page }) => {
+  await login(page);
+  await page.getByRole('link', { name: '校園資產管理（範例）' }).first().click();
+  await page.getByRole('link', { name: '資料模型', exact: true }).click();
+  await expect(page.getByRole('link', { name: 'YAML', exact: true })).toBeInViewport({ ratio: 1 });
+});
